@@ -7,9 +7,22 @@ const GameScanner = require('./game-scanner');
 const { resolveGamesDir } = require('./game-scanner');
 const ollama = require('./ollama-genres');
 
-// Project root is one level above src/
+// Project root is one level above src/. In an installed build this is inside
+// the read-only app.asar archive, so nothing may be written here.
 const PROJECT_ROOT = path.join(__dirname, '..');
-const CONFIG_PATH = path.join(PROJECT_ROOT, 'config.json');
+
+// Keep all user data (folders, favorites, genres, AI cache) in one fixed
+// folder, %APPDATA%\game-library-manager, whether running from source or
+// installed, so both see the same library.
+app.setPath('userData', path.join(app.getPath('appData'), 'game-library-manager'));
+
+// The folder list. (Not "config.json": electron-store already uses that name
+// in the same folder.)
+const CONFIG_PATH = path.join(app.getPath('userData'), 'library-folders.json');
+// Where the folder list lived before it moved to the user data folder
+const LEGACY_CONFIG_PATH = path.join(PROJECT_ROOT, 'config.json');
+
+const store = new Store();
 
 const IMAGE_MIME_TYPES = {
   '.png': 'image/png',
@@ -18,8 +31,6 @@ const IMAGE_MIME_TYPES = {
   '.bmp': 'image/bmp',
   '.webp': 'image/webp',
 };
-
-const store = new Store();
 
 let mainWindow = null;
 
@@ -44,6 +55,12 @@ function getAiSettings() {
 
 function loadConfig() {
   try {
+    // One-time move of the folder list from the project folder (source runs only)
+    if (!fs.existsSync(CONFIG_PATH) && !app.isPackaged && fs.existsSync(LEGACY_CONFIG_PATH)) {
+      fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+      fs.copyFileSync(LEGACY_CONFIG_PATH, CONFIG_PATH);
+      console.log(`Moved folder list to ${CONFIG_PATH}`);
+    }
     const data = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
     const folders = Array.isArray(data.folders)
       ? data.folders.filter(f => typeof f === 'string' && f.trim() !== '')
@@ -55,6 +72,7 @@ function loadConfig() {
 }
 
 function saveConfig(config) {
+  fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2));
 }
 

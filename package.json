@@ -5,7 +5,8 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "dev": "electron . --dev"
+    "dev": "electron . --dev",
+    "build": "electron-builder"
   },
   "author": "",
   "license": "MIT",
@@ -13,6 +14,35 @@
     "electron-store": "^8.1.0"
   },
   "devDependencies": {
-    "electron": "^28.0.0"
+    "electron": "^28.0.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.highcs.gamemanager",
+    "productName": "Game Library Manager",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "package.json",
+      "index.html",
+      "renderer.js",
+      "styles.css",
+      "src/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
   }
 }
