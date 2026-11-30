@@ -5,6 +5,7 @@ const { spawn } = require('child_process');
 const Store = require('electron-store');
 const GameScanner = require('./game-scanner');
 const { resolveGamesDir } = require('./game-scanner');
+const ollama = require('./ollama-genres');
 
 // Project root is one level above src/
 const PROJECT_ROOT = path.join(__dirname, '..');
@@ -29,6 +30,13 @@ let gamesById = new Map();
 let scanPromise = null;
 let scanGeneration = 0;
 const folderSizeCache = new Map(); // game path -> size in bytes
+let aiRunning = false;
+
+const AI_DEFAULTS = { enabled: false, endpoint: '', model: 'qwen3.6-coder:latest' };
+
+function getAiSettings() {
+  return { ...AI_DEFAULTS, ...store.get('aiGenreSettings', {}) };
+}
 
 // -----------------------------------------------------------------
 // Config
@@ -152,6 +160,9 @@ async function scanAllFolders() {
     }
   }
 
+  const aiCache = store.get('aiGenreCache', {});
+  for (const game of games) applyAiResult(game, aiCache[game.id]);
+
   gamesById = new Map(games.map(g => [g.id, g]));
   console.log(`Scanned ${games.length} games from ${config.folders.length} folder(s)`);
   return { games, noFolders: false, missingFolders };
@@ -171,6 +182,67 @@ async function computeMissingSizes(generation) {
     folderSizeCache.set(game.path, size);
     sendToRenderer('game-size', { id: game.id, size });
   }
+}
+
+// -----------------------------------------------------------------
+// AI genre detection (local Ollama model)
+// -----------------------------------------------------------------
+
+function applyAiResult(game, cached) {
+  game.aiGenres = cached ? cached.genres : null;
+  game.aiIsGame = cached ? cached.isGame : null;
+  game.aiModel = cached ? cached.model : null;
+}
+
+function saveAiResult(game, result, model) {
+  const cached = { genres: result.genres, isGame: result.isGame, model, at: Date.now() };
+  const cache = store.get('aiGenreCache', {});
+  cache[game.id] = cached;
+  store.set('aiGenreCache', cache);
+  applyAiResult(game, cached);
+  const current = gamesById.get(game.id);
+  if (current && current !== game) applyAiResult(current, cached);
+  return { id: game.id, aiGenres: game.aiGenres, aiIsGame: game.aiIsGame, aiModel: game.aiModel };
+}
+
+/** Games with no Steam genres, no user-edited genres and no earlier AI answer. */
+function gamesNeedingAi() {
+  const metadata = store.get('gamesMetadata', {});
+  return [...gamesById.values()].filter(g =>
+    g.genres.length === 0 &&
+    !(metadata[g.id] && Array.isArray(metadata[g.id].genres)) &&
+    g.aiGenres === null);
+}
+
+/**
+ * Runs in the background after a scan: asks the local model for genres of
+ * games Steam has no data for, one at a time, pushing each answer to the UI.
+ */
+async function classifyMissingGenres(generation) {
+  const settings = getAiSettings();
+  if (!settings.enabled || aiRunning) return;
+  const pending = gamesNeedingAi();
+  if (pending.length === 0) return;
+
+  aiRunning = true;
+  let done = 0;
+  sendToRenderer('ai-status', { running: true, total: pending.length, done, model: settings.model });
+  try {
+    for (const game of pending) {
+      if (generation !== scanGeneration) break;
+      const result = await ollama.classifyGame(settings.endpoint, settings.model, game);
+      sendToRenderer('game-genres', saveAiResult(game, result, settings.model));
+      done++;
+    }
+    sendToRenderer('ai-status', { running: false, total: pending.length, done, model: settings.model });
+  } catch (err) {
+    console.error('AI genre detection failed:', err.message);
+    sendToRenderer('ai-status', { running: false, total: pending.length, done, error: err.message });
+  } finally {
+    aiRunning = false;
+  }
+  // A rescan happened while this batch ran; classify the new results.
+  if (generation !== scanGeneration) classifyMissingGenres(scanGeneration);
 }
 
 function getGame(gameId) {
@@ -241,6 +313,7 @@ function registerIPCHandlers() {
     scanPromise = scanAllFolders()
       .then((result) => {
         computeMissingSizes(generation).catch(err => console.error('Size computation failed:', err));
+        classifyMissingGenres(generation).catch(err => console.error('AI genre detection failed:', err));
         return result;
       })
       .catch((err) => {
@@ -367,6 +440,60 @@ function registerIPCHandlers() {
     if (response !== 1) return { success: false, canceled: true };
 
     return startDetached(game.uninstallerPath);
+  });
+
+  ipcMain.handle('ai-get-settings', async () => {
+    const settings = getAiSettings();
+    let resolvedEndpoint = null;
+    try {
+      resolvedEndpoint = ollama.resolveEndpoint(settings.endpoint);
+    } catch {
+      // invalid saved endpoint; the UI shows the raw value
+    }
+    return { settings, resolvedEndpoint, defaultEndpoint: ollama.resolveEndpoint('') };
+  });
+
+  ipcMain.handle('ai-save-settings', async (event, input) => {
+    if (!input || typeof input !== 'object') return { success: false, error: 'Invalid settings' };
+    const endpoint = typeof input.endpoint === 'string' ? input.endpoint.trim().slice(0, 200) : '';
+    const model = typeof input.model === 'string' ? input.model.trim().slice(0, 200) : '';
+    if (endpoint) {
+      try {
+        ollama.resolveEndpoint(endpoint);
+      } catch {
+        return { success: false, error: 'The Ollama address is not a valid URL' };
+      }
+    }
+    const enabled = input.enabled === true;
+    if (enabled && !model) return { success: false, error: 'Choose a model for AI genre detection' };
+
+    const settings = { enabled, endpoint, model: model || AI_DEFAULTS.model };
+    store.set('aiGenreSettings', settings);
+    if (enabled) {
+      classifyMissingGenres(scanGeneration).catch(err => console.error('AI genre detection failed:', err));
+    }
+    return { success: true, settings };
+  });
+
+  ipcMain.handle('ai-list-models', async (event, endpoint) => {
+    try {
+      return await ollama.listModels(typeof endpoint === 'string' ? endpoint.trim() : '');
+    } catch (err) {
+      return { error: err.message };
+    }
+  });
+
+  ipcMain.handle('ai-classify-game', async (event, gameId) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    const settings = getAiSettings();
+    if (!settings.enabled) return { success: false, error: 'AI genre detection is turned off in Settings' };
+    try {
+      const result = await ollama.classifyGame(settings.endpoint, settings.model, game);
+      return { success: true, ...saveAiResult(game, result, settings.model) };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
   });
 
   ipcMain.handle('get-all-metadata', async () => {

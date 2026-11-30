@@ -13,6 +13,21 @@ contextBridge.exposeInMainWorld('api', {
   getConfig: () => ipcRenderer.invoke('get-config'),
   addFolder: () => ipcRenderer.invoke('add-folder'),
   removeFolder: (folderPath) => ipcRenderer.invoke('remove-folder', folderPath),
+  // Local AI genre detection
+  aiGetSettings: () => ipcRenderer.invoke('ai-get-settings'),
+  aiSaveSettings: (settings) => ipcRenderer.invoke('ai-save-settings', settings),
+  aiListModels: (endpoint) => ipcRenderer.invoke('ai-list-models', endpoint),
+  aiClassifyGame: (gameId) => ipcRenderer.invoke('ai-classify-game', gameId),
+  onGameGenres: (callback) => {
+    const listener = (event, payload) => callback(payload);
+    ipcRenderer.on('game-genres', listener);
+    return () => ipcRenderer.removeListener('game-genres', listener);
+  },
+  onAiStatus: (callback) => {
+    const listener = (event, payload) => callback(payload);
+    ipcRenderer.on('ai-status', listener);
+    return () => ipcRenderer.removeListener('ai-status', listener);
+  },
   // Events
   onGameSize: (callback) => {
     const listener = (event, payload) => callback(payload);

@@ -987,6 +987,71 @@ body {
   background: rgba(139, 92, 246, 0.05);
 }
 
+.setting-group .toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+  font-size: 14px;
+  color: var(--text-primary);
+  cursor: pointer;
+  margin-bottom: 10px;
+}
+
+.setting-group input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  accent-color: var(--accent-purple);
+  cursor: pointer;
+}
+
+.ai-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-fields.disabled {
+  opacity: 0.45;
+}
+
+.ai-model-row {
+  display: flex;
+  gap: 8px;
+}
+
+.ai-model-row select {
+  flex: 1;
+}
+
+.ai-check-btn {
+  padding: 0 14px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ai-check-btn:hover {
+  border-color: var(--accent-purple);
+  color: var(--text-primary);
+}
+
+.setting-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.setting-hint.ok { color: var(--accent-green); }
+.setting-hint.error { color: var(--accent-red); }
+
 .save-btn {
   width: 100%;
   margin-top: 8px;
