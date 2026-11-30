@@ -51,6 +51,25 @@
       </div>
     </header>
 
+    <!-- Filters -->
+    <div class="filter-bar">
+      <div class="filter-group">
+        <label for="genreFilter">Genre</label>
+        <select id="genreFilter"><option value="all">All genres</option></select>
+      </div>
+      <div class="filter-group">
+        <label for="folderFilter">Folder</label>
+        <select id="folderFilter"><option value="all">All folders</option></select>
+      </div>
+      <button class="clear-filters-btn" id="clearFilters" style="display: none;">✕ Clear filters</button>
+      <span class="result-count" id="resultCount"></span>
+      <div class="tile-size-control" id="tileSizeControl" title="Tile size">
+        <span class="tile-size-icon small">▪</span>
+        <input type="range" id="tileSize" min="140" max="320" step="10" value="200" aria-label="Tile size">
+        <span class="tile-size-icon large">■</span>
+      </div>
+    </div>
+
     <!-- Loading State -->
     <div class="loading-container" id="loadingContainer" style="display: none;">
       <div class="spinner"></div>

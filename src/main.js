@@ -50,6 +50,15 @@ function saveConfig(config) {
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2));
 }
 
+function libraryLabel(folder, gamesDir) {
+  // Steam libraries resolve to <library>/steamapps/common
+  if (path.basename(gamesDir).toLowerCase() === 'common' &&
+      path.basename(path.dirname(gamesDir)).toLowerCase() === 'steamapps') {
+    return `Steam (${path.dirname(path.dirname(gamesDir))})`;
+  }
+  return path.basename(folder) || folder;
+}
+
 function samePath(a, b) {
   return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 }
@@ -121,7 +130,10 @@ async function scanAllFolders() {
     try {
       const gamesDir = await resolveGamesDir(folder);
       const found = await new GameScanner(gamesDir).scan();
+      const label = libraryLabel(folder, gamesDir);
       for (const game of found) {
+        game.library = folder;
+        game.libraryLabel = label;
         const key = game.id.toLowerCase();
         if (seen.has(key)) continue; // same folder reachable from two configured paths
         seen.add(key);
@@ -361,14 +373,31 @@ function registerIPCHandlers() {
     return { metadata: store.get('gamesMetadata', {}) };
   });
 
-  ipcMain.handle('edit-game-metadata', async (event, gameName, metadata) => {
-    if (typeof gameName !== 'string' || !metadata || typeof metadata !== 'object') {
+  ipcMain.handle('edit-game-metadata', async (event, gameId, metadata) => {
+    if (!getGame(gameId) || !metadata || typeof metadata !== 'object') {
       return { success: false, error: 'Invalid metadata' };
     }
+    const clean = {};
+    if ('genres' in metadata) {
+      if (metadata.genres === null) {
+        clean.genres = null; // revert to detected genres
+      } else if (Array.isArray(metadata.genres)) {
+        clean.genres = [...new Set(metadata.genres
+          .filter(g => typeof g === 'string')
+          .map(g => g.trim().slice(0, 40))
+          .filter(Boolean))].slice(0, 20);
+      } else {
+        return { success: false, error: 'Invalid genres' };
+      }
+    }
+    if ('customName' in metadata) {
+      const name = typeof metadata.customName === 'string' ? metadata.customName.trim().slice(0, 200) : '';
+      clean.customName = name || null;
+    }
     const allGames = store.get('gamesMetadata', {});
-    allGames[gameName] = { ...allGames[gameName], ...metadata };
+    allGames[gameId] = { ...allGames[gameId], ...clean };
     store.set('gamesMetadata', allGames);
-    return { success: true };
+    return { success: true, metadata: allGames[gameId] };
   });
 }
 

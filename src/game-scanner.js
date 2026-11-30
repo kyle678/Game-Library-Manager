@@ -1,6 +1,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const { loadSteamGenres } = require('./steam-appinfo');
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp']);
 
@@ -74,6 +75,7 @@ class GameScanner {
     this.gamesDir = gamesDir;
     this.steamManifests = new Map(); // lowercase installdir -> manifest info
     this.steamCacheDirs = []; // existing appcache/librarycache directories
+    this.steamGenres = new Map(); // appid -> genre names
   }
 
   async scan() {
@@ -138,6 +140,17 @@ class GameScanner {
       const already = this.steamCacheDirs.some(d => d.toLowerCase() === cacheDir.toLowerCase());
       if (!already && await exists(cacheDir)) {
         this.steamCacheDirs.push(cacheDir);
+      }
+    }
+
+    // Genres come from the Steam client's appinfo cache, next to librarycache.
+    const appIds = [...this.steamManifests.values()].map(m => m.appid);
+    for (const cacheDir of this.steamCacheDirs) {
+      const appinfo = path.join(path.dirname(cacheDir), 'appinfo.vdf');
+      const genres = await loadSteamGenres(appinfo, appIds);
+      if (genres.size > 0) {
+        this.steamGenres = genres;
+        break;
       }
     }
   }
@@ -242,6 +255,7 @@ class GameScanner {
       heroImage: art ? art.heroImage : null,
       folderSize: steam && steam.sizeOnDisk > 0 ? steam.sizeOnDisk : null,
       lastPlayed: steam && steam.lastPlayed > 0 ? steam.lastPlayed * 1000 : null,
+      genres: steam ? this.steamGenres.get(String(steam.appid)) || [] : [],
       hasUninstaller: Boolean(steam) || uninstallerPath !== null,
       uninstallerPath,
     };

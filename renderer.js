@@ -12,14 +12,21 @@ const SORT_OPTIONS = [
 const SORT_LABELS = Object.fromEntries(SORT_OPTIONS);
 const VIEWS = ['all', 'favorites', 'recent'];
 const IMAGE_CONCURRENCY = 6;
+const TILE_MIN = 140;
+const TILE_MAX = 320;
+const TILE_DEFAULT = 200;
+const UNCATEGORIZED = '__uncategorized__';
 
 let allGames = [];
 let currentView = 'all';
 let currentLayout = 'grid';
 let currentSort = 'name-asc';
+let genreFilter = 'all';
+let folderFilter = 'all';
+let tileSize = TILE_DEFAULT;
 let favorites = new Set();   // game ids (folder paths)
 let recentlyPlayed = [];     // game ids, most recent first
-let gameMetadata = {};       // folder name -> { customName, category, rating }
+let gameMetadata = {};       // game id -> { customName, genres }
 let configFolders = [];
 let foldersChanged = false;
 let scanning = false;
@@ -52,6 +59,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   loadSettings();
   updateViewButtons();
   updateSortLabel();
+  applyTileSize();
 
   searchInput.addEventListener('input', () => renderGames());
 
@@ -68,9 +76,28 @@ document.addEventListener('DOMContentLoaded', async () => {
       document.querySelectorAll('.view-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       currentLayout = btn.dataset.layout;
+      updateTileSizeControl();
       renderGames();
     });
   });
+
+  document.getElementById('genreFilter').addEventListener('change', (e) => {
+    genreFilter = e.target.value;
+    renderGames();
+  });
+  document.getElementById('folderFilter').addEventListener('change', (e) => {
+    folderFilter = e.target.value;
+    renderGames();
+  });
+  document.getElementById('clearFilters').addEventListener('click', clearFilters);
+
+  const tileSlider = document.getElementById('tileSize');
+  tileSlider.value = tileSize;
+  tileSlider.addEventListener('input', () => {
+    tileSize = Number(tileSlider.value);
+    applyTileSize();
+  });
+  tileSlider.addEventListener('change', () => persistSettings({ tileSize }));
 
   document.getElementById('sortBtn').addEventListener('click', cycleSortOrder);
 
@@ -95,6 +122,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('scanBtn').addEventListener('click', () => scanGames(true));
   document.getElementById('scanBtnEmpty').addEventListener('click', () => {
     if (lastScan.noFolders) openSettings();
+    else if (allGames.length > 0 && filtersActive()) clearFilters();
     else scanGames(true);
   });
 
@@ -102,6 +130,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (e.key === 'Escape') {
       closeModal();
       closeSettings();
+    }
+    if (e.key === 'Enter' && e.target.classList.contains('genre-input')) {
+      e.preventDefault();
+      saveGenres();
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
@@ -143,6 +175,10 @@ function loadSettings() {
   const settings = readJSON('gameLibrarySettings', {});
   currentView = VIEWS.includes(settings.defaultView) ? settings.defaultView : 'all';
   currentSort = SORT_LABELS[settings.sortOrder] ? settings.sortOrder : 'name-asc';
+  const savedTile = Number(settings.tileSize);
+  tileSize = Number.isFinite(savedTile) && settings.tileSize != null
+    ? Math.min(TILE_MAX, Math.max(TILE_MIN, savedTile))
+    : TILE_DEFAULT;
 
   const favs = readJSON('gameLibraryFavorites', []);
   favorites = new Set(Array.isArray(favs) ? favs : []);
@@ -291,14 +327,10 @@ async function scanGames(force = false) {
       console.error('Error loading metadata:', err);
       gameMetadata = {};
     }
-    for (const game of allGames) {
-      const meta = gameMetadata[game.folderName] || {};
-      game.customName = meta.customName;
-      game.category = meta.category;
-      game.rating = meta.rating;
-    }
+    for (const game of allGames) applyMetadata(game);
 
     migrateStoredIds();
+    populateFilters();
 
     if (result.missingFolders && result.missingFolders.length > 0) {
       showNotification(`Folder not found: ${result.missingFolders.join(', ')}`, 'error');
@@ -358,11 +390,23 @@ function renderGames() {
     filtered = filtered.filter(g => recentlyPlayed.includes(g.id));
   }
 
+  if (genreFilter === UNCATEGORIZED) {
+    filtered = filtered.filter(g => effectiveGenres(g).length === 0);
+  } else if (genreFilter !== 'all') {
+    filtered = filtered.filter(g => effectiveGenres(g).includes(genreFilter));
+  }
+
+  if (folderFilter !== 'all') {
+    filtered = filtered.filter(g => g.library === folderFilter);
+  }
+
   if (searchTerm) {
     filtered = filtered.filter(g =>
       displayName(g).toLowerCase().includes(searchTerm) ||
       g.folderName.toLowerCase().includes(searchTerm));
   }
+
+  updateFilterStatus(filtered.length);
 
   // The Recently Played view is always ordered by recency.
   filtered = sortGames(filtered, currentView === 'recent' ? 'recent' : currentSort);
@@ -405,7 +449,14 @@ function showEmptyState(searchTerm) {
     button.textContent = 'Scan Games';
   } else {
     button.style.display = 'none';
-    if (searchTerm) {
+    if (filtersActive()) {
+      title.textContent = 'No Matches';
+      message.textContent = searchTerm
+        ? 'No games match your search and filters.'
+        : 'No games match the current filters.';
+      button.textContent = 'Clear Filters';
+      button.style.display = '';
+    } else if (searchTerm) {
       title.textContent = 'No Matches';
       message.textContent = 'No games match your search.';
     } else if (currentView === 'favorites') {
@@ -675,6 +726,8 @@ function renderGameDetail(game) {
           </div>` : ''}
       </div>
 
+      <div class="game-detail-genres" id="modalGenres">${genresRowHTML(game)}</div>
+
       <div class="game-detail-path" title="${escapeHtml(game.path)}">${escapeHtml(game.path)}</div>
 
       ${exeListHTML}
@@ -708,6 +761,22 @@ function handleModalAction(e) {
     }
     case 'uninstall':
       runUninstaller(game);
+      break;
+    case 'filter-genre':
+      closeModal();
+      setGenreFilter(target.dataset.genre);
+      break;
+    case 'edit-genres':
+      startGenreEdit(game);
+      break;
+    case 'save-genres':
+      saveGenres();
+      break;
+    case 'reset-genres':
+      saveGenres(null);
+      break;
+    case 'cancel-genres':
+      document.getElementById('modalGenres').innerHTML = genresRowHTML(game);
       break;
   }
 }
@@ -776,6 +845,165 @@ function addToRecentlyPlayed(gameId) {
   recentlyPlayed = [gameId, ...recentlyPlayed.filter(id => id !== gameId)].slice(0, 50);
   persistRecent();
   if (currentView === 'recent' || currentSort === 'recent') renderGames();
+}
+
+// ===================================
+// Genres, Filters & Tile Size
+// ===================================
+
+function applyMetadata(game) {
+  // Older metadata was keyed by folder name
+  const meta = gameMetadata[game.id] || gameMetadata[game.folderName] || {};
+  game.customName = meta.customName || undefined;
+  game.customGenres = Array.isArray(meta.genres) ? meta.genres : null;
+}
+
+function effectiveGenres(game) {
+  return game.customGenres || game.genres || [];
+}
+
+function filtersActive() {
+  return genreFilter !== 'all' || folderFilter !== 'all';
+}
+
+function clearFilters() {
+  genreFilter = 'all';
+  folderFilter = 'all';
+  document.getElementById('genreFilter').value = 'all';
+  document.getElementById('folderFilter').value = 'all';
+  renderGames();
+}
+
+function setGenreFilter(genre) {
+  populateFilters();
+  const select = document.getElementById('genreFilter');
+  if (![...select.options].some(o => o.value === genre)) return;
+  genreFilter = genre;
+  select.value = genre;
+  if (currentView !== 'all') {
+    currentView = 'all';
+    updateViewButtons();
+  }
+  renderGames();
+}
+
+function populateFilters() {
+  const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });
+
+  // Genres
+  const genreCounts = new Map();
+  let uncategorized = 0;
+  for (const game of allGames) {
+    const genres = effectiveGenres(game);
+    if (genres.length === 0) uncategorized++;
+    for (const g of genres) genreCounts.set(g, (genreCounts.get(g) || 0) + 1);
+  }
+  const genreOptions = [['all', `All genres (${allGames.length})`]];
+  for (const g of [...genreCounts.keys()].sort(byName)) {
+    genreOptions.push([g, `${g} (${genreCounts.get(g)})`]);
+  }
+  if (uncategorized > 0) genreOptions.push([UNCATEGORIZED, `Uncategorized (${uncategorized})`]);
+  if (!genreOptions.some(([v]) => v === genreFilter)) genreFilter = 'all';
+  fillSelect(document.getElementById('genreFilter'), genreOptions, genreFilter);
+
+  // Folders
+  const folders = new Map();
+  for (const game of allGames) {
+    const entry = folders.get(game.library) || { label: game.libraryLabel, count: 0 };
+    entry.count++;
+    folders.set(game.library, entry);
+  }
+  const folderOptions = [['all', `All folders (${allGames.length})`]];
+  for (const [folder, { label, count }] of [...folders].sort((a, b) => byName(a[1].label, b[1].label))) {
+    folderOptions.push([folder, `${label} (${count})`, folder]);
+  }
+  if (!folderOptions.some(([v]) => v === folderFilter)) folderFilter = 'all';
+  fillSelect(document.getElementById('folderFilter'), folderOptions, folderFilter);
+}
+
+function fillSelect(select, options, selected) {
+  select.innerHTML = '';
+  for (const [value, label, title] of options) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    if (title) opt.title = title;
+    select.appendChild(opt);
+  }
+  select.value = selected;
+}
+
+function updateFilterStatus(shown) {
+  document.getElementById('genreFilter').classList.toggle('active', genreFilter !== 'all');
+  document.getElementById('folderFilter').classList.toggle('active', folderFilter !== 'all');
+  document.getElementById('clearFilters').style.display = filtersActive() ? '' : 'none';
+  const count = document.getElementById('resultCount');
+  count.textContent = allGames.length > 0 && shown !== allGames.length
+    ? `Showing ${shown} of ${allGames.length}`
+    : '';
+}
+
+function applyTileSize() {
+  document.documentElement.style.setProperty('--tile-min', `${tileSize}px`);
+}
+
+function updateTileSizeControl() {
+  document.getElementById('tileSizeControl').classList.toggle('disabled', currentLayout !== 'grid');
+}
+
+function genresRowHTML(game) {
+  const genres = effectiveGenres(game);
+  const chips = genres.length > 0
+    ? genres.map(g => `<button class="genre-chip" data-action="filter-genre" data-genre="${escapeHtml(g)}" title="Show all ${escapeHtml(g)} games">${escapeHtml(g)}</button>`).join('')
+    : '<span class="genre-none">No genres</span>';
+  const source = game.customGenres
+    ? '<span class="genre-source">(edited)</span>'
+    : (genres.length > 0 ? '<span class="genre-source">(from Steam)</span>' : '');
+  return `${chips}${source}<button class="link-btn" data-action="edit-genres">✎ Edit genres</button>`;
+}
+
+function startGenreEdit(game) {
+  const row = document.getElementById('modalGenres');
+  row.innerHTML = `
+    <input class="genre-input" type="text" placeholder="e.g. Action, MOBA, Multiplayer"
+      value="${escapeHtml(effectiveGenres(game).join(', '))}" aria-label="Genres, comma separated">
+    <button class="link-btn" data-action="save-genres">Save</button>
+    ${game.customGenres ? '<button class="link-btn" data-action="reset-genres" title="Go back to the genres detected from Steam">Reset</button>' : ''}
+    <button class="link-btn" data-action="cancel-genres">Cancel</button>
+  `;
+  const input = row.querySelector('.genre-input');
+  input.focus();
+  input.select();
+}
+
+async function saveGenres(override) {
+  const game = allGames.find(g => g.id === modalGameId);
+  if (!game) return;
+
+  let genres = override;
+  if (override === undefined) {
+    const input = document.querySelector('#modalGenres .genre-input');
+    if (!input) return;
+    genres = input.value.split(',').map(g => g.trim()).filter(Boolean);
+  }
+
+  try {
+    const result = await window.api.editGameMetadata(game.id, { genres });
+    if (!result.success) {
+      showNotification(result.error || 'Could not save genres', 'error');
+      return;
+    }
+    gameMetadata[game.id] = result.metadata;
+    applyMetadata(game);
+    populateFilters();
+    renderGames();
+    const row = document.getElementById('modalGenres');
+    if (row && modalGameId === game.id) row.innerHTML = genresRowHTML(game);
+    showNotification(genres === null ? 'Genres reset' : 'Genres saved', 'success');
+  } catch (err) {
+    console.error('Error saving genres:', err);
+    showNotification('Could not save genres', 'error');
+  }
 }
 
 // ===================================

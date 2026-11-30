@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld('api', {
   loadExeIcon: (gameId) => ipcRenderer.invoke('load-exe-icon', gameId),
   runUninstaller: (gameId) => ipcRenderer.invoke('run-uninstaller', gameId),
   getAllMetadata: () => ipcRenderer.invoke('get-all-metadata'),
-  editGameMetadata: (gameName, metadata) => ipcRenderer.invoke('edit-game-metadata', gameName, metadata),
+  editGameMetadata: (gameId, metadata) => ipcRenderer.invoke('edit-game-metadata', gameId, metadata),
   // Config management
   getConfig: () => ipcRenderer.invoke('get-config'),
   addFolder: () => ipcRenderer.invoke('add-folder'),
