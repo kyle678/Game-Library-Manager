@@ -1,0 +1,390 @@
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { spawn } = require('child_process');
+const Store = require('electron-store');
+const GameScanner = require('./game-scanner');
+const { resolveGamesDir } = require('./game-scanner');
+
+// Project root is one level above src/
+const PROJECT_ROOT = path.join(__dirname, '..');
+const CONFIG_PATH = path.join(PROJECT_ROOT, 'config.json');
+
+const IMAGE_MIME_TYPES = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.bmp': 'image/bmp',
+  '.webp': 'image/webp',
+};
+
+const store = new Store();
+
+let mainWindow = null;
+
+// Results of the most recent scan, keyed by game id (its folder path).
+// Every IPC call that touches the filesystem is validated against this map,
+// so the renderer can only act on games the scanner actually found.
+let gamesById = new Map();
+let scanPromise = null;
+let scanGeneration = 0;
+const folderSizeCache = new Map(); // game path -> size in bytes
+
+// -----------------------------------------------------------------
+// Config
+// -----------------------------------------------------------------
+
+function loadConfig() {
+  try {
+    const data = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+    const folders = Array.isArray(data.folders)
+      ? data.folders.filter(f => typeof f === 'string' && f.trim() !== '')
+      : [];
+    return { ...data, folders };
+  } catch {
+    return { folders: [] };
+  }
+}
+
+function saveConfig(config) {
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2));
+}
+
+function samePath(a, b) {
+  return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+}
+
+// -----------------------------------------------------------------
+// Window
+// -----------------------------------------------------------------
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    minWidth: 1000,
+    minHeight: 650,
+    backgroundColor: '#0f0f13',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWindow.loadFile(path.join(PROJECT_ROOT, 'index.html'));
+
+  // The UI never navigates or opens windows; block anything that tries.
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+
+  if (process.argv.includes('--dev')) {
+    mainWindow.webContents.openDevTools();
+  }
+
+  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {
+    console.error('Failed to load page:', errorCode, errorDescription);
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+function sendToRenderer(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
+
+// -----------------------------------------------------------------
+// Scanning
+// -----------------------------------------------------------------
+
+async function scanAllFolders() {
+  const config = loadConfig();
+  if (config.folders.length === 0) {
+    gamesById = new Map();
+    return { games: [], noFolders: true, missingFolders: [] };
+  }
+
+  const games = [];
+  const missingFolders = [];
+  const seen = new Set();
+
+  for (const folder of config.folders) {
+    if (!fs.existsSync(folder)) {
+      missingFolders.push(folder);
+      continue;
+    }
+    try {
+      const gamesDir = await resolveGamesDir(folder);
+      const found = await new GameScanner(gamesDir).scan();
+      for (const game of found) {
+        const key = game.id.toLowerCase();
+        if (seen.has(key)) continue; // same folder reachable from two configured paths
+        seen.add(key);
+        games.push(game);
+      }
+    } catch (err) {
+      console.error(`Error scanning ${folder}:`, err);
+    }
+  }
+
+  games.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+
+  for (const game of games) {
+    if (game.folderSize === null && folderSizeCache.has(game.path)) {
+      game.folderSize = folderSizeCache.get(game.path);
+    }
+  }
+
+  gamesById = new Map(games.map(g => [g.id, g]));
+  console.log(`Scanned ${games.length} games from ${config.folders.length} folder(s)`);
+  return { games, noFolders: false, missingFolders };
+}
+
+/**
+ * Folder sizes for non-Steam games require walking every file, so they are
+ * computed in the background after the scan returns and pushed to the UI.
+ */
+async function computeMissingSizes(generation) {
+  const pending = [...gamesById.values()].filter(g => g.folderSize === null);
+  for (const game of pending) {
+    if (generation !== scanGeneration) return;
+    const size = await GameScanner.getFolderSize(game.path, () => generation !== scanGeneration);
+    if (size === null || generation !== scanGeneration) return;
+    game.folderSize = size;
+    folderSizeCache.set(game.path, size);
+    sendToRenderer('game-size', { id: game.id, size });
+  }
+}
+
+function getGame(gameId) {
+  return typeof gameId === 'string' ? gamesById.get(gameId) || null : null;
+}
+
+// -----------------------------------------------------------------
+// Launching
+// -----------------------------------------------------------------
+
+/**
+ * Start a program without tying it to this app: it runs from its own folder,
+ * keeps running if the launcher closes, and output can't fill a buffer.
+ * Programs that need elevation (common for uninstallers) fall back to the
+ * shell, which shows the UAC prompt.
+ */
+function startDetached(file) {
+  return new Promise((resolve) => {
+    let child;
+    const fallback = async (err) => {
+      const shellError = await shell.openPath(file);
+      if (shellError) resolve({ success: false, error: shellError || err.message });
+      else resolve({ success: true });
+    };
+
+    try {
+      child = spawn(file, [], {
+        cwd: path.dirname(file),
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      });
+    } catch (err) {
+      fallback(err);
+      return;
+    }
+
+    child.once('error', (err) => {
+      console.error(`Failed to start ${file}:`, err.message);
+      fallback(err);
+    });
+    child.once('spawn', () => {
+      child.unref();
+      resolve({ success: true });
+    });
+  });
+}
+
+async function openSteamUrl(url) {
+  try {
+    await shell.openExternal(url);
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: `Could not open Steam: ${err.message}` };
+  }
+}
+
+// -----------------------------------------------------------------
+// IPC
+// -----------------------------------------------------------------
+
+function registerIPCHandlers() {
+  ipcMain.handle('scan-games', async (event, force = false) => {
+    if (scanPromise) return scanPromise;
+    if (force) folderSizeCache.clear();
+
+    const generation = ++scanGeneration;
+    scanPromise = scanAllFolders()
+      .then((result) => {
+        computeMissingSizes(generation).catch(err => console.error('Size computation failed:', err));
+        return result;
+      })
+      .catch((err) => {
+        console.error('Scan failed:', err);
+        return { error: `Scan failed: ${err.message}` };
+      })
+      .finally(() => {
+        scanPromise = null;
+      });
+    return scanPromise;
+  });
+
+  ipcMain.handle('get-config', async () => {
+    return { folders: loadConfig().folders };
+  });
+
+  ipcMain.handle('add-folder', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openDirectory'],
+      title: 'Select Game Folder',
+    });
+
+    if (result.canceled || result.filePaths.length === 0) {
+      return { success: false, canceled: true };
+    }
+
+    const config = loadConfig();
+    const folder = result.filePaths[0];
+
+    if (config.folders.some(f => samePath(f, folder))) {
+      return { success: false, error: 'That folder is already in your library', folders: config.folders };
+    }
+
+    config.folders.push(folder);
+    saveConfig(config);
+    return { success: true, folders: config.folders };
+  });
+
+  ipcMain.handle('remove-folder', async (event, folderPath) => {
+    const config = loadConfig();
+    config.folders = config.folders.filter(f => f !== folderPath);
+    saveConfig(config);
+    return { success: true, folders: config.folders };
+  });
+
+  ipcMain.handle('launch-game', async (event, gameId, exePath = null) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+
+    // Steam games go through Steam so DRM, overlays and launch options work.
+    if (!exePath && game.appid) {
+      return openSteamUrl(`steam://rungameid/${game.appid}`);
+    }
+
+    const target = exePath || game.executables[0];
+    if (!target) return { success: false, error: 'No executable found for this game' };
+    if (!game.executables.includes(target)) {
+      return { success: false, error: 'Unknown executable' };
+    }
+    if (!fs.existsSync(target)) {
+      return { success: false, error: `Executable not found: ${target}` };
+    }
+    return startDetached(target);
+  });
+
+  ipcMain.handle('open-game-folder', async (event, gameId) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    const error = await shell.openPath(game.path);
+    return error ? { success: false, error } : { success: true };
+  });
+
+  ipcMain.handle('load-cover-image', async (event, gameId, kind = 'cover') => {
+    const game = getGame(gameId);
+    if (!game) return { error: 'Game not found' };
+    const imagePath = kind === 'hero' ? game.heroImage : game.coverImage;
+    if (!imagePath) return { error: 'No image' };
+
+    try {
+      const buffer = await fs.promises.readFile(imagePath);
+      const mimeType = IMAGE_MIME_TYPES[path.extname(imagePath).toLowerCase()] || 'application/octet-stream';
+      return { dataUrl: `data:${mimeType};base64,${buffer.toString('base64')}` };
+    } catch (err) {
+      console.error(`Error loading image for ${game.name}:`, err.message);
+      return { error: err.message };
+    }
+  });
+
+  ipcMain.handle('load-exe-icon', async (event, gameId) => {
+    const game = getGame(gameId);
+    const exe = game && game.executables[0];
+    if (!exe) return { error: 'No executable' };
+    try {
+      const icon = await app.getFileIcon(exe, { size: 'large' });
+      return icon.isEmpty() ? { error: 'No icon' } : { dataUrl: icon.toDataURL() };
+    } catch (err) {
+      return { error: err.message };
+    }
+  });
+
+  ipcMain.handle('run-uninstaller', async (event, gameId) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+
+    if (game.appid) {
+      // Steam shows its own confirmation dialog.
+      const result = await openSteamUrl(`steam://uninstall/${game.appid}`);
+      return { ...result, viaSteam: true };
+    }
+
+    if (!game.uninstallerPath || !fs.existsSync(game.uninstallerPath)) {
+      return { success: false, error: 'Uninstaller not found' };
+    }
+
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: 'Uninstall Game',
+      message: `Run the uninstaller for "${game.name}"?`,
+      detail: game.uninstallerPath,
+      buttons: ['Cancel', 'Run Uninstaller'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response !== 1) return { success: false, canceled: true };
+
+    return startDetached(game.uninstallerPath);
+  });
+
+  ipcMain.handle('get-all-metadata', async () => {
+    return { metadata: store.get('gamesMetadata', {}) };
+  });
+
+  ipcMain.handle('edit-game-metadata', async (event, gameName, metadata) => {
+    if (typeof gameName !== 'string' || !metadata || typeof metadata !== 'object') {
+      return { success: false, error: 'Invalid metadata' };
+    }
+    const allGames = store.get('gamesMetadata', {});
+    allGames[gameName] = { ...allGames[gameName], ...metadata };
+    store.set('gamesMetadata', allGames);
+    return { success: true };
+  });
+}
+
+app.whenReady().then(() => {
+  registerIPCHandlers();
+  createWindow();
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
+
+app.on('activate', () => {
+  if (BrowserWindow.getAllWindows().length === 0) {
+    createWindow();
+  }
+});

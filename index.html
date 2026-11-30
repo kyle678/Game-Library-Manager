@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+  <title>Game Library Manager</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Sidebar -->
+  <div class="sidebar">
+    <div class="sidebar-header">
+      <h1 class="logo">🎮 Game Library</h1>
+    </div>
+    
+    <nav class="sidebar-nav">
+      <button class="nav-btn active" data-view="all">
+        <span class="nav-icon">📚</span> All Games
+      </button>
+      <button class="nav-btn" data-view="favorites">
+        <span class="nav-icon">⭐</span> Favorites
+      </button>
+      <button class="nav-btn" data-view="recent">
+        <span class="nav-icon">🕐</span> Recently Played
+      </button>
+    </nav>
+    
+    <div class="sidebar-footer">
+      <button class="scan-btn" id="scanBtn">
+        <span class="btn-icon">🔄</span> Scan Games
+      </button>
+      <button class="settings-btn" id="settingsBtn">
+        <span class="btn-icon">⚙️</span> Settings
+      </button>
+    </div>
+  </div>
+
+  <!-- Main Content -->
+  <div class="main-content">
+    <!-- Header -->
+    <header class="header">
+      <div class="search-bar">
+        <span class="search-icon">🔍</span>
+        <input type="text" id="searchInput" placeholder="Search games..." autocomplete="off">
+      </div>
+      <div class="view-controls">
+        <button class="view-btn active" data-layout="grid" title="Grid View">▦</button>
+        <button class="view-btn" data-layout="list" title="List View">☰</button>
+        <button class="sort-btn" id="sortBtn" title="Change sort order">↕️ <span id="sortLabel">Name (A-Z)</span></button>
+      </div>
+    </header>
+
+    <!-- Loading State -->
+    <div class="loading-container" id="loadingContainer" style="display: none;">
+      <div class="spinner"></div>
+      <p class="loading-text">Scanning games...</p>
+    </div>
+
+    <!-- Empty State -->
+    <div class="empty-state" id="emptyState" style="display: none;">
+      <div class="empty-icon">🎮</div>
+      <h2 id="emptyTitle">No Games Found</h2>
+      <p id="emptyMessage">Click "Scan Games" to discover your game library</p>
+      <button class="primary-btn" id="scanBtnEmpty">Scan Games</button>
+    </div>
+
+    <!-- Game Grid -->
+    <div class="games-container" id="gamesContainer">
+      <!-- Games will be dynamically inserted here -->
+    </div>
+  </div>
+
+  <!-- Game Detail Modal -->
+  <div class="modal-overlay" id="modalOverlay" style="display: none;">
+    <div class="modal" id="gameModal">
+      <button class="modal-close" id="modalClose">×</button>
+      
+      <div class="modal-content" id="modalContent">
+        <!-- Dynamic content will be inserted here -->
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-overlay" id="settingsOverlay" style="display: none;">
+    <div class="modal settings-modal">
+      <button class="modal-close" id="settingsClose">×</button>
+      
+      <div class="settings-content">
+        <h2>⚙️ Settings</h2>
+        
+        <div class="setting-group">
+          <label>Game Folders</label>
+          <div id="folderList" class="folder-list"></div>
+          <button class="secondary-btn add-folder-btn" id="addFolderBtn">+ Add Folder</button>
+        </div>
+        
+        <div class="setting-group">
+          <label>Default View</label>
+          <select id="defaultView">
+            <option value="all">All Games</option>
+            <option value="favorites">Favorites</option>
+            <option value="recent">Recently Played</option>
+          </select>
+        </div>
+        
+        <div class="setting-group">
+          <label>Sort Order</label>
+          <select id="sortOrder">
+            <option value="name-asc">Name (A-Z)</option>
+            <option value="name-desc">Name (Z-A)</option>
+            <option value="size-desc">Size (Largest First)</option>
+            <option value="size-asc">Size (Smallest First)</option>
+            <option value="recent">Recently Played</option>
+          </select>
+        </div>
+        
+        <button class="primary-btn save-btn" id="saveSettings">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Notification -->
+  <div class="notification" id="notification"></div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>
