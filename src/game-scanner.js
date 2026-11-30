@@ -392,18 +392,22 @@ class GameScanner {
       if (isCancelled()) return null;
       const current = stack.pop();
       const entries = await readDirSafe(current);
-      await Promise.all(entries.map(async (entry) => {
+      const sizes = await Promise.all(entries.map(async (entry) => {
         const full = path.join(current, entry.name);
         if (entry.isDirectory()) {
           stack.push(full);
-        } else if (entry.isFile()) {
-          try {
-            total += (await fsp.stat(full)).size;
-          } catch {
-            // skip unreadable files
-          }
+          return 0;
+        }
+        if (!entry.isFile()) return 0;
+        try {
+          return (await fsp.stat(full)).size;
+        } catch {
+          return 0; // skip unreadable files
         }
       }));
+      // Sum after the awaits finish: `total += await ...` inside the callbacks
+      // reads `total` before awaiting, so parallel stats would overwrite each other.
+      for (const size of sizes) total += size;
     }
     return total;
   }
