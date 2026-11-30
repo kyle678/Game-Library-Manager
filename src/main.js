@@ -181,6 +181,9 @@ async function scanAllFolders() {
   const aiCache = store.get('aiGenreCache', {});
   for (const game of games) applyAiResult(game, aiCache[game.id]);
 
+  const launchTargets = store.get('launchTargets', {});
+  for (const game of games) game.launchTarget = resolveLaunchTarget(game, launchTargets);
+
   gamesById = new Map(games.map(g => [g.id, g]));
   console.log(`Scanned ${games.length} games from ${config.folders.length} folder(s)`);
   return { games, noFolders: false, missingFolders };
@@ -261,6 +264,32 @@ async function classifyMissingGenres(generation) {
   }
   // A rescan happened while this batch ran; classify the new results.
   if (generation !== scanGeneration) classifyMissingGenres(scanGeneration);
+}
+
+// -----------------------------------------------------------------
+// Remembered launch target
+// -----------------------------------------------------------------
+
+// Launch target meaning "start through Steam" rather than an executable path
+const STEAM_TARGET = 'steam';
+
+/**
+ * What the main Launch button starts: the last target launched successfully,
+ * if it is still valid, else Steam for Steam games, else the best-ranked exe.
+ */
+function resolveLaunchTarget(game, launchTargets = store.get('launchTargets', {})) {
+  const saved = launchTargets[game.id];
+  if (saved === STEAM_TARGET && game.appid) return STEAM_TARGET;
+  if (saved && game.executables.includes(saved) && fs.existsSync(saved)) return saved;
+  if (game.appid) return STEAM_TARGET;
+  return game.executables[0] || null;
+}
+
+function rememberLaunchTarget(game, target) {
+  const launchTargets = store.get('launchTargets', {});
+  launchTargets[game.id] = target;
+  store.set('launchTargets', launchTargets);
+  game.launchTarget = target;
 }
 
 function getGame(gameId) {
@@ -381,20 +410,27 @@ function registerIPCHandlers() {
     const game = getGame(gameId);
     if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
 
-    // Steam games go through Steam so DRM, overlays and launch options work.
-    if (!exePath && game.appid) {
-      return openSteamUrl(`steam://rungameid/${game.appid}`);
+    // No explicit choice: use whatever was launched last time (or the default).
+    const target = exePath || resolveLaunchTarget(game);
+    if (!target) return { success: false, error: 'No executable found for this game' };
+
+    let result;
+    if (target === STEAM_TARGET) {
+      // Steam games go through Steam so DRM, overlays and launch options work.
+      if (!game.appid) return { success: false, error: 'This game is not from Steam' };
+      result = await openSteamUrl(`steam://rungameid/${game.appid}`);
+    } else {
+      if (!game.executables.includes(target)) {
+        return { success: false, error: 'Unknown executable' };
+      }
+      if (!fs.existsSync(target)) {
+        return { success: false, error: `Executable not found: ${target}` };
+      }
+      result = await startDetached(target);
     }
 
-    const target = exePath || game.executables[0];
-    if (!target) return { success: false, error: 'No executable found for this game' };
-    if (!game.executables.includes(target)) {
-      return { success: false, error: 'Unknown executable' };
-    }
-    if (!fs.existsSync(target)) {
-      return { success: false, error: `Executable not found: ${target}` };
-    }
-    return startDetached(target);
+    if (result.success) rememberLaunchTarget(game, target);
+    return { ...result, launchTarget: game.launchTarget };
   });
 
   ipcMain.handle('open-game-folder', async (event, gameId) => {

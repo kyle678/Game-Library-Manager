@@ -754,7 +754,10 @@ function openGameDetail(game) {
   modalGameId = game.id;
   renderGameDetail(game);
   modalOverlay.style.display = 'flex';
+  loadModalHeader(game);
+}
 
+function loadModalHeader(game) {
   loadHero(game).then((src) => {
     if (modalGameId !== game.id) return; // a different game was opened meanwhile
     const header = modalContent.querySelector('.game-detail-header');
@@ -775,17 +778,32 @@ function renderGameDetail(game) {
   const isFav = favorites.has(game.id);
   const isSteam = game.source === 'steam';
 
-  const exeListHTML = game.executables.length > 0 ? `
-    <div class="game-detail-exe-list">
-      <div class="exe-list-title">Executables — click to launch directly</div>
-      ${game.executables.map((exe, i) => `
-        <div class="exe-item" data-action="launch-exe" data-index="${i}" title="${escapeHtml(exe)}">
+  const defaultBadge = '<span class="exe-default-badge">Launch button</span>';
+  const launchOptions = [
+    ...(isSteam ? [`
+        <div class="exe-item${game.launchTarget === 'steam' ? ' is-default' : ''}" data-action="launch-steam" title="Start through Steam">
+          <span>▶</span>
+          <span>Steam</span>
+          ${game.launchTarget === 'steam' ? defaultBadge : ''}
+        </div>`] : []),
+    ...game.executables.map((exe, i) => `
+        <div class="exe-item${game.launchTarget === exe ? ' is-default' : ''}" data-action="launch-exe" data-index="${i}" title="${escapeHtml(exe)}">
           <span>▶</span>
           <span>${escapeHtml(exe.slice(game.path.length + 1) || exe)}</span>
-        </div>`).join('')}
+          ${game.launchTarget === exe ? defaultBadge : ''}
+        </div>`),
+  ];
+
+  const exeListHTML = launchOptions.length > 1 ? `
+    <div class="game-detail-exe-list">
+      <div class="exe-list-title">Launch options — the one you use becomes the Launch button</div>
+      ${launchOptions.join('')}
     </div>` : '';
 
-  const canLaunch = isSteam || game.executables.length > 0;
+  const canLaunch = Boolean(game.launchTarget);
+  const launchLabel = game.launchTarget === 'steam'
+    ? 'Play via Steam'
+    : `Launch ${game.launchTarget ? escapeHtml(game.launchTarget.split(/[\\/]/).pop()) : 'Game'}`;
 
   modalContent.innerHTML = `
     <div class="game-detail-header">
@@ -798,7 +816,7 @@ function renderGameDetail(game) {
 
     <div class="game-detail-body">
       <div class="game-detail-actions">
-        ${canLaunch ? `<button class="action-btn launch" data-action="launch">▶ ${isSteam ? 'Play via Steam' : 'Launch Game'}</button>` : ''}
+        ${canLaunch ? `<button class="action-btn launch" data-action="launch">▶ ${launchLabel}</button>` : ''}
         <button class="action-btn secondary" data-action="open-folder">📂 Open Folder</button>
         <button class="action-btn secondary" data-action="favorite">${isFav ? '⭐ Favorited' : '☆ Add to Favorites'}</button>
         ${game.hasUninstaller ? `<button class="action-btn danger" data-action="uninstall">🗑️ Uninstall</button>` : ''}
@@ -841,6 +859,9 @@ function handleModalAction(e) {
       break;
     case 'launch-exe':
       launchGame(game, game.executables[Number(target.dataset.index)]);
+      break;
+    case 'launch-steam':
+      launchGame(game, 'steam');
       break;
     case 'open-folder':
       openGameFolder(game);
@@ -892,6 +913,14 @@ async function launchGame(game, exePath = null) {
     const result = await window.api.launchGame(game.id, exePath);
     if (result.success) {
       showNotification(`Launching ${displayName(game)}...`, 'success');
+      if (result.launchTarget !== undefined && result.launchTarget !== game.launchTarget) {
+        game.launchTarget = result.launchTarget;
+        // Show the new Launch button and default marker
+        if (modalGameId === game.id) {
+          renderGameDetail(game);
+          loadModalHeader(game);
+        }
+      }
       addToRecentlyPlayed(game.id);
     } else {
       showNotification(result.error || 'Failed to launch game', 'error');

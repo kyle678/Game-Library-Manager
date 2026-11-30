@@ -1121,3 +1121,23 @@ body {
     gap: 12px;
   }
 }
+
+/* Launch option the Launch button currently uses */
+.exe-item {
+  border: 1px solid transparent;
+}
+
+.exe-item.is-default {
+  color: var(--text-primary);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+}
+
+.exe-default-badge {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.15);
+  color: var(--accent-green);
+  font-size: 11px;
+  font-weight: 600;
+}
