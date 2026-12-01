@@ -34,4 +34,9 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('game-size', listener);
     return () => ipcRenderer.removeListener('game-size', listener);
   },
+  onPlaytime: (callback) => {
+    const listener = (event, payload) => callback(payload);
+    ipcRenderer.on('playtime', listener);
+    return () => ipcRenderer.removeListener('playtime', listener);
+  },
 });

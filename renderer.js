@@ -7,6 +7,7 @@ const SORT_OPTIONS = [
   ['name-desc', 'Name (Z-A)'],
   ['size-desc', 'Size (Largest)'],
   ['size-asc', 'Size (Smallest)'],
+  ['playtime', 'Most Played'],
   ['recent', 'Recently Played'],
 ];
 const SORT_LABELS = Object.fromEntries(SORT_OPTIONS);
@@ -178,6 +179,20 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (modalSize) modalSize.textContent = formatSize(size);
     }
   });
+
+  window.api.onPlaytime((update) => {
+    const game = allGames.find(g => g.id === update.id);
+    if (!game) return;
+    game.playtime = {
+      totalMs: update.totalMs,
+      sessions: update.sessions,
+      lastPlayed: update.lastPlayed,
+      playingSince: update.playingSince,
+    };
+    updatePlaytimeDisplay(game);
+    if (currentSort === 'playtime') renderGames();
+  });
+  setInterval(refreshPlayingTimers, 30000);
 
   await loadConfigFolders();
   try {
@@ -579,10 +594,13 @@ function createGameCard(game) {
       <div class="game-name" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
       <div class="game-meta">
         <span class="game-size">${sizeStr}</span>
+        <span class="game-playtime">${escapeHtml(playtimeLabel(game))}</span>
         <button class="game-fav-btn" title="Toggle Favorite">${isFav ? '⭐' : '☆'}</button>
       </div>
     </div>
   `;
+
+  if (game.playtime && game.playtime.playingSince) card.classList.add('is-playing');
 
   const cached = coverCache.get(game.id);
   if (cached) applyCover(card, cached);
@@ -710,6 +728,9 @@ function sortGames(games, sortKey) {
     case 'size-asc':
       sorted.sort((a, b) => (a.folderSize || 0) - (b.folderSize || 0) || byName(a, b));
       break;
+    case 'playtime':
+      sorted.sort((a, b) => ((b.playtime && b.playtime.totalMs) || 0) - ((a.playtime && a.playtime.totalMs) || 0) || byName(a, b));
+      break;
     case 'recent':
       sorted.sort((a, b) => {
         const aIdx = recentlyPlayed.indexOf(a.id);
@@ -831,11 +852,14 @@ function renderGameDetail(game) {
           <div class="stat-value">${game.executables.length}</div>
           <div class="stat-label">Executables</div>
         </div>
-        ${game.lastPlayed ? `
-          <div class="stat-card">
-            <div class="stat-value">${escapeHtml(new Date(game.lastPlayed).toLocaleDateString())}</div>
-            <div class="stat-label">Last Played (Steam)</div>
-          </div>` : ''}
+        <div class="stat-card">
+          <div class="stat-value game-detail-playtime">${escapeHtml(playtimeLabel(game) || '\u2014')}</div>
+          <div class="stat-label">Play Time</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value game-detail-lastplayed">${escapeHtml(lastPlayedLabel(game))}</div>
+          <div class="stat-label">Last Played</div>
+        </div>
       </div>
 
       <div class="game-detail-genres" id="modalGenres">${genresRowHTML(game)}</div>
@@ -1216,6 +1240,57 @@ function formatSize(bytes) {
   const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
   const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), sizes.length - 1);
   return parseFloat((bytes / Math.pow(1024, i)).toFixed(2)) + ' ' + sizes[i];
+}
+
+function formatPlaytime(ms) {
+  if (ms < 60000) return '<1m';
+  const mins = Math.floor(ms / 60000);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return `${hours}h ${remMins}m`;
+}
+
+function playtimeLabel(game) {
+  if (game.playtime && game.playtime.playingSince) {
+    return 'Playing \u00B7 ' + formatPlaytime(Date.now() - game.playtime.playingSince);
+  }
+  if (game.playtime && game.playtime.totalMs > 0) {
+    return formatPlaytime(game.playtime.totalMs);
+  }
+  return '';
+}
+
+function lastPlayedLabel(game) {
+  if (game.playtime && game.playtime.playingSince) return 'Now';
+  const steamVal = game.lastPlayed || 0;
+  const ptVal = (game.playtime && game.playtime.lastPlayed) || 0;
+  const val = Math.max(steamVal, ptVal);
+  if (val === 0) return '\u2014';
+  return new Date(val).toLocaleDateString();
+}
+
+function updatePlaytimeDisplay(game) {
+  const card = cardElements.get(game.id);
+  if (card) {
+    const ptEl = card.querySelector('.game-playtime');
+    if (ptEl) ptEl.textContent = playtimeLabel(game);
+    card.classList.toggle('is-playing', Boolean(game.playtime && game.playtime.playingSince));
+  }
+  if (modalGameId === game.id) {
+    const modalPt = modalContent.querySelector('.game-detail-playtime');
+    if (modalPt) modalPt.textContent = playtimeLabel(game) || '\u2014';
+    const modalLp = modalContent.querySelector('.game-detail-lastplayed');
+    if (modalLp) modalLp.textContent = lastPlayedLabel(game);
+  }
+}
+
+function refreshPlayingTimers() {
+  for (const game of allGames) {
+    if (game.playtime && game.playtime.playingSince) {
+      updatePlaytimeDisplay(game);
+    }
+  }
 }
 
 function escapeHtml(value) {

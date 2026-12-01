@@ -1141,3 +1141,19 @@ body {
   font-size: 11px;
   font-weight: 600;
 }
+
+.game-playtime {
+  margin-left: auto;
+  margin-right: 6px;
+  white-space: nowrap;
+}
+
+.game-card.is-playing {
+  outline: 2px solid var(--accent-green);
+  outline-offset: -2px;
+}
+
+.game-card.is-playing .game-playtime {
+  color: var(--accent-green);
+  font-weight: 600;
+}

@@ -6,6 +6,7 @@ const Store = require('electron-store');
 const GameScanner = require('./game-scanner');
 const { resolveGamesDir } = require('./game-scanner');
 const ollama = require('./ollama-genres');
+const PlaytimeTracker = require('./playtime-tracker');
 
 // Project root is one level above src/. In an installed build this is inside
 // the read-only app.asar archive, so nothing may be written here.
@@ -33,6 +34,7 @@ const IMAGE_MIME_TYPES = {
 };
 
 let mainWindow = null;
+let playtime = null; // PlaytimeTracker, created once the app is ready
 
 // Results of the most recent scan, keyed by game id (its folder path).
 // Every IPC call that touches the filesystem is validated against this map,
@@ -182,7 +184,10 @@ async function scanAllFolders() {
   for (const game of games) applyAiResult(game, aiCache[game.id]);
 
   const launchTargets = store.get('launchTargets', {});
-  for (const game of games) game.launchTarget = resolveLaunchTarget(game, launchTargets);
+  for (const game of games) {
+    game.launchTarget = resolveLaunchTarget(game, launchTargets);
+    game.playtime = playtime.stats(game.id);
+  }
 
   gamesById = new Map(games.map(g => [g.id, g]));
   console.log(`Scanned ${games.length} games from ${config.folders.length} folder(s)`);
@@ -429,7 +434,10 @@ function registerIPCHandlers() {
       result = await startDetached(target);
     }
 
-    if (result.success) rememberLaunchTarget(game, target);
+    if (result.success) {
+      rememberLaunchTarget(game, target);
+      playtime.track(game);
+    }
     return { ...result, launchTarget: game.launchTarget };
   });
 
@@ -583,8 +591,17 @@ function registerIPCHandlers() {
 }
 
 app.whenReady().then(() => {
+  playtime = new PlaytimeTracker(store, (update) => {
+    const game = gamesById.get(update.id);
+    if (game) game.playtime = { totalMs: update.totalMs, sessions: update.sessions, lastPlayed: update.lastPlayed, playingSince: update.playingSince };
+    sendToRenderer('playtime', update);
+  });
   registerIPCHandlers();
   createWindow();
+});
+
+app.on('before-quit', () => {
+  if (playtime) playtime.stop();
 });
 
 app.on('window-all-closed', () => {
