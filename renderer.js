@@ -17,6 +17,7 @@ const TILE_MIN = 140;
 const TILE_MAX = 320;
 const TILE_DEFAULT = 200;
 const UNCATEGORIZED = '__uncategorized__';
+const HIDDEN_VIEW = 'hidden';
 
 let allGames = [];
 let currentView = 'all';
@@ -26,6 +27,7 @@ let genreFilter = 'all';
 let folderFilter = 'all';
 let tileSize = TILE_DEFAULT;
 let favorites = new Set();   // game ids (folder paths)
+let hiddenGames = new Set(); // game ids left out of every view except Hidden
 let collections = [];        // [{ id, name, gameIds }], saved by the main process
 let recentlyPlayed = [];     // game ids, most recent first
 let gameMetadata = {};       // game id -> { customName, genres }
@@ -127,6 +129,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   document.getElementById('saveSettings').addEventListener('click', saveSettings);
   document.getElementById('addFolderBtn').addEventListener('click', addFolder);
+  document.getElementById('exportLibraryBtn').addEventListener('click', exportLibrary);
+  document.getElementById('importLibraryBtn').addEventListener('click', importLibrary);
   setupCollections();
   document.getElementById('folderList').addEventListener('click', (e) => {
     const btn = e.target.closest('.remove-folder-btn');
@@ -211,6 +215,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   } catch (err) {
     console.error('Error loading AI settings:', err);
   }
+  await loadLists();
   await loadCollections();
   scanGames(false);
 });
@@ -236,12 +241,6 @@ function loadSettings() {
   tileSize = Number.isFinite(savedTile) && settings.tileSize != null
     ? Math.min(TILE_MAX, Math.max(TILE_MIN, savedTile))
     : TILE_DEFAULT;
-
-  const favs = readJSON('gameLibraryFavorites', []);
-  favorites = new Set(Array.isArray(favs) ? favs : []);
-
-  const recent = readJSON('gameLibraryRecent', []);
-  recentlyPlayed = Array.isArray(recent) ? recent : [];
 }
 
 function persistSettings(partial) {
@@ -249,12 +248,113 @@ function persistSettings(partial) {
   localStorage.setItem('gameLibrarySettings', JSON.stringify(settings));
 }
 
+/**
+ * Favorites, recently played and hidden games are saved by the main process so
+ * they are included in library backups. Older versions kept favorites and
+ * recently played in localStorage; those are moved over the first time.
+ */
+async function loadLists() {
+  try {
+    const lists = await window.api.listsGet();
+    if (lists.hadLists) {
+      favorites = new Set(lists.favorites);
+      recentlyPlayed = lists.recentlyPlayed;
+      hiddenGames = new Set(lists.hiddenGames);
+      return;
+    }
+    const favs = readJSON('gameLibraryFavorites', []);
+    const recent = readJSON('gameLibraryRecent', []);
+    favorites = new Set(Array.isArray(favs) ? favs : []);
+    recentlyPlayed = Array.isArray(recent) ? recent : [];
+    hiddenGames = new Set(lists.hiddenGames);
+    const result = await window.api.listsSave({
+      favorites: [...favorites], recentlyPlayed, hiddenGames: [...hiddenGames],
+    });
+    if (result.success) {
+      localStorage.removeItem('gameLibraryFavorites');
+      localStorage.removeItem('gameLibraryRecent');
+    }
+  } catch (err) {
+    console.error('Error loading favorites and hidden games:', err);
+  }
+}
+
+function saveLists(lists) {
+  window.api.listsSave(lists)
+    .then((result) => {
+      if (!result.success) throw new Error(result.error);
+    })
+    .catch((err) => {
+      console.error('Error saving lists:', err);
+      showNotification('Could not save your changes', 'error');
+    });
+}
+
 function persistFavorites() {
-  localStorage.setItem('gameLibraryFavorites', JSON.stringify([...favorites]));
+  saveLists({ favorites: [...favorites] });
 }
 
 function persistRecent() {
-  localStorage.setItem('gameLibraryRecent', JSON.stringify(recentlyPlayed));
+  saveLists({ recentlyPlayed });
+}
+
+function persistHidden() {
+  saveLists({ hiddenGames: [...hiddenGames] });
+}
+
+/** Display preferences (default view, sort order, tile size) for backups. */
+function uiSettingsForBackup() {
+  return readJSON('gameLibrarySettings', {});
+}
+
+async function exportLibrary() {
+  try {
+    const result = await window.api.exportLibrary(uiSettingsForBackup());
+    if (result.canceled) return;
+    if (!result.success) {
+      showNotification(result.error || 'Could not export library data', 'error');
+      return;
+    }
+    showNotification(`Library data exported to ${result.filePath}`, 'success');
+  } catch (err) {
+    console.error('Export error:', err);
+    showNotification('Could not export library data', 'error');
+  }
+}
+
+async function importLibrary() {
+  let result;
+  try {
+    result = await window.api.importLibrary(uiSettingsForBackup());
+  } catch (err) {
+    console.error('Import error:', err);
+    showNotification('Could not import library data', 'error');
+    return;
+  }
+  if (result.canceled) return;
+  if (!result.success) {
+    showNotification(result.error || 'Could not import library data', 'error');
+    return;
+  }
+
+  localStorage.setItem('gameLibrarySettings', JSON.stringify(result.uiSettings || {}));
+  loadSettings();
+  document.getElementById('tileSize').value = tileSize;
+  applyTileSize();
+  updateViewButtons();
+  updateSortLabel();
+  closeSettings();
+
+  await loadLists();
+  await loadCollections();
+  await loadConfigFolders();
+  try {
+    aiSettings = (await window.api.aiGetSettings()).settings;
+  } catch (err) {
+    console.error('Error loading AI settings:', err);
+  }
+  showNotification('Library data imported. Rescanning...', 'success');
+  await scanGames(true);
 }
 
 async function loadConfigFolders() {
@@ -501,9 +601,41 @@ function displayName(game) {
   return game.customName || game.name;
 }
 
+/** Games shown in the library: everything except hidden games, or only those in the Hidden view. */
+function viewableGames() {
+  return currentView === HIDDEN_VIEW
+    ? allGames.filter(g => hiddenGames.has(g.id))
+    : allGames.filter(g => !hiddenGames.has(g.id));
+}
+
+function hiddenCount() {
+  return allGames.filter(g => hiddenGames.has(g.id)).length;
+}
+
+function updateHiddenNav() {
+  const btn = document.getElementById('hiddenNavBtn');
+  const count = hiddenCount();
+  btn.style.display = count > 0 || currentView === HIDDEN_VIEW ? '' : 'none';
+  document.getElementById('hiddenCount').textContent = count;
+}
+
+function toggleHidden(game) {
+  const nowHidden = !hiddenGames.has(game.id);
+  if (nowHidden) hiddenGames.add(game.id);
+  else hiddenGames.delete(game.id);
+  persistHidden();
+  populateFilters();
+  renderGames();
+  showNotification(nowHidden
+    ? `Hid ${displayName(game)}. Find it under Hidden in the sidebar.`
+    : `${displayName(game)} is back in your library`, 'info');
+  return nowHidden;
+}
+
 function renderGames() {
   const searchTerm = searchInput.value.trim().toLowerCase();
-  let filtered = [...allGames];
+  let filtered = viewableGames();
+  const poolSize = filtered.length;
 
   if (currentView === 'favorites') {
     filtered = filtered.filter(g => favorites.has(g.id));
@@ -531,8 +663,9 @@ function renderGames() {
       g.folderName.toLowerCase().includes(searchTerm));
   }
 
-  updateFilterStatus(filtered.length);
+  updateFilterStatus(filtered.length, poolSize);
   renderCollectionsList();
+  updateHiddenNav();
 
   // The Recently Played view is always ordered by recency.
   filtered = sortGames(filtered, currentView === 'recent' ? 'recent' : currentSort);
@@ -588,6 +721,9 @@ function showEmptyState(searchTerm) {
     } else if (isCollectionView()) {
       title.textContent = 'This Collection Is Empty';
       message.textContent = 'Drag games onto the collection in the sidebar, or add them from a game\'s window.';
+    } else if (currentView === HIDDEN_VIEW) {
+      title.textContent = 'No Hidden Games';
+      message.textContent = 'Games you hide from a game\'s window are kept here, out of the rest of your library.';
     } else if (currentView === 'favorites') {
       title.textContent = 'No Favorites Yet';
       message.textContent = 'Click the ☆ on a game to add it to your favorites.';
@@ -868,6 +1004,7 @@ function renderGameDetail(game) {
         <button class="action-btn secondary" data-action="open-folder">📂 Open Folder</button>
         ${canLaunch ? '<button class="action-btn secondary" data-action="create-shortcut" title="Put a shortcut on your desktop that launches this game through Game Library Manager, so play time is tracked">🖥️ Desktop Shortcut</button>' : ''}
         <button class="action-btn secondary" data-action="favorite">${isFav ? '⭐ Favorited' : '☆ Add to Favorites'}</button>
+        <button class="action-btn secondary" data-action="toggle-hidden" title="${hiddenGames.has(game.id) ? 'Show this game in your library again' : 'Keep this game out of your library views (it stays installed)'}">${hiddenGames.has(game.id) ? '👁️ Unhide' : '🙈 Hide'}</button>
         ${game.hasUninstaller ? `<button class="action-btn danger" data-action="uninstall">🗑️ Uninstall</button>` : ''}
       </div>
 
@@ -945,6 +1082,12 @@ function handleModalAction(e) {
     case 'uninstall':
       runUninstaller(game);
       break;
+    case 'toggle-hidden': {
+      toggleHidden(game);
+      renderGameDetail(game);
+      loadModalHeader(game);
+      break;
+    }
     case 'filter-genre':
       closeModal();
       setGenreFilter(target.dataset.genre);
@@ -1143,14 +1286,15 @@ function populateFilters() {
   const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });
 
   // Genres
+  const games = allGames.filter(g => !hiddenGames.has(g.id));
   const genreCounts = new Map();
   let uncategorized = 0;
-  for (const game of allGames) {
+  for (const game of games) {
     const genres = effectiveGenres(game);
     if (genres.length === 0) uncategorized++;
     for (const g of genres) genreCounts.set(g, (genreCounts.get(g) || 0) + 1);
   }
-  const genreOptions = [['all', `All genres (${allGames.length})`]];
+  const genreOptions = [['all', `All genres (${games.length})`]];
   for (const g of [...genreCounts.keys()].sort(byName)) {
     genreOptions.push([g, `${g} (${genreCounts.get(g)})`]);
   }
@@ -1160,12 +1304,12 @@ function populateFilters() {
 
   // Folders
   const folders = new Map();
-  for (const game of allGames) {
+  for (const game of games) {
     const entry = folders.get(game.library) || { label: game.libraryLabel, count: 0 };
     entry.count++;
     folders.set(game.library, entry);
   }
-  const folderOptions = [['all', `All folders (${allGames.length})`]];
+  const folderOptions = [['all', `All folders (${games.length})`]];
   for (const [folder, { label, count }] of [...folders].sort((a, b) => byName(a[1].label, b[1].label))) {
     folderOptions.push([folder, `${label} (${count})`, folder]);
   }
@@ -1185,13 +1329,13 @@ function fillSelect(select, options, selected) {
   select.value = selected;
 }
 
-function updateFilterStatus(shown) {
+function updateFilterStatus(shown, total) {
   document.getElementById('genreFilter').classList.toggle('active', genreFilter !== 'all');
   document.getElementById('folderFilter').classList.toggle('active', folderFilter !== 'all');
   document.getElementById('clearFilters').style.display = filtersActive() ? '' : 'none';
   const count = document.getElementById('resultCount');
-  count.textContent = allGames.length > 0 && shown !== allGames.length
-    ? `Showing ${shown} of ${allGames.length}`
+  count.textContent = total > 0 && shown !== total
+    ? `Showing ${shown} of ${total}`
     : '';
 }
 
@@ -1216,6 +1360,7 @@ function genresRowHTML(game) {
     source = '<span class="genre-source">(from Steam)</span>';
   } else if (game.aiIsGame === false) {
     source = `<span class="genre-source">(${escapeHtml(game.aiModel)} thinks this isn't a game)</span>`;
+    if (!hiddenGames.has(game.id)) source += '<button class="link-btn" data-action="toggle-hidden">🙈 Hide it</button>';
   } else if (game.aiGenres && game.aiGenres.length > 0) {
     source = `<span class="genre-source">(suggested by ${escapeHtml(game.aiModel)})</span>`;
   }
@@ -1460,7 +1605,7 @@ async function removeGameFromCollection(collection, game) {
 
 function collectionCount(collection) {
   if (allGames.length === 0) return collection.gameIds.length;
-  const ids = new Set(allGames.map(g => g.id));
+  const ids = new Set(allGames.filter(g => !hiddenGames.has(g.id)).map(g => g.id));
   return collection.gameIds.filter(id => ids.has(id)).length;
 }
 

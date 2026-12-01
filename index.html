@@ -24,6 +24,9 @@
       <button class="nav-btn" data-view="recent">
         <span class="nav-icon">🕐</span> Recently Played
       </button>
+      <button class="nav-btn" data-view="hidden" id="hiddenNavBtn" style="display: none;">
+        <span class="nav-icon">🙈</span> Hidden <span class="collection-count" id="hiddenCount">0</span>
+      </button>
     </nav>
 
     <div class="sidebar-collections">
@@ -161,6 +164,15 @@
           </select>
         </div>
         
+        <div class="setting-group">
+          <label>Library Data</label>
+          <div class="backup-row">
+            <button class="secondary-btn" id="exportLibraryBtn" type="button">⬇ Export</button>
+            <button class="secondary-btn" id="importLibraryBtn" type="button">⬆ Import</button>
+          </div>
+          <p class="setting-hint">Saves your folders, favorites, collections, play time, hidden games and edits to one file, so you can restore them after a reinstall or on another PC. Importing replaces your current data.</p>
+        </div>
+
         <button class="primary-btn save-btn" id="saveSettings">Save Settings</button>
       </div>
     </div>

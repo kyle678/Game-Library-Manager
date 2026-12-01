@@ -7,6 +7,7 @@ const GameScanner = require('./game-scanner');
 const { resolveGamesDir } = require('./game-scanner');
 const ollama = require('./ollama-genres');
 const PlaytimeTracker = require('./playtime-tracker');
+const backup = require('./library-backup');
 
 // Project root is one level above src/. In an installed build this is inside
 // the read-only app.asar archive, so nothing may be written here.
@@ -671,6 +672,104 @@ function registerIPCHandlers() {
     allGames[gameId] = { ...allGames[gameId], ...clean };
     store.set('gamesMetadata', allGames);
     return { success: true, metadata: allGames[gameId] };
+  });
+
+  // Favorites, recently played and hidden games (lists of game ids). These
+  // were kept in the window's localStorage before; hadLists=false tells the
+  // window to move its old copies here.
+  ipcMain.handle('lists-get', async () => {
+    return {
+      hadLists: store.has('favorites'),
+      favorites: backup.cleanIdList(store.get('favorites', [])),
+      recentlyPlayed: backup.cleanIdList(store.get('recentlyPlayed', [])),
+      hiddenGames: backup.cleanIdList(store.get('hiddenGames', [])),
+    };
+  });
+
+  ipcMain.handle('lists-save', async (event, lists) => {
+    if (!lists || typeof lists !== 'object') return { success: false, error: 'Invalid lists' };
+    for (const key of ['favorites', 'recentlyPlayed', 'hiddenGames']) {
+      if (key in lists) store.set(key, backup.cleanIdList(lists[key]));
+    }
+    return { success: true };
+  });
+
+  ipcMain.handle('library-export', async (event, uiSettings) => {
+    const date = new Date().toISOString().slice(0, 10);
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: 'Export Library Data',
+      defaultPath: path.join(app.getPath('documents'), `game-library-backup-${date}.json`),
+      filters: [{ name: 'Library backup', extensions: ['json'] }],
+    });
+    if (result.canceled || !result.filePath) return { success: false, canceled: true };
+    try {
+      const data = backup.createBackup(store, loadConfig().folders, uiSettings);
+      fs.writeFileSync(result.filePath, JSON.stringify(data, null, 2));
+      return { success: true, filePath: result.filePath };
+    } catch (err) {
+      return { success: false, error: `Could not save the backup: ${err.message}` };
+    }
+  });
+
+  ipcMain.handle('library-import', async (event, currentUiSettings) => {
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: 'Import Library Data',
+      properties: ['openFile'],
+      filters: [{ name: 'Library backup', extensions: ['json'] }],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) return { success: false, canceled: true };
+
+    let data;
+    try {
+      const stat = fs.statSync(picked.filePaths[0]);
+      if (stat.size > 50 * 1024 * 1024) throw new Error('This file is too large to be a library backup.');
+      const parsed = JSON.parse(fs.readFileSync(picked.filePaths[0], 'utf8'));
+      data = backup.readBackup(parsed, {
+        cleanCollections,
+        isValidAiEndpoint: (endpoint) => {
+          try {
+            ollama.resolveEndpoint(endpoint);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+      });
+    } catch (err) {
+      const message = err instanceof SyntaxError ? 'This file is not a Game Library Manager backup.' : err.message;
+      return { success: false, error: message };
+    }
+
+    const when = data.exportedAt && !Number.isNaN(Date.parse(data.exportedAt))
+      ? ` from ${new Date(data.exportedAt).toLocaleString()}`
+      : '';
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      buttons: ['Replace My Library Data', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Import Library Data',
+      message: `Replace your current library data with this backup${when}?`,
+      detail: `The backup has ${backup.describeBackup(data)}.
+
+` +
+        'Your current data is saved to the "backups" folder first, so this can be undone by importing that file.',
+    });
+    if (response !== 0) return { success: false, canceled: true };
+
+    try {
+      const backupsDir = path.join(app.getPath('userData'), 'backups');
+      fs.mkdirSync(backupsDir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const safetyCopy = backup.createBackup(store, loadConfig().folders, currentUiSettings);
+      fs.writeFileSync(path.join(backupsDir, `before-import-${stamp}.json`), JSON.stringify(safetyCopy, null, 2));
+    } catch (err) {
+      return { success: false, error: `Could not save a copy of your current data, so nothing was imported: ${err.message}` };
+    }
+
+    backup.applyBackup(store, data);
+    saveConfig({ ...loadConfig(), folders: data.folders });
+    return { success: true, uiSettings: data.uiSettings };
   });
 
   // User-made collections of games. Game ids are kept even when a game isn't in

@@ -1357,3 +1357,32 @@ body {
   padding: 4px 8px;
   font-size: 12px;
 }
+
+/* Hidden games nav entry: count on the right like collections */
+#hiddenNavBtn .collection-count {
+  margin-left: auto;
+}
+
+/* Library data export / import */
+.backup-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.backup-row button {
+  flex: 1;
+  padding: 10px 14px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.backup-row button:hover {
+  border-color: var(--accent-purple);
+  color: var(--text-primary);
+}

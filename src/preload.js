@@ -40,6 +40,10 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('shortcut-launch', listener);
     return () => ipcRenderer.removeListener('shortcut-launch', listener);
   },
+  listsGet: () => ipcRenderer.invoke('lists-get'),
+  listsSave: (lists) => ipcRenderer.invoke('lists-save', lists),
+  exportLibrary: (uiSettings) => ipcRenderer.invoke('library-export', uiSettings),
+  importLibrary: (uiSettings) => ipcRenderer.invoke('library-import', uiSettings),
   collectionsGet: () => ipcRenderer.invoke('collections-get'),
   collectionsSave: (collections) => ipcRenderer.invoke('collections-save', collections),
   onPlaytime: (callback) => {
