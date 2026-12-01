@@ -165,6 +165,16 @@
         </div>
         
         <div class="setting-group">
+          <label>Save Backups</label>
+          <div class="backup-dir-row">
+            <span class="backup-dir-path" id="saveBackupDir"></span>
+            <button class="secondary-btn ai-check-btn" id="saveBackupDirBtn" type="button">Change</button>
+            <button class="secondary-btn ai-check-btn" id="saveBackupDirReset" type="button" style="display: none;">Use default</button>
+          </div>
+          <p class="setting-hint">Where "Back Up Saves" copies a game's save files. Each backup is a dated folder per game.</p>
+        </div>
+
+        <div class="setting-group">
           <label>Library Data</label>
           <div class="backup-row">
             <button class="secondary-btn" id="exportLibraryBtn" type="button">⬇ Export</button>

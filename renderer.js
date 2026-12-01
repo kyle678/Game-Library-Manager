@@ -36,6 +36,7 @@ let foldersChanged = false;
 let scanning = false;
 let lastScan = { noFolders: false };
 let modalGameId = null;
+let modalSaves = null; // save info for the open game: { gameId, folders, ... }
 let aiSettings = { enabled: false, endpoint: '', model: '' };
 let genreRefreshTimer = null;
 
@@ -131,6 +132,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('addFolderBtn').addEventListener('click', addFolder);
   document.getElementById('exportLibraryBtn').addEventListener('click', exportLibrary);
   document.getElementById('importLibraryBtn').addEventListener('click', importLibrary);
+  document.getElementById('saveBackupDirBtn').addEventListener('click', chooseSaveBackupDir);
+  document.getElementById('saveBackupDirReset').addEventListener('click', resetSaveBackupDir);
   setupCollections();
   document.getElementById('folderList').addEventListener('click', (e) => {
     const btn = e.target.closest('.remove-folder-btn');
@@ -405,6 +408,7 @@ function openSettings() {
   document.getElementById('sortOrder').value = currentSort;
   renderFolderList();
   loadAiSettingsForm();
+  loadSaveBackupDir();
   settingsOverlay.style.display = 'flex';
 }
 
@@ -936,7 +940,9 @@ function updateViewButtons() {
 
 function openGameDetail(game) {
   modalGameId = game.id;
+  if (!modalSaves || modalSaves.gameId !== game.id) modalSaves = null;
   renderGameDetail(game);
+  loadModalSaves(game);
   modalOverlay.style.display = 'flex';
   loadModalHeader(game);
 }
@@ -992,6 +998,10 @@ function renderGameDetail(game) {
   modalContent.innerHTML = `
     <div class="game-detail-header">
       <div class="placeholder-bg"><span>🎮</span></div>
+      <div class="cover-controls">
+        <button class="cover-btn" data-action="change-cover" title="Use your own image as this game's cover">🖼️ Change cover</button>
+        ${game.customCover ? '<button class="cover-btn" data-action="reset-cover" title="Go back to the cover the app found">↺ Reset</button>' : ''}
+      </div>
       <div class="game-detail-overlay">
         <h2 class="game-detail-title">${escapeHtml(name)}</h2>
         <span class="game-detail-status">✓ Installed${isSteam ? ' · Steam' : ''}</span>
@@ -1030,6 +1040,8 @@ function renderGameDetail(game) {
       <div class="game-detail-genres" id="modalGenres">${genresRowHTML(game)}</div>
 
       <div class="game-detail-collections" id="modalCollections">${collectionsRowHTML(game)}</div>
+
+      <div class="game-detail-saves" id="modalSaves">${savesHTML(game)}</div>
 
       <div class="game-detail-path" title="${escapeHtml(game.path)}">${escapeHtml(game.path)}</div>
 
@@ -1081,6 +1093,29 @@ function handleModalAction(e) {
     }
     case 'uninstall':
       runUninstaller(game);
+      break;
+    case 'change-cover':
+      chooseCover(game);
+      break;
+    case 'reset-cover':
+      resetCover(game);
+      break;
+    case 'open-save': {
+      const folder = modalSaves && modalSaves.folders[Number(target.dataset.index)];
+      if (folder) openSaveFolder(game, folder.path);
+      break;
+    }
+    case 'backup-saves':
+      backUpSaves(game, target);
+      break;
+    case 'open-save-backups':
+      openSaveBackups(game);
+      break;
+    case 'choose-saves':
+      chooseSaveFolder(game);
+      break;
+    case 'reset-saves':
+      resetSaveFolder(game);
       break;
     case 'toggle-hidden': {
       toggleHidden(game);
@@ -1198,6 +1233,226 @@ function addToRecentlyPlayed(gameId) {
   recentlyPlayed = [gameId, ...recentlyPlayed.filter(id => id !== gameId)].slice(0, 50);
   persistRecent();
   if (currentView === 'recent' || currentSort === 'recent') renderGames();
+}
+
+// ===================================
+// Custom Covers
+// ===================================
+
+function rerenderModal(game) {
+  if (modalGameId !== game.id) return;
+  renderGameDetail(game);
+  loadModalHeader(game);
+}
+
+async function chooseCover(game) {
+  let result;
+  try {
+    result = await window.api.chooseCover(game.id);
+  } catch (err) {
+    console.error('Cover error:', err);
+    showNotification('Could not change the cover', 'error');
+    return;
+  }
+  if (result.canceled) return;
+  if (!result.success) {
+    showNotification(result.error || 'Could not change the cover', 'error');
+    return;
+  }
+  game.coverImage = result.coverImage;
+  game.heroImage = result.heroImage;
+  game.customCover = true;
+  const cover = { src: result.dataUrl, kind: 'cover' };
+  coverCache.set(game.id, cover);
+  heroCache.delete(game.id);
+  const card = cardElements.get(game.id);
+  if (card) applyCover(card, cover);
+  rerenderModal(game);
+  showNotification(`New cover set for ${displayName(game)}`, 'success');
+}
+
+async function resetCover(game) {
+  let result;
+  try {
+    result = await window.api.resetCover(game.id);
+  } catch (err) {
+    console.error('Cover reset error:', err);
+    result = { success: false };
+  }
+  if (!result.success) {
+    showNotification(result.error || 'Could not reset the cover', 'error');
+    return;
+  }
+  game.coverImage = result.coverImage;
+  game.heroImage = result.heroImage;
+  game.customCover = false;
+  coverCache.delete(game.id);
+  heroCache.delete(game.id);
+  const card = cardElements.get(game.id);
+  if (card) card.querySelector('.game-cover').innerHTML = coverPlaceholderHTML(displayName(game));
+  requestCover(game);
+  rerenderModal(game);
+}
+
+// ===================================
+// Save Files
+// ===================================
+
+function backupDateLabel(folderName) {
+  // Backup folders are named "YYYY-MM-DD HH-mm-ss"
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})-(\d{2})/.exec(folderName || '');
+  if (!m) return folderName || '';
+  const date = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+  return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function savesHTML(game) {
+  const info = modalSaves && modalSaves.gameId === game.id ? modalSaves : null;
+  const label = '<span class="saves-label">Saves</span>';
+  if (!info) return `<div class="saves-header">${label}<span class="saves-meta">Looking for save files…</span></div>`;
+
+  const backupMeta = info.backupCount > 0
+    ? `Last backup ${escapeHtml(backupDateLabel(info.lastBackup))}${info.backupCount > 1 ? ` · ${info.backupCount} backups` : ''}`
+    : 'Not backed up yet';
+  const rows = info.folders.map((f, i) => `
+    <div class="save-folder${f.exists ? '' : ' missing'}">
+      <span class="save-source">${escapeHtml(f.source)}</span>
+      <span class="save-path" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</span>
+      ${f.exists
+        ? `<button class="link-btn" data-action="open-save" data-index="${i}">📂 Open</button>`
+        : '<span class="save-missing">Folder not found</span>'}
+    </div>`).join('');
+  const canBackUp = info.folders.some(f => f.exists);
+  const hint = info.folders.length === 0
+    ? '<p class="saves-hint">No save folder found. Many games keep saves in Documents or AppData; choose the folder if you know where it is.</p>'
+    : (!info.manual ? '<p class="saves-hint">Found automatically. If this is the wrong folder, choose the right one.</p>' : '');
+  const actions = [
+    canBackUp ? `<button class="action-btn secondary small" data-action="backup-saves"${info.backingUp ? ' disabled' : ''}>${info.backingUp ? '⏳ Backing up…' : '💾 Back Up Saves'}</button>` : '',
+    info.backupCount > 0 ? '<button class="action-btn secondary small" data-action="open-save-backups">🗂️ Open Backups</button>' : '',
+    `<button class="link-btn" data-action="choose-saves">✎ ${info.folders.length > 0 ? 'Choose a different folder' : 'Choose save folder'}</button>`,
+    info.manual ? '<button class="link-btn" data-action="reset-saves">↺ Find automatically</button>' : '',
+  ].join('');
+
+  return `
+    <div class="saves-header">${label}<span class="saves-meta">${canBackUp || info.backupCount > 0 ? backupMeta : ''}</span></div>
+    ${rows}
+    ${hint}
+    <div class="saves-actions">${actions}</div>`;
+}
+
+function showSaves(game, info) {
+  modalSaves = { gameId: game.id, ...info };
+  if (modalGameId !== game.id) return;
+  const el = document.getElementById('modalSaves');
+  if (el) el.innerHTML = savesHTML(game);
+}
+
+async function loadModalSaves(game) {
+  try {
+    const info = await window.api.savesGet(game.id);
+    if (!info.success) throw new Error(info.error);
+    showSaves(game, info);
+  } catch (err) {
+    console.error('Error finding saves:', err);
+    showSaves(game, { folders: [], manual: false, backupCount: 0, lastBackup: null });
+  }
+}
+
+async function openSaveFolder(game, folderPath) {
+  try {
+    const result = await window.api.savesOpen(game.id, folderPath);
+    if (!result.success) showNotification(result.error || 'Could not open the save folder', 'error');
+  } catch (err) {
+    console.error('Open save folder error:', err);
+    showNotification('Could not open the save folder', 'error');
+  }
+}
+
+async function backUpSaves(game, button) {
+  if (modalSaves && modalSaves.gameId === game.id) {
+    showSaves(game, { ...modalSaves, backingUp: true });
+  }
+  let result;
+  try {
+    result = await window.api.savesBackup(game.id);
+  } catch (err) {
+    console.error('Save backup error:', err);
+    result = { success: false, error: 'Backup failed' };
+  }
+  if (result.folders) showSaves(game, result);
+  else if (modalSaves && modalSaves.gameId === game.id) showSaves(game, { ...modalSaves, backingUp: false });
+  if (result.canceled) return;
+  if (!result.success) {
+    showNotification(result.error || 'Backup failed', 'error');
+    return;
+  }
+  showNotification(`Backed up ${displayName(game)} saves (${formatSize(result.bytes) || '0 B'})`, 'success');
+}
+
+async function openSaveBackups(game) {
+  try {
+    const result = await window.api.savesOpenBackups(game.id);
+    if (!result.success) showNotification(result.error || 'Could not open the backups folder', 'error');
+  } catch (err) {
+    console.error('Open backups error:', err);
+    showNotification('Could not open the backups folder', 'error');
+  }
+}
+
+async function chooseSaveFolder(game) {
+  try {
+    const result = await window.api.savesChoose(game.id);
+    if (result.canceled) return;
+    if (!result.success) {
+      showNotification(result.error || 'Could not set the save folder', 'error');
+      return;
+    }
+    showSaves(game, result);
+  } catch (err) {
+    console.error('Choose save folder error:', err);
+    showNotification('Could not set the save folder', 'error');
+  }
+}
+
+async function resetSaveFolder(game) {
+  try {
+    const result = await window.api.savesReset(game.id);
+    if (result.success) showSaves(game, result);
+  } catch (err) {
+    console.error('Reset save folder error:', err);
+  }
+}
+
+function showSaveBackupDir(info) {
+  document.getElementById('saveBackupDir').textContent = info.dir;
+  document.getElementById('saveBackupDir').title = info.dir;
+  document.getElementById('saveBackupDirReset').style.display = info.isDefault ? 'none' : '';
+}
+
+async function loadSaveBackupDir() {
+  try {
+    showSaveBackupDir(await window.api.saveBackupDirGet());
+  } catch (err) {
+    console.error('Error loading save backup folder:', err);
+  }
+}
+
+async function chooseSaveBackupDir() {
+  try {
+    const result = await window.api.saveBackupDirChoose();
+    if (result.success) showSaveBackupDir(result);
+  } catch (err) {
+    console.error('Error choosing save backup folder:', err);
+  }
+}
+
+async function resetSaveBackupDir() {
+  try {
+    const result = await window.api.saveBackupDirReset();
+    if (result.success) showSaveBackupDir(result);
+  } catch (err) {
+    console.error('Error resetting save backup folder:', err);
+  }
 }
 
 // ===================================

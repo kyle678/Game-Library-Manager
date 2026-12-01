@@ -1386,3 +1386,150 @@ body {
   border-color: var(--accent-purple);
   color: var(--text-primary);
 }
+
+/* Custom cover controls on the game window header */
+.cover-controls {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  display: flex;
+  gap: 6px;
+  opacity: 0.55;
+  transition: opacity 0.2s ease;
+  z-index: 1;
+}
+
+.game-detail-header:hover .cover-controls,
+.cover-controls:focus-within {
+  opacity: 1;
+}
+
+.cover-btn {
+  padding: 6px 10px;
+  background: rgba(15, 15, 19, 0.75);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+}
+
+.cover-btn:hover {
+  border-color: var(--accent-purple);
+}
+
+/* Save files section of the game window */
+.game-detail-saves {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+}
+
+.saves-header {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.saves-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.saves-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.save-folder {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  font-size: 12px;
+}
+
+.save-source {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.save-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.save-folder.missing .save-path {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+.save-missing {
+  color: var(--accent-red);
+  font-size: 11px;
+}
+
+.saves-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: 6px 0 0;
+}
+
+.saves-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.action-btn.small {
+  padding: 7px 12px;
+  font-size: 12px;
+}
+
+.action-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Save backups folder setting */
+.backup-dir-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.backup-dir-row button {
+  padding: 8px 14px;
+}
+
+.backup-dir-path {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

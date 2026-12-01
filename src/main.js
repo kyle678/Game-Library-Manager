@@ -1,6 +1,7 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 const Store = require('electron-store');
 const GameScanner = require('./game-scanner');
@@ -8,6 +9,7 @@ const { resolveGamesDir } = require('./game-scanner');
 const ollama = require('./ollama-genres');
 const PlaytimeTracker = require('./playtime-tracker');
 const backup = require('./library-backup');
+const saveLocator = require('./save-locator');
 
 // Project root is one level above src/. In an installed build this is inside
 // the read-only app.asar archive, so nothing may be written here.
@@ -230,6 +232,15 @@ async function scanAllFolders() {
     game.playtime = playtime.stats(game.id);
   }
 
+  const customCovers = store.get('customCovers', {});
+  for (const game of games) {
+    game.foundCoverImage = game.coverImage;
+    game.foundHeroImage = game.heroImage;
+    game.customCover = false;
+    const file = customCovers[game.id];
+    if (typeof file === 'string' && fs.existsSync(path.join(coversDir(), file))) applyCustomCover(game, path.join(coversDir(), file));
+  }
+
   gamesById = new Map(games.map(g => [g.id, g]));
   console.log(`Scanned ${games.length} games from ${config.folders.length} folder(s)`);
   return { games, noFolders: false, missingFolders };
@@ -370,6 +381,212 @@ function rememberLaunchTarget(game, target) {
   launchTargets[game.id] = target;
   store.set('launchTargets', launchTargets);
   game.launchTarget = target;
+}
+
+// -----------------------------------------------------------------
+// Custom cover images (picked by the user, stored in <userData>\covers)
+// -----------------------------------------------------------------
+
+const COVER_MAX_WIDTH = 600;
+
+function coversDir() {
+  return path.join(app.getPath('userData'), 'covers');
+}
+
+function coverFileName(gameId, ext) {
+  return crypto.createHash('sha1').update(gameId.toLowerCase()).digest('hex').slice(0, 16) + ext;
+}
+
+/**
+ * Shrinks an image to cover size and encodes it. Returns null when the
+ * image can't be read (Electron reads PNG, JPEG, BMP, GIF and ICO).
+ */
+function encodeCover(image, preferPng) {
+  if (!image || image.isEmpty()) return null;
+  const { width } = image.getSize();
+  const resized = width > COVER_MAX_WIDTH ? image.resize({ width: COVER_MAX_WIDTH, quality: 'best' }) : image;
+  return preferPng
+    ? { ext: '.png', buffer: resized.toPNG() }
+    : { ext: '.jpg', buffer: resized.toJPEG(90) };
+}
+
+function applyCustomCover(game, file) {
+  // Folder games use their found cover as the banner too; swap that along with it.
+  if (!game.foundHeroImage || game.foundHeroImage === game.foundCoverImage) game.heroImage = file;
+  game.coverImage = file;
+  game.customCover = true;
+}
+
+function removeCustomCover(game) {
+  game.coverImage = game.foundCoverImage;
+  game.heroImage = game.foundHeroImage;
+  game.customCover = false;
+}
+
+/** Saves an encoded cover for a game and records it; removes the game's previous cover file. */
+function storeCustomCover(gameId, encoded) {
+  const dir = coversDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const name = coverFileName(gameId, encoded.ext);
+  fs.writeFileSync(path.join(dir, name), encoded.buffer);
+  const covers = store.get('customCovers', {});
+  if (covers[gameId] && covers[gameId] !== name) fs.rmSync(path.join(dir, covers[gameId]), { force: true });
+  covers[gameId] = name;
+  store.set('customCovers', covers);
+  return path.join(dir, name);
+}
+
+/** Custom covers as base64 for a library backup: gameId -> { ext, data } */
+function coversForBackup() {
+  const result = {};
+  for (const [gameId, file] of Object.entries(store.get('customCovers', {}))) {
+    try {
+      result[gameId] = { ext: path.extname(file), data: fs.readFileSync(path.join(coversDir(), file)).toString('base64') };
+    } catch {
+      // file missing; leave it out
+    }
+  }
+  return result;
+}
+
+/** Replaces all custom covers with those from an imported backup. */
+function restoreCoversFromBackup(covers) {
+  const dir = coversDir();
+  const saved = {};
+  for (const [gameId, { ext, buffer }] of Object.entries(covers)) {
+    const encoded = encodeCover(nativeImage.createFromBuffer(buffer), ext === '.png');
+    if (!encoded) continue;
+    fs.mkdirSync(dir, { recursive: true });
+    const name = coverFileName(gameId, encoded.ext);
+    fs.writeFileSync(path.join(dir, name), encoded.buffer);
+    saved[gameId] = name;
+  }
+  store.set('customCovers', saved);
+  // Remove cover files nothing points at any more
+  const keep = new Set(Object.values(saved));
+  for (const file of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+    if (!keep.has(file)) fs.rmSync(path.join(dir, file), { force: true });
+  }
+}
+
+function imageDataUrl(file, buffer) {
+  const mimeType = IMAGE_MIME_TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
+  return `data:${mimeType};base64,${buffer.toString('base64')}`;
+}
+
+// -----------------------------------------------------------------
+// Save files: finding them, opening them, backing them up
+// -----------------------------------------------------------------
+
+const LARGE_SAVE_BYTES = 1024 * 1024 * 1024; // ask before backing up more than this
+const savesBackingUp = new Set(); // game ids with a backup in progress
+
+function saveBackupBaseDir() {
+  const chosen = store.get('saveBackupDir', '');
+  return typeof chosen === 'string' && chosen ? chosen : path.join(app.getPath('documents'), 'Game Save Backups');
+}
+
+function gameSaveBackupDir(game) {
+  return path.join(saveBackupBaseDir(), safeFileName(game.name));
+}
+
+/** Exe names used by more than one scanned game (emulators, runtimes): not useful for finding saves. */
+function sharedExeNames() {
+  const counts = new Map();
+  for (const game of gamesById.values()) {
+    for (const n of saveLocator.exeNames(game)) counts.set(n, (counts.get(n) || 0) + 1);
+  }
+  return new Set([...counts].filter(([, c]) => c > 1).map(([n]) => n));
+}
+
+/** The game's save folders: the one the user chose, or the detected ones. */
+async function saveFoldersFor(game) {
+  const chosen = store.get('saveFolders', {})[game.id];
+  if (Array.isArray(chosen) && chosen.length > 0) {
+    return { manual: true, folders: chosen.map(p => ({ path: p, source: 'Chosen by you', exists: fs.existsSync(p) })) };
+  }
+  const meta = store.get('gamesMetadata', {})[game.id] || {};
+  const found = await saveLocator.findSaveFolders(game, {
+    documentsDir: app.getPath('documents'),
+    customName: meta.customName,
+    excludeDirs: loadConfig().folders,
+    sharedExeNames: sharedExeNames(),
+  });
+  return { manual: false, folders: found.map(f => ({ ...f, exists: true })) };
+}
+
+/** Earlier backups of a game: folder names (timestamps), newest first. */
+function listSaveBackups(game) {
+  try {
+    return fs.readdirSync(gameSaveBackupDir(game), { withFileTypes: true })
+      .filter(d => d.isDirectory() && fs.existsSync(path.join(gameSaveBackupDir(game), d.name, 'backup-info.json')))
+      .map(d => d.name)
+      .sort()
+      .reverse();
+  } catch {
+    return [];
+  }
+}
+
+async function saveInfo(game) {
+  const { manual, folders } = await saveFoldersFor(game);
+  const backups = listSaveBackups(game);
+  return {
+    manual,
+    folders,
+    backupCount: backups.length,
+    lastBackup: backups[0] || null,
+    backingUp: savesBackingUp.has(game.id),
+  };
+}
+
+function backupTimestamp(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
+}
+
+/** Copies a game's save folders into <backup dir>\<game>\<timestamp>\<folder name>. */
+async function backUpSaves(game) {
+  const { folders } = await saveFoldersFor(game);
+  const sources = folders.filter(f => f.exists).map(f => f.path);
+  if (sources.length === 0) return { success: false, error: 'No save folder found. Choose the folder first.' };
+
+  let total = 0;
+  for (const src of sources) total += await saveLocator.folderSize(src, LARGE_SAVE_BYTES * 20);
+  if (total > LARGE_SAVE_BYTES) {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      buttons: ['Back Up Anyway', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Back Up Saves',
+      message: `The save folder for ${game.name} is ${(total / 1024 ** 3).toFixed(1)} GB.`,
+      detail: 'It may hold more than save files (caches, mods, screenshots). Check the folder, or choose a narrower one if this looks wrong.',
+    });
+    if (response !== 0) return { success: false, canceled: true };
+  }
+
+  const dest = path.join(gameSaveBackupDir(game), backupTimestamp());
+  try {
+    await fs.promises.mkdir(dest, { recursive: true });
+    const used = new Set();
+    const copied = [];
+    for (const src of sources) {
+      let label = safeFileName(path.basename(src)) || 'Saves';
+      for (let i = 2; used.has(label.toLowerCase()); i++) label = `${safeFileName(path.basename(src))} (${i})`;
+      used.add(label.toLowerCase());
+      await fs.promises.cp(src, path.join(dest, label), { recursive: true, preserveTimestamps: true });
+      copied.push({ from: src, to: label });
+    }
+    await fs.promises.writeFile(path.join(dest, 'backup-info.json'), JSON.stringify({
+      game: game.name, gameFolder: game.path, createdAt: new Date().toISOString(), bytes: total, folders: copied,
+    }, null, 2));
+    return { success: true, path: dest, bytes: total };
+  } catch (err) {
+    await fs.promises.rm(dest, { recursive: true, force: true }).catch(() => {});
+    return { success: false, error: `Backup failed: ${err.message}` };
+  }
 }
 
 function getGame(gameId) {
@@ -703,7 +920,7 @@ function registerIPCHandlers() {
     });
     if (result.canceled || !result.filePath) return { success: false, canceled: true };
     try {
-      const data = backup.createBackup(store, loadConfig().folders, uiSettings);
+      const data = backup.createBackup(store, loadConfig().folders, uiSettings, coversForBackup());
       fs.writeFileSync(result.filePath, JSON.stringify(data, null, 2));
       return { success: true, filePath: result.filePath };
     } catch (err) {
@@ -722,7 +939,7 @@ function registerIPCHandlers() {
     let data;
     try {
       const stat = fs.statSync(picked.filePaths[0]);
-      if (stat.size > 50 * 1024 * 1024) throw new Error('This file is too large to be a library backup.');
+      if (stat.size > 300 * 1024 * 1024) throw new Error('This file is too large to be a library backup.');
       const parsed = JSON.parse(fs.readFileSync(picked.filePaths[0], 'utf8'));
       data = backup.readBackup(parsed, {
         cleanCollections,
@@ -761,7 +978,7 @@ function registerIPCHandlers() {
       const backupsDir = path.join(app.getPath('userData'), 'backups');
       fs.mkdirSync(backupsDir, { recursive: true });
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const safetyCopy = backup.createBackup(store, loadConfig().folders, currentUiSettings);
+      const safetyCopy = backup.createBackup(store, loadConfig().folders, currentUiSettings, coversForBackup());
       fs.writeFileSync(path.join(backupsDir, `before-import-${stamp}.json`), JSON.stringify(safetyCopy, null, 2));
     } catch (err) {
       return { success: false, error: `Could not save a copy of your current data, so nothing was imported: ${err.message}` };
@@ -769,7 +986,138 @@ function registerIPCHandlers() {
 
     backup.applyBackup(store, data);
     saveConfig({ ...loadConfig(), folders: data.folders });
+    try {
+      restoreCoversFromBackup(data.customCovers);
+    } catch (err) {
+      console.error('Restoring covers failed:', err);
+    }
     return { success: true, uiSettings: data.uiSettings };
+  });
+
+  ipcMain.handle('cover-choose', async (event, gameId) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: `Choose a Cover for ${game.name}`,
+      properties: ['openFile'],
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'gif'] }],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) return { success: false, canceled: true };
+    const file = picked.filePaths[0];
+    const encoded = encodeCover(nativeImage.createFromPath(file), path.extname(file).toLowerCase() === '.png');
+    if (!encoded) return { success: false, error: 'Could not read that image. Use a PNG or JPG file.' };
+    try {
+      applyCustomCover(game, storeCustomCover(game.id, encoded));
+    } catch (err) {
+      return { success: false, error: `Could not save the cover: ${err.message}` };
+    }
+    return {
+      success: true,
+      dataUrl: imageDataUrl(game.coverImage, encoded.buffer),
+      coverImage: game.coverImage,
+      heroImage: game.heroImage,
+    };
+  });
+
+  ipcMain.handle('cover-reset', async (event, gameId) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    const covers = store.get('customCovers', {});
+    if (covers[gameId]) {
+      fs.rmSync(path.join(coversDir(), covers[gameId]), { force: true });
+      delete covers[gameId];
+      store.set('customCovers', covers);
+    }
+    removeCustomCover(game);
+    return { success: true, coverImage: game.coverImage, heroImage: game.heroImage };
+  });
+
+  ipcMain.handle('saves-get', async (event, gameId) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    return { success: true, ...await saveInfo(game) };
+  });
+
+  ipcMain.handle('saves-open', async (event, gameId, folderPath) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    // Only open folders this game's save lookup actually returned.
+    const { folders } = await saveFoldersFor(game);
+    if (!folders.some(f => f.path === folderPath)) return { success: false, error: 'Unknown save folder' };
+    const error = await shell.openPath(folderPath);
+    return error ? { success: false, error } : { success: true };
+  });
+
+  ipcMain.handle('saves-choose', async (event, gameId) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    const { folders } = await saveFoldersFor(game);
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: `Choose the Save Folder for ${game.name}`,
+      defaultPath: folders[0] ? folders[0].path : app.getPath('documents'),
+      properties: ['openDirectory'],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) return { success: false, canceled: true };
+    const folder = picked.filePaths[0];
+    if (saveLocator.isInside(folder, saveBackupBaseDir())) {
+      return { success: false, error: 'That folder is inside your save backups folder.' };
+    }
+    const chosen = store.get('saveFolders', {});
+    chosen[game.id] = [folder];
+    store.set('saveFolders', chosen);
+    return { success: true, ...await saveInfo(game) };
+  });
+
+  ipcMain.handle('saves-reset', async (event, gameId) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    const chosen = store.get('saveFolders', {});
+    delete chosen[game.id];
+    store.set('saveFolders', chosen);
+    return { success: true, ...await saveInfo(game) };
+  });
+
+  ipcMain.handle('saves-backup', async (event, gameId) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    if (savesBackingUp.has(game.id)) return { success: false, error: 'A backup of this game is already running.' };
+    savesBackingUp.add(game.id);
+    let result;
+    try {
+      result = await backUpSaves(game);
+    } finally {
+      savesBackingUp.delete(game.id);
+    }
+    return { ...result, ...await saveInfo(game) };
+  });
+
+  ipcMain.handle('saves-open-backups', async (event, gameId) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    const dir = gameSaveBackupDir(game);
+    if (!fs.existsSync(dir)) return { success: false, error: 'No backups yet' };
+    const error = await shell.openPath(dir);
+    return error ? { success: false, error } : { success: true };
+  });
+
+  ipcMain.handle('save-backup-dir-get', async () => {
+    return { dir: saveBackupBaseDir(), isDefault: !store.get('saveBackupDir', '') };
+  });
+
+  ipcMain.handle('save-backup-dir-choose', async () => {
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose Where to Keep Save Backups',
+      defaultPath: saveBackupBaseDir(),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) return { success: false, canceled: true };
+    store.set('saveBackupDir', picked.filePaths[0]);
+    return { success: true, dir: saveBackupBaseDir(), isDefault: false };
+  });
+
+  ipcMain.handle('save-backup-dir-reset', async () => {
+    store.delete('saveBackupDir');
+    return { success: true, dir: saveBackupBaseDir(), isDefault: true };
   });
 
   // User-made collections of games. Game ids are kept even when a game isn't in

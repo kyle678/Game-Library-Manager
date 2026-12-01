@@ -1,6 +1,7 @@
 // Export and import of everything the user has set up in the library:
 // folders, favorites, recently played, hidden games, collections, play time,
-// edited names and genres, launch choices, AI settings and AI answers.
+// edited names and genres, custom covers, chosen save folders, launch choices,
+// AI settings and AI answers. (Save file backups themselves are not included.)
 // Caches that are cheap to rebuild (folder sizes) are left out.
 
 const BACKUP_FORMAT = 'game-library-manager-backup';
@@ -101,6 +102,21 @@ function cleanFolders(input) {
     .filter(f => f.length > 0 && f.length <= MAX_ID_LENGTH))].slice(0, 200);
 }
 
+const MAX_COVER_BASE64 = 8 * 1024 * 1024;
+
+/** A custom cover from a backup file: { ext, data (base64) } -> { ext, buffer } */
+function cleanCoverEntry(input) {
+  if (!isPlainObject(input) || typeof input.data !== 'string' || input.data.length > MAX_COVER_BASE64) return undefined;
+  const ext = input.ext === '.png' ? '.png' : '.jpg';
+  const buffer = Buffer.from(input.data, 'base64');
+  return buffer.length > 0 ? { ext, buffer } : undefined;
+}
+
+function cleanSaveFolderList(input) {
+  const folders = cleanFolders(input).slice(0, 10);
+  return folders.length > 0 ? folders : undefined;
+}
+
 /** Display preferences kept by the window (default view, sort order, tile size). */
 function cleanUiSettings(input) {
   if (!isPlainObject(input)) return {};
@@ -117,8 +133,9 @@ function cleanUiSettings(input) {
  * @param {import('electron-store')} store
  * @param {string[]} folders the library folder list
  * @param {object} uiSettings display preferences sent by the window
+ * @param {object} [customCovers] gameId -> { ext, data (base64) }
  */
-function createBackup(store, folders, uiSettings) {
+function createBackup(store, folders, uiSettings, customCovers = {}) {
   return {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
@@ -134,6 +151,9 @@ function createBackup(store, folders, uiSettings) {
       launchTargets: store.get('launchTargets', {}),
       aiGenreSettings: store.get('aiGenreSettings', {}),
       aiGenreCache: store.get('aiGenreCache', {}),
+      customCovers,
+      saveFolders: store.get('saveFolders', {}),
+      saveBackupDir: store.get('saveBackupDir', ''),
       uiSettings: cleanUiSettings(uiSettings),
     },
   };
@@ -178,11 +198,14 @@ function readBackup(parsed, { cleanCollections, isValidAiEndpoint }) {
     launchTargets: cleanMap(d.launchTargets, cleanLaunchTarget),
     aiGenreSettings,
     aiGenreCache: cleanMap(d.aiGenreCache, cleanAiCacheEntry),
+    customCovers: cleanMap(d.customCovers, cleanCoverEntry),
+    saveFolders: cleanMap(d.saveFolders, cleanSaveFolderList),
+    saveBackupDir: typeof d.saveBackupDir === 'string' ? d.saveBackupDir.trim().slice(0, MAX_ID_LENGTH) : '',
     uiSettings: cleanUiSettings(d.uiSettings),
   };
 }
 
-/** Writes cleaned backup data (from readBackup) into the store. Folders and UI settings are saved by the caller. */
+/** Writes cleaned backup data (from readBackup) into the store. Folders, covers and UI settings are saved by the caller. */
 function applyBackup(store, data) {
   store.set('favorites', data.favorites);
   store.set('recentlyPlayed', data.recentlyPlayed);
@@ -193,6 +216,9 @@ function applyBackup(store, data) {
   store.set('launchTargets', data.launchTargets);
   store.set('aiGenreSettings', data.aiGenreSettings);
   store.set('aiGenreCache', data.aiGenreCache);
+  store.set('saveFolders', data.saveFolders);
+  if (data.saveBackupDir) store.set('saveBackupDir', data.saveBackupDir);
+  else store.delete('saveBackupDir');
 }
 
 /** Short summary of what a backup holds, for the import confirmation. */
@@ -205,6 +231,8 @@ function describeBackup(data) {
     `play time for ${playedGames} game${playedGames === 1 ? '' : 's'}`,
     `${data.hiddenGames.length} hidden game${data.hiddenGames.length === 1 ? '' : 's'}`,
   ];
+  const covers = Object.keys(data.customCovers).length;
+  if (covers > 0) parts.push(`${covers} custom cover${covers === 1 ? '' : 's'}`);
   return parts.join(', ');
 }
 
