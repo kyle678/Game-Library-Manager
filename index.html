@@ -11,21 +11,21 @@
   <!-- Sidebar -->
   <div class="sidebar">
     <div class="sidebar-header">
-      <h1 class="logo">🎮 Game Library</h1>
+      <h1 class="logo"><span class="logo-mark"></span>Game Library</h1>
     </div>
     
     <nav class="sidebar-nav">
       <button class="nav-btn active" data-view="all">
-        <span class="nav-icon">📚</span> All Games
+        <span class="nav-icon">▦</span> All Games
       </button>
       <button class="nav-btn" data-view="favorites">
-        <span class="nav-icon">⭐</span> Favorites
+        <span class="nav-icon">★</span> Favorites
       </button>
       <button class="nav-btn" data-view="recent">
-        <span class="nav-icon">🕐</span> Recently Played
+        <span class="nav-icon">◷</span> Recently Played
       </button>
       <button class="nav-btn" data-view="hidden" id="hiddenNavBtn" style="display: none;">
-        <span class="nav-icon">🙈</span> Hidden <span class="collection-count" id="hiddenCount">0</span>
+        <span class="nav-icon">◌</span> Hidden <span class="collection-count" id="hiddenCount">0</span>
       </button>
     </nav>
 
@@ -39,10 +39,10 @@
     
     <div class="sidebar-footer">
       <button class="scan-btn" id="scanBtn">
-        <span class="btn-icon">🔄</span> Scan Games
+        <span class="btn-icon">↻</span> Scan Games
       </button>
       <button class="settings-btn" id="settingsBtn">
-        <span class="btn-icon">⚙️</span> Settings
+        <span class="btn-icon">⚙&#xFE0E;</span> Settings
       </button>
     </div>
   </div>
@@ -52,13 +52,13 @@
     <!-- Header -->
     <header class="header">
       <div class="search-bar">
-        <span class="search-icon">🔍</span>
+        <span class="search-icon">⌕</span>
         <input type="text" id="searchInput" placeholder="Search games..." autocomplete="off">
       </div>
       <div class="view-controls">
         <button class="view-btn active" data-layout="grid" title="Grid View">▦</button>
         <button class="view-btn" data-layout="list" title="List View">☰</button>
-        <button class="sort-btn" id="sortBtn" title="Change sort order">↕️ <span id="sortLabel">Name (A-Z)</span></button>
+        <button class="sort-btn" id="sortBtn" title="Change sort order">⇅ <span id="sortLabel">Name (A-Z)</span></button>
       </div>
     </header>
 
@@ -74,6 +74,7 @@
       </div>
       <button class="clear-filters-btn" id="clearFilters" style="display: none;">✕ Clear filters</button>
       <span class="result-count" id="resultCount"></span>
+      <span class="total-size" id="totalSize"></span>
       <div class="tile-size-control" id="tileSizeControl" title="Tile size">
         <span class="tile-size-icon small">▪</span>
         <input type="range" id="tileSize" min="140" max="320" step="10" value="200" aria-label="Tile size">
@@ -81,6 +82,8 @@
       </div>
     </div>
 
+    <div class="content-row">
+    <div class="content-main">
     <!-- Loading State -->
     <div class="loading-container" id="loadingContainer" style="display: none;">
       <div class="spinner"></div>
@@ -89,7 +92,7 @@
 
     <!-- Empty State -->
     <div class="empty-state" id="emptyState" style="display: none;">
-      <div class="empty-icon">🎮</div>
+      <div class="empty-icon">▦</div>
       <h2 id="emptyTitle">No Games Found</h2>
       <p id="emptyMessage">Click "Scan Games" to discover your game library</p>
       <button class="primary-btn" id="scanBtnEmpty">Scan Games</button>
@@ -99,16 +102,15 @@
     <div class="games-container" id="gamesContainer">
       <!-- Games will be dynamically inserted here -->
     </div>
-  </div>
+    </div>
 
-  <!-- Game Detail Modal -->
-  <div class="modal-overlay" id="modalOverlay" style="display: none;">
-    <div class="modal" id="gameModal">
-      <button class="modal-close" id="modalClose">×</button>
-      
+    <!-- Game Detail Panel -->
+    <aside class="detail-panel" id="detailPanel" style="display: none;">
+      <button class="modal-close" id="modalClose" title="Close (Esc)">✕</button>
       <div class="modal-content" id="modalContent">
         <!-- Dynamic content will be inserted here -->
       </div>
+    </aside>
     </div>
   </div>
 
@@ -118,7 +120,7 @@
       <button class="modal-close" id="settingsClose">×</button>
       
       <div class="settings-content">
-        <h2>⚙️ Settings</h2>
+        <h2>Settings</h2>
         
         <div class="setting-group">
           <label>Game Folders</label>
@@ -177,8 +179,8 @@
         <div class="setting-group">
           <label>Library Data</label>
           <div class="backup-row">
-            <button class="secondary-btn" id="exportLibraryBtn" type="button">⬇ Export</button>
-            <button class="secondary-btn" id="importLibraryBtn" type="button">⬆ Import</button>
+            <button class="secondary-btn" id="exportLibraryBtn" type="button">↓ Export</button>
+            <button class="secondary-btn" id="importLibraryBtn" type="button">↑ Import</button>
           </div>
           <p class="setting-hint">Saves your folders, favorites, collections, play time, hidden games and edits to one file, so you can restore them after a reinstall or on another PC. Importing replaces your current data.</p>
         </div>

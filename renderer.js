@@ -44,6 +44,7 @@ let genreRefreshTimer = null;
 const coverCache = new Map();
 const heroCache = new Map();
 const cardElements = new Map(); // game id -> card element currently on screen
+let shownGames = []; // games that passed the current view, filters and search
 const coverQueue = [];
 const queuedCovers = new Set();
 let activeCoverLoads = 0;
@@ -53,7 +54,7 @@ const gamesContainer = document.getElementById('gamesContainer');
 const searchInput = document.getElementById('searchInput');
 const loadingContainer = document.getElementById('loadingContainer');
 const emptyState = document.getElementById('emptyState');
-const modalOverlay = document.getElementById('modalOverlay');
+const detailPanel = document.getElementById('detailPanel');
 const modalContent = document.getElementById('modalContent');
 const settingsOverlay = document.getElementById('settingsOverlay');
 const notification = document.getElementById('notification');
@@ -118,9 +119,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('sortBtn').addEventListener('click', cycleSortOrder);
 
   document.getElementById('modalClose').addEventListener('click', closeModal);
-  modalOverlay.addEventListener('click', (e) => {
-    if (e.target === modalOverlay) closeModal();
-  });
   modalContent.addEventListener('click', handleModalAction);
 
   document.getElementById('settingsBtn').addEventListener('click', openSettings);
@@ -192,6 +190,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const card = cardElements.get(id);
     const sizeEl = card && card.querySelector('.game-size');
     if (sizeEl) sizeEl.textContent = formatSize(size);
+    if (shownGames.includes(game)) updateTotalSize();
     if (modalGameId === id) {
       const modalSize = modalContent.querySelector('.game-detail-size');
       if (modalSize) modalSize.textContent = formatSize(size);
@@ -668,6 +667,8 @@ function renderGames() {
   }
 
   updateFilterStatus(filtered.length, poolSize);
+  shownGames = filtered;
+  updateTotalSize();
   renderCollectionsList();
   updateHiddenNav();
 
@@ -762,12 +763,13 @@ function createGameCard(game) {
       <div class="game-meta">
         <span class="game-size">${sizeStr}</span>
         <span class="game-playtime">${escapeHtml(playtimeLabel(game))}</span>
-        <button class="game-fav-btn" title="Toggle Favorite">${isFav ? '⭐' : '☆'}</button>
+        <button class="game-fav-btn${isFav ? ' on' : ''}" title="Toggle Favorite">${isFav ? '★' : '☆'}</button>
       </div>
     </div>
   `;
 
   if (game.playtime && game.playtime.playingSince) card.classList.add('is-playing');
+  if (game.id === modalGameId) card.classList.add('selected');
 
   const cached = coverCache.get(game.id);
   if (cached) applyCover(card, cached);
@@ -780,7 +782,8 @@ function createGameCard(game) {
   favBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const nowFav = toggleFavorite(game.id);
-    favBtn.textContent = nowFav ? '⭐' : '☆';
+    favBtn.textContent = nowFav ? '★' : '☆';
+    favBtn.classList.toggle('on', nowFav);
     if (currentView === 'favorites' && !nowFav) renderGames();
   });
 
@@ -790,7 +793,7 @@ function createGameCard(game) {
 
 function coverPlaceholderHTML(name) {
   return `<div class="cover-placeholder">
-    <span class="placeholder-icon">🎮</span>
+    <span class="placeholder-icon">▦</span>
     <span class="placeholder-name">${escapeHtml(name)}</span>
   </div>`;
 }
@@ -943,8 +946,15 @@ function openGameDetail(game) {
   if (!modalSaves || modalSaves.gameId !== game.id) modalSaves = null;
   renderGameDetail(game);
   loadModalSaves(game);
-  modalOverlay.style.display = 'flex';
+  detailPanel.style.display = 'block';
+  detailPanel.scrollTop = 0;
+  markSelectedCard();
   loadModalHeader(game);
+}
+
+/** Outline the card whose details are showing in the side panel. */
+function markSelectedCard() {
+  for (const [id, card] of cardElements) card.classList.toggle('selected', id === modalGameId);
 }
 
 function loadModalHeader(game) {
@@ -997,9 +1007,9 @@ function renderGameDetail(game) {
 
   modalContent.innerHTML = `
     <div class="game-detail-header">
-      <div class="placeholder-bg"><span>🎮</span></div>
+      <div class="placeholder-bg"><span>▦</span></div>
       <div class="cover-controls">
-        <button class="cover-btn" data-action="change-cover" title="Use your own image as this game's cover">🖼️ Change cover</button>
+        <button class="cover-btn" data-action="change-cover" title="Use your own image as this game's cover">◩ Change cover</button>
         ${game.customCover ? '<button class="cover-btn" data-action="reset-cover" title="Go back to the cover the app found">↺ Reset</button>' : ''}
       </div>
       <div class="game-detail-overlay">
@@ -1011,11 +1021,11 @@ function renderGameDetail(game) {
     <div class="game-detail-body">
       <div class="game-detail-actions">
         ${canLaunch ? `<button class="action-btn launch" data-action="launch">▶ ${launchLabel}</button>` : ''}
-        <button class="action-btn secondary" data-action="open-folder">📂 Open Folder</button>
-        ${canLaunch ? '<button class="action-btn secondary" data-action="create-shortcut" title="Put a shortcut on your desktop that launches this game through Game Library Manager, so play time is tracked">🖥️ Desktop Shortcut</button>' : ''}
-        <button class="action-btn secondary" data-action="favorite">${isFav ? '⭐ Favorited' : '☆ Add to Favorites'}</button>
-        <button class="action-btn secondary" data-action="toggle-hidden" title="${hiddenGames.has(game.id) ? 'Show this game in your library again' : 'Keep this game out of your library views (it stays installed)'}">${hiddenGames.has(game.id) ? '👁️ Unhide' : '🙈 Hide'}</button>
-        ${game.hasUninstaller ? `<button class="action-btn danger" data-action="uninstall">🗑️ Uninstall</button>` : ''}
+        <button class="action-btn secondary" data-action="open-folder">↗ Open Folder</button>
+        ${canLaunch ? '<button class="action-btn secondary" data-action="create-shortcut" title="Put a shortcut on your desktop that launches this game through Game Library Manager, so play time is tracked">⧉ Desktop Shortcut</button>' : ''}
+        <button class="action-btn secondary" data-action="favorite">${isFav ? '★ Favorited' : '☆ Add to Favorites'}</button>
+        <button class="action-btn secondary" data-action="toggle-hidden" title="${hiddenGames.has(game.id) ? 'Show this game in your library again' : 'Keep this game out of your library views (it stays installed)'}">${hiddenGames.has(game.id) ? '● Unhide' : '◌ Hide'}</button>
+        ${game.hasUninstaller ? `<button class="action-btn danger" data-action="uninstall">✕ Uninstall</button>` : ''}
       </div>
 
       <div class="game-detail-stats">
@@ -1074,14 +1084,13 @@ function handleModalAction(e) {
       break;
     case 'favorite': {
       const nowFav = toggleFavorite(game.id);
-      target.textContent = nowFav ? '⭐ Favorited' : '☆ Add to Favorites';
+      target.textContent = nowFav ? '★ Favorited' : '☆ Add to Favorites';
       showNotification(nowFav ? `Added ${displayName(game)} to favorites` : `Removed ${displayName(game)} from favorites`,
         nowFav ? 'success' : 'info');
       renderGames();
       break;
     }
     case 'open-collection':
-      closeModal();
       currentView = COLLECTION_PREFIX + target.dataset.collectionId;
       updateViewButtons();
       renderGames();
@@ -1130,7 +1139,6 @@ function handleModalAction(e) {
       break;
     }
     case 'filter-genre':
-      closeModal();
       setGenreFilter(target.dataset.genre);
       break;
     case 'edit-genres':
@@ -1152,8 +1160,9 @@ function handleModalAction(e) {
 }
 
 function closeModal() {
-  modalOverlay.style.display = 'none';
+  detailPanel.style.display = 'none';
   modalGameId = null;
+  markSelectedCard();
 }
 
 // ===================================
@@ -1325,7 +1334,7 @@ function savesHTML(game) {
       <span class="save-source">${escapeHtml(f.source)}</span>
       <span class="save-path" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</span>
       ${f.exists
-        ? `<button class="link-btn" data-action="open-save" data-index="${i}">📂 Open</button>`
+        ? `<button class="link-btn" data-action="open-save" data-index="${i}">↗ Open</button>`
         : '<span class="save-missing">Folder not found</span>'}
     </div>`).join('');
   const canBackUp = info.folders.some(f => f.exists);
@@ -1333,9 +1342,9 @@ function savesHTML(game) {
     ? '<p class="saves-hint">No save folder found. Many games keep saves in Documents or AppData; choose the folder if you know where it is.</p>'
     : (!info.manual ? '<p class="saves-hint">Found automatically. If this is the wrong folder, choose the right one.</p>' : '');
   const actions = [
-    canBackUp ? `<button class="action-btn secondary small" data-action="backup-saves"${info.backingUp ? ' disabled' : ''}>${info.backingUp ? '⏳ Backing up…' : '💾 Back Up Saves'}</button>` : '',
+    canBackUp ? `<button class="action-btn secondary small" data-action="backup-saves"${info.backingUp ? ' disabled' : ''}>${info.backingUp ? 'Backing up…' : '⤓ Back Up Saves'}</button>` : '',
     info.backupCount > 0 ? `<button class="action-btn secondary small" data-action="toggle-restore"${info.backingUp ? ' disabled' : ''}>↩ Restore${info.restoreList ? ' ▴' : '…'}</button>` : '',
-    info.backupCount > 0 ? '<button class="action-btn secondary small" data-action="open-save-backups">🗂️ Open Backups</button>' : '',
+    info.backupCount > 0 ? '<button class="action-btn secondary small" data-action="open-save-backups">⊞ Open Backups</button>' : '',
     `<button class="link-btn" data-action="choose-saves">✎ ${info.folders.length > 0 ? 'Choose a different folder' : 'Choose save folder'}</button>`,
     info.manual ? '<button class="link-btn" data-action="reset-saves">↺ Find automatically</button>' : '',
   ].join('');
@@ -1684,12 +1693,12 @@ function genresRowHTML(game) {
     source = '<span class="genre-source">(from Steam)</span>';
   } else if (game.aiIsGame === false) {
     source = `<span class="genre-source">(${escapeHtml(game.aiModel)} thinks this isn't a game)</span>`;
-    if (!hiddenGames.has(game.id)) source += '<button class="link-btn" data-action="toggle-hidden">🙈 Hide it</button>';
+    if (!hiddenGames.has(game.id)) source += '<button class="link-btn" data-action="toggle-hidden">◌ Hide it</button>';
   } else if (game.aiGenres && game.aiGenres.length > 0) {
     source = `<span class="genre-source">(suggested by ${escapeHtml(game.aiModel)})</span>`;
   }
   const aiButton = aiSettings.enabled && !fromSteam && !game.customGenres
-    ? `<button class="link-btn" data-action="ai-genres">✨ ${game.aiGenres === null ? 'Ask AI' : 'Ask AI again'}</button>`
+    ? `<button class="link-btn" data-action="ai-genres">✦ ${game.aiGenres === null ? 'Ask AI' : 'Ask AI again'}</button>`
     : '';
   return `${chips}${source}<button class="link-btn" data-action="edit-genres">✎ Edit genres</button>${aiButton}`;
 }
@@ -1762,6 +1771,26 @@ function showNotification(message, type = 'info') {
   void notification.offsetWidth;
   notification.classList.add('show');
   notificationTimer = setTimeout(() => notification.classList.remove('show'), 3500);
+}
+
+/** Show how much disk space the games currently on screen take up. */
+function updateTotalSize() {
+  const el = document.getElementById('totalSize');
+  if (shownGames.length === 0) {
+    el.innerHTML = '';
+    return;
+  }
+  let total = 0;
+  let unmeasured = 0;
+  for (const g of shownGames) {
+    if (g.folderSize > 0) total += g.folderSize;
+    else unmeasured++;
+  }
+  const count = `${shownGames.length} ${shownGames.length === 1 ? 'game' : 'games'}`;
+  el.innerHTML = `<span class="total-size-label">Total</span>${formatSize(total)}${unmeasured ? '+' : ''}`;
+  el.title = unmeasured
+    ? `${count} shown. ${unmeasured} still being measured, so the total will grow.`
+    : `Disk space used by the ${count} shown`;
 }
 
 function formatSize(bytes) {
@@ -1944,7 +1973,7 @@ function renderCollectionsList() {
   list.innerHTML = sorted.map(c => `
     <div class="collection-row" data-id="${escapeHtml(c.id)}">
       <button class="nav-btn collection-item${currentView === COLLECTION_PREFIX + c.id ? ' active' : ''}" data-view="${COLLECTION_PREFIX}${escapeHtml(c.id)}" title="${escapeHtml(c.name)}">
-        <span class="nav-icon">📁</span>
+        <span class="nav-icon">▸</span>
         <span class="collection-name">${escapeHtml(c.name)}</span>
         <span class="collection-count">${collectionCount(c)}</span>
       </button>
@@ -2066,7 +2095,7 @@ function collectionsRowHTML(game) {
   const member = collectionsForGame(game.id);
   const chips = member.map(c => `
     <span class="collection-chip">
-      <button class="link-btn" data-action="open-collection" data-collection-id="${escapeHtml(c.id)}" title="Show this collection">📁 ${escapeHtml(c.name)}</button>
+      <button class="link-btn" data-action="open-collection" data-collection-id="${escapeHtml(c.id)}" title="Show this collection">▸ ${escapeHtml(c.name)}</button>
       <button class="collection-chip-remove" data-action="remove-from-collection" data-collection-id="${escapeHtml(c.id)}" title="Remove from ${escapeHtml(c.name)}">✕</button>
     </span>`).join('');
   const others = collections
