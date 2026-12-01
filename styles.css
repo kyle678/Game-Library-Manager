@@ -73,7 +73,7 @@ body {
 }
 
 .sidebar-nav {
-  flex: 1;
+  flex: none;
   padding: 16px 12px;
   display: flex;
   flex-direction: column;
@@ -1156,4 +1156,204 @@ body {
 .game-card.is-playing .game-playtime {
   color: var(--accent-green);
   font-weight: 600;
+}
+
+/* ===================================
+   Collections
+   =================================== */
+
+.sidebar-collections {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--border-color);
+}
+
+.collections-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 4px 8px 16px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.collection-add-btn {
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.collection-add-btn:hover {
+  border-color: var(--accent-purple);
+  color: var(--text-primary);
+}
+
+.collections-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.collections-empty {
+  padding: 4px 16px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.collection-row {
+  position: relative;
+  border-radius: var(--radius-sm);
+}
+
+.collection-item {
+  width: 100%;
+  padding: 9px 16px;
+}
+
+.collection-item .nav-icon {
+  font-size: 15px;
+}
+
+.collection-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.collection-count {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.collection-actions {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+  gap: 2px;
+  background: var(--bg-hover);
+  border-radius: var(--radius-sm);
+}
+
+.collection-row:hover .collection-actions {
+  display: flex;
+}
+
+.collection-actions button {
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.collection-actions button:hover {
+  color: var(--text-primary);
+  background: rgba(139, 92, 246, 0.25);
+}
+
+.collection-name-input {
+  width: 100%;
+  padding: 8px 12px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--accent-purple);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+}
+
+.collection-item .collection-name-input {
+  padding: 2px 6px;
+}
+
+/* While a game card is being dragged, show where it can go. */
+.dragging-game .collection-row {
+  outline: 1px dashed rgba(139, 92, 246, 0.5);
+  outline-offset: -1px;
+}
+
+.collection-row.drop-target {
+  outline: 2px solid var(--accent-purple);
+  background: rgba(139, 92, 246, 0.15);
+}
+
+.game-detail-collections {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.collections-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-right: 4px;
+}
+
+.collection-chip {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(6, 182, 212, 0.1);
+  border: 1px solid rgba(6, 182, 212, 0.35);
+  border-radius: 999px;
+  padding-right: 4px;
+}
+
+.collection-chip .link-btn {
+  color: var(--text-primary);
+  padding: 4px 4px 4px 10px;
+}
+
+.collection-chip-remove {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.collection-chip-remove:hover {
+  color: var(--accent-red);
+}
+
+.collection-picker {
+  padding: 4px 8px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.game-detail-collections .collection-name-input {
+  width: 220px;
+  padding: 4px 8px;
+  font-size: 12px;
 }

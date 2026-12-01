@@ -26,6 +26,7 @@ let genreFilter = 'all';
 let folderFilter = 'all';
 let tileSize = TILE_DEFAULT;
 let favorites = new Set();   // game ids (folder paths)
+let collections = [];        // [{ id, name, gameIds }], saved by the main process
 let recentlyPlayed = [];     // game ids, most recent first
 let gameMetadata = {};       // game id -> { customName, genres }
 let configFolders = [];
@@ -117,6 +118,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   document.getElementById('saveSettings').addEventListener('click', saveSettings);
   document.getElementById('addFolderBtn').addEventListener('click', addFolder);
+  setupCollections();
   document.getElementById('folderList').addEventListener('click', (e) => {
     const btn = e.target.closest('.remove-folder-btn');
     if (btn) removeFolder(configFolders[Number(btn.dataset.index)]);
@@ -200,6 +202,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   } catch (err) {
     console.error('Error loading AI settings:', err);
   }
+  await loadCollections();
   scanGames(false);
 });
 
@@ -497,6 +500,10 @@ function renderGames() {
     filtered = filtered.filter(g => favorites.has(g.id));
   } else if (currentView === 'recent') {
     filtered = filtered.filter(g => recentlyPlayed.includes(g.id));
+  } else if (isCollectionView()) {
+    const collection = currentCollection();
+    const ids = new Set(collection ? collection.gameIds : []);
+    filtered = filtered.filter(g => ids.has(g.id));
   }
 
   if (genreFilter === UNCATEGORIZED) {
@@ -516,6 +523,7 @@ function renderGames() {
   }
 
   updateFilterStatus(filtered.length);
+  renderCollectionsList();
 
   // The Recently Played view is always ordered by recency.
   filtered = sortGames(filtered, currentView === 'recent' ? 'recent' : currentSort);
@@ -568,6 +576,9 @@ function showEmptyState(searchTerm) {
     } else if (searchTerm) {
       title.textContent = 'No Matches';
       message.textContent = 'No games match your search.';
+    } else if (isCollectionView()) {
+      title.textContent = 'This Collection Is Empty';
+      message.textContent = 'Drag games onto the collection in the sidebar, or add them from a game\'s window.';
     } else if (currentView === 'favorites') {
       title.textContent = 'No Favorites Yet';
       message.textContent = 'Click the ☆ on a game to add it to your favorites.';
@@ -583,6 +594,13 @@ function createGameCard(game) {
   const card = document.createElement('div');
   card.className = 'game-card';
   card.dataset.id = game.id;
+  card.draggable = true;
+  card.addEventListener('dragstart', (e) => {
+    e.dataTransfer.setData(GAME_DRAG_TYPE, game.id);
+    e.dataTransfer.effectAllowed = 'copy';
+    document.body.classList.add('dragging-game');
+  });
+  card.addEventListener('dragend', () => document.body.classList.remove('dragging-game'));
 
   const name = displayName(game);
   const isFav = favorites.has(game.id);
@@ -864,6 +882,8 @@ function renderGameDetail(game) {
 
       <div class="game-detail-genres" id="modalGenres">${genresRowHTML(game)}</div>
 
+      <div class="game-detail-collections" id="modalCollections">${collectionsRowHTML(game)}</div>
+
       <div class="game-detail-path" title="${escapeHtml(game.path)}">${escapeHtml(game.path)}</div>
 
       ${exeListHTML}
@@ -896,6 +916,17 @@ function handleModalAction(e) {
       showNotification(nowFav ? `Added ${displayName(game)} to favorites` : `Removed ${displayName(game)} from favorites`,
         nowFav ? 'success' : 'info');
       renderGames();
+      break;
+    }
+    case 'open-collection':
+      closeModal();
+      currentView = COLLECTION_PREFIX + target.dataset.collectionId;
+      updateViewButtons();
+      renderGames();
+      break;
+    case 'remove-from-collection': {
+      const collection = collections.find(c => c.id === target.dataset.collectionId);
+      if (collection) removeGameFromCollection(collection, game);
       break;
     }
     case 'uninstall':
@@ -1291,6 +1322,272 @@ function refreshPlayingTimers() {
       updatePlaytimeDisplay(game);
     }
   }
+}
+
+// ===================================
+// Collections (user-made groups of games)
+// ===================================
+
+const COLLECTION_PREFIX = 'collection:';
+const GAME_DRAG_TYPE = 'application/x-game-id';
+
+function isCollectionView() {
+  return currentView.startsWith(COLLECTION_PREFIX);
+}
+
+function currentCollection() {
+  if (!isCollectionView()) return null;
+  const id = currentView.slice(COLLECTION_PREFIX.length);
+  return collections.find(c => c.id === id) || null;
+}
+
+function collectionsForGame(gameId) {
+  return collections.filter(c => c.gameIds.includes(gameId));
+}
+
+async function loadCollections() {
+  try {
+    collections = (await window.api.collectionsGet()).collections;
+  } catch (err) {
+    console.error('Error loading collections:', err);
+    collections = [];
+  }
+  renderCollectionsList();
+}
+
+async function saveCollections() {
+  try {
+    const result = await window.api.collectionsSave(collections);
+    if (!result.success) throw new Error(result.error);
+    collections = result.collections;
+  } catch (err) {
+    console.error('Error saving collections:', err);
+    showNotification('Could not save collections', 'error');
+  }
+  renderCollectionsList();
+}
+
+function newCollectionId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+/** Returns the new collection, or null if the name is empty or taken. */
+async function createCollection(rawName, gameIds = []) {
+  const name = (rawName || '').trim().slice(0, 60);
+  if (!name) return null;
+  if (collections.some(c => c.name.toLowerCase() === name.toLowerCase())) {
+    showNotification(`There's already a collection called "${name}"`, 'error');
+    return null;
+  }
+  const collection = { id: newCollectionId(), name, gameIds: [...gameIds] };
+  collections.push(collection);
+  await saveCollections();
+  return collection;
+}
+
+async function renameCollection(collection, rawName) {
+  const name = (rawName || '').trim().slice(0, 60);
+  if (!name || name === collection.name) return;
+  if (collections.some(c => c !== collection && c.name.toLowerCase() === name.toLowerCase())) {
+    showNotification(`There's already a collection called "${name}"`, 'error');
+    return;
+  }
+  collection.name = name;
+  await saveCollections();
+  refreshModalCollections();
+}
+
+async function deleteCollection(collection) {
+  if (!confirm(`Delete the collection "${collection.name}"?\n\nThe games stay in your library.`)) return;
+  collections = collections.filter(c => c !== collection);
+  if (currentView === COLLECTION_PREFIX + collection.id) {
+    currentView = 'all';
+    updateViewButtons();
+  }
+  await saveCollections();
+  renderGames();
+  refreshModalCollections();
+}
+
+async function addGameToCollection(collection, game) {
+  if (collection.gameIds.includes(game.id)) {
+    showNotification(`${displayName(game)} is already in ${collection.name}`, 'info');
+    return;
+  }
+  collection.gameIds.push(game.id);
+  await saveCollections();
+  showNotification(`Added ${displayName(game)} to ${collection.name}`, 'success');
+  if (currentView === COLLECTION_PREFIX + collection.id) renderGames();
+  refreshModalCollections();
+}
+
+async function removeGameFromCollection(collection, game) {
+  collection.gameIds = collection.gameIds.filter(id => id !== game.id);
+  await saveCollections();
+  showNotification(`Removed ${displayName(game)} from ${collection.name}`, 'info');
+  if (currentView === COLLECTION_PREFIX + collection.id) renderGames();
+  refreshModalCollections();
+}
+
+function collectionCount(collection) {
+  if (allGames.length === 0) return collection.gameIds.length;
+  const ids = new Set(allGames.map(g => g.id));
+  return collection.gameIds.filter(id => ids.has(id)).length;
+}
+
+function renderCollectionsList() {
+  const list = document.getElementById('collectionsList');
+  if (!list || list.querySelector('.collection-name-input')) return; // don't wipe a name being typed
+  if (collections.length === 0) {
+    list.innerHTML = '<p class="collections-empty">Press + to make a collection, then drag games onto it.</p>';
+    return;
+  }
+  const sorted = [...collections].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  list.innerHTML = sorted.map(c => `
+    <div class="collection-row" data-id="${escapeHtml(c.id)}">
+      <button class="nav-btn collection-item${currentView === COLLECTION_PREFIX + c.id ? ' active' : ''}" data-view="${COLLECTION_PREFIX}${escapeHtml(c.id)}" title="${escapeHtml(c.name)}">
+        <span class="nav-icon">📁</span>
+        <span class="collection-name">${escapeHtml(c.name)}</span>
+        <span class="collection-count">${collectionCount(c)}</span>
+      </button>
+      <div class="collection-actions">
+        <button data-collection-action="rename" title="Rename">✎</button>
+        <button data-collection-action="delete" title="Delete collection">✕</button>
+      </div>
+    </div>`).join('');
+}
+
+/** Swap an element for a text input; calls done(value) on Enter/blur or done(null) on Escape. */
+function showNameInput(replaceEl, initial, placeholder, done) {
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'collection-name-input';
+  input.maxLength = 60;
+  input.value = initial;
+  input.placeholder = placeholder;
+  replaceEl.replaceWith(input);
+  input.focus();
+  input.select();
+  let finished = false;
+  const finish = (value) => {
+    if (finished) return;
+    finished = true;
+    input.remove();
+    done(value);
+  };
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation(); // keep Escape from closing the game window
+    if (e.key === 'Enter') finish(input.value);
+    if (e.key === 'Escape') finish(null);
+  });
+  input.addEventListener('blur', () => finish(input.value));
+  return input;
+}
+
+function startNewCollection() {
+  const list = document.getElementById('collectionsList');
+  if (list.querySelector('.collection-name-input')) return;
+  const slot = document.createElement('div');
+  list.prepend(slot);
+  showNameInput(slot, '', 'Collection name', async (value) => {
+    renderCollectionsList();
+    if (value && value.trim()) {
+      const created = await createCollection(value);
+      if (created) showNotification(`Created ${created.name} — drag games onto it`, 'success');
+    }
+  });
+}
+
+function setupCollections() {
+  const list = document.getElementById('collectionsList');
+  document.getElementById('newCollectionBtn').addEventListener('click', startNewCollection);
+
+  list.addEventListener('click', (e) => {
+    const row = e.target.closest('.collection-row');
+    if (!row) return;
+    const collection = collections.find(c => c.id === row.dataset.id);
+    if (!collection) return;
+    const action = e.target.closest('[data-collection-action]');
+    if (action && action.dataset.collectionAction === 'delete') {
+      deleteCollection(collection);
+    } else if (action && action.dataset.collectionAction === 'rename') {
+      showNameInput(row.querySelector('.collection-name'), collection.name, 'Collection name', (value) => {
+        renderCollectionsList();
+        if (value !== null) renameCollection(collection, value);
+      });
+    } else if (e.target.closest('.collection-item') && !e.target.closest('.collection-name-input')) {
+      currentView = COLLECTION_PREFIX + collection.id;
+      updateViewButtons();
+      renderGames();
+    }
+  });
+
+  // Drag a game card onto a collection to add it.
+  const rowFor = e => (e.dataTransfer.types.includes(GAME_DRAG_TYPE) ? e.target.closest('.collection-row') : null);
+  list.addEventListener('dragover', (e) => {
+    const row = rowFor(e);
+    if (!row) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    list.querySelectorAll('.drop-target').forEach(r => r !== row && r.classList.remove('drop-target'));
+    row.classList.add('drop-target');
+  });
+  list.addEventListener('dragleave', (e) => {
+    const row = e.target.closest('.collection-row');
+    if (row && !row.contains(e.relatedTarget)) row.classList.remove('drop-target');
+  });
+  list.addEventListener('drop', (e) => {
+    const row = rowFor(e);
+    if (!row) return;
+    e.preventDefault();
+    row.classList.remove('drop-target');
+    const collection = collections.find(c => c.id === row.dataset.id);
+    const game = allGames.find(g => g.id === e.dataTransfer.getData(GAME_DRAG_TYPE));
+    if (collection && game) addGameToCollection(collection, game);
+  });
+
+  // The "Add to collection" picker in the game window.
+  modalContent.addEventListener('change', async (e) => {
+    if (!e.target.matches('.collection-picker')) return;
+    const game = allGames.find(g => g.id === modalGameId);
+    const value = e.target.value;
+    if (!game || !value) return;
+    if (value === '__new__') {
+      showNameInput(e.target, '', 'New collection name', async (name) => {
+        if (name && name.trim()) await createCollection(name, [game.id]);
+        refreshModalCollections();
+      });
+      return;
+    }
+    const collection = collections.find(c => c.id === value);
+    if (collection) await addGameToCollection(collection, game);
+  });
+}
+
+function collectionsRowHTML(game) {
+  const member = collectionsForGame(game.id);
+  const chips = member.map(c => `
+    <span class="collection-chip">
+      <button class="link-btn" data-action="open-collection" data-collection-id="${escapeHtml(c.id)}" title="Show this collection">📁 ${escapeHtml(c.name)}</button>
+      <button class="collection-chip-remove" data-action="remove-from-collection" data-collection-id="${escapeHtml(c.id)}" title="Remove from ${escapeHtml(c.name)}">✕</button>
+    </span>`).join('');
+  const others = collections
+    .filter(c => !c.gameIds.includes(game.id))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  const picker = `
+    <select class="collection-picker" aria-label="Add to collection">
+      <option value="">+ Add to collection…</option>
+      ${others.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('')}
+      <option value="__new__">New collection…</option>
+    </select>`;
+  return `<span class="collections-label">Collections</span>${chips}${picker}`;
+}
+
+function refreshModalCollections() {
+  const row = document.getElementById('modalCollections');
+  if (!row || row.querySelector('.collection-name-input')) return;
+  const game = allGames.find(g => g.id === modalGameId);
+  if (game) row.innerHTML = collectionsRowHTML(game);
 }
 
 function escapeHtml(value) {

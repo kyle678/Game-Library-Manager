@@ -588,6 +588,37 @@ function registerIPCHandlers() {
     store.set('gamesMetadata', allGames);
     return { success: true, metadata: allGames[gameId] };
   });
+
+  // User-made collections of games. Game ids are kept even when a game isn't in
+  // the current scan (e.g. its drive is unplugged), so collections survive that.
+  ipcMain.handle('collections-get', async () => {
+    return { collections: cleanCollections(store.get('collections', [])) };
+  });
+
+  ipcMain.handle('collections-save', async (event, collections) => {
+    if (!Array.isArray(collections)) return { success: false, error: 'Invalid collections' };
+    const clean = cleanCollections(collections);
+    store.set('collections', clean);
+    return { success: true, collections: clean };
+  });
+}
+
+function cleanCollections(input) {
+  if (!Array.isArray(input)) return [];
+  const seenIds = new Set();
+  const result = [];
+  for (const c of input.slice(0, 200)) {
+    if (!c || typeof c !== 'object') continue;
+    const id = typeof c.id === 'string' && /^[a-z0-9]{1,40}$/i.test(c.id) ? c.id : null;
+    const name = typeof c.name === 'string' ? c.name.trim().slice(0, 60) : '';
+    if (!id || !name || seenIds.has(id)) continue;
+    seenIds.add(id);
+    const gameIds = Array.isArray(c.gameIds)
+      ? [...new Set(c.gameIds.filter(g => typeof g === 'string' && g.length > 0 && g.length <= 1024))].slice(0, 5000)
+      : [];
+    result.push({ id, name, gameIds });
+  }
+  return result;
 }
 
 app.whenReady().then(() => {
