@@ -1,12 +1,13 @@
 {
   "name": "game-library-manager",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A sleek game launcher and library manager for HighCs games",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "build": "electron-builder"
+    "build": "node scripts/make-icons.js && electron-builder",
+    "icons": "node scripts/make-icons.js"
   },
   "author": "",
   "license": "MIT",
@@ -21,7 +22,8 @@
     "appId": "com.highcs.gamemanager",
     "productName": "Game Library Manager",
     "directories": {
-      "output": "dist"
+      "output": "dist",
+      "buildResources": "build"
     },
     "files": [
       "package.json",
@@ -34,15 +36,28 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
-      ]
+      ],
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
-    }
+      "createStartMenuShortcut": true,
+      "include": "build/installer.nsh"
+    },
+    "extraResources": [
+      {
+        "from": "build/icons",
+        "to": "icons",
+        "filter": [
+          "*.ico"
+        ]
+      }
+    ]
   }
 }

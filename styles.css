@@ -1310,7 +1310,7 @@ body {
 
 .collection-actions button:hover {
   color: var(--text-primary);
-  background: rgba(192, 77, 240, 0.25);
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
 .collection-name-input {
@@ -1330,13 +1330,13 @@ body {
 
 /* While a game card is being dragged, show where it can go. */
 .dragging-game .collection-row {
-  outline: 1px dashed rgba(192, 77, 240, 0.5);
+  outline: 1px dashed color-mix(in srgb, var(--accent) 50%, transparent);
   outline-offset: -1px;
 }
 
 .collection-row.drop-target {
   outline: 2px solid var(--accent);
-  background: rgba(192, 77, 240, 0.15);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
 }
 
 .game-detail-collections {
@@ -1735,4 +1735,62 @@ body {
   letter-spacing: var(--label-spacing);
   text-transform: uppercase;
   color: var(--text-muted);
+}
+
+/* Accent color swatches in Settings */
+.accent-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.accent-swatch {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  outline-offset: 2px;
+}
+
+.accent-swatch:hover {
+  border-color: rgba(255, 255, 255, 0.5);
+}
+
+.accent-swatch.selected {
+  outline: 2px solid var(--text-primary);
+}
+
+.setting-group .accent-swatch.custom {
+  display: flex;
+  border: 1px dashed var(--text-muted);
+  color: var(--text-secondary);
+  font-size: 16px;
+  font-weight: 400;
+  /* undo .setting-group label styles */
+  margin: 0;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.setting-group .accent-swatch.custom.selected {
+  border-style: solid;
+}
+
+/* The native picker stays clickable but invisible over the swatch */
+.accent-swatch.custom input[type="color"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  opacity: 0;
+  cursor: pointer;
 }

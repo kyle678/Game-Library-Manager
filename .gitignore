@@ -5,3 +5,7 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 dist/
+# Made by scripts/make-icons.js during `npm run build`
+build/icon.ico
+build/icons/
+build/accent-presets.nsh

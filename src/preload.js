@@ -1,6 +1,12 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// The accent colour, passed in by the main process so the page can use it before first paint.
+const accentArg = process.argv.find(a => a.startsWith('--accent='));
+
 contextBridge.exposeInMainWorld('api', {
+  initialAccent: accentArg ? accentArg.slice('--accent='.length) : null,
+  accentGet: () => ipcRenderer.invoke('accent-get'),
+  accentSet: (color) => ipcRenderer.invoke('accent-set', color),
   scanGames: (force = false) => ipcRenderer.invoke('scan-games', force),
   launchGame: (gameId, exePath = null) => ipcRenderer.invoke('launch-game', gameId, exePath),
   openGameFolder: (gameId) => ipcRenderer.invoke('open-game-folder', gameId),

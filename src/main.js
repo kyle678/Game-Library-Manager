@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage } = 
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFile, execFileSync } = require('child_process');
 const Store = require('electron-store');
 const GameScanner = require('./game-scanner');
 const { resolveGamesDir } = require('./game-scanner');
@@ -10,6 +10,7 @@ const ollama = require('./ollama-genres');
 const PlaytimeTracker = require('./playtime-tracker');
 const backup = require('./library-backup');
 const saveLocator = require('./save-locator');
+const accent = require('./accent-icon');
 
 // Project root is one level above src/. In an installed build this is inside
 // the read-only app.asar archive, so nothing may be written here.
@@ -117,9 +118,12 @@ function createWindow({ minimized = false } = {}) {
     height: 900,
     minWidth: 1000,
     minHeight: 650,
-    backgroundColor: '#0f0f13',
+    backgroundColor: '#0c0d0f',
+    icon: accentIconPath() || undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
+      // Lets the page colour itself before its first paint.
+      additionalArguments: [`--accent=${getAccent()}`],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -1292,7 +1296,7 @@ function showMainWindow() {
 
 async function showTray() {
   if (!tray) {
-    const icon = await app.getFileIcon(process.execPath, { size: 'small' });
+    const icon = accentIconPath() || await app.getFileIcon(process.execPath, { size: 'small' });
     if (tray || !hiddenToTray) return; // reopened meanwhile
     tray = new Tray(icon);
     tray.on('click', showMainWindow);
@@ -1404,6 +1408,138 @@ async function launchFromShortcut(gameId) {
 }
 
 // -----------------------------------------------------------------
+// Accent colour and app icon
+// -----------------------------------------------------------------
+
+// Shared with the installer, which saves the colour picked during setup here
+// and reads it back to preselect the current colour when reinstalling.
+const ACCENT_REG_KEY = 'HKCU\\Software\\GameLibraryManager';
+const ACCENT_ICON_DIR = path.join(app.getPath('userData'), 'icons');
+const APP_SHORTCUT_NAME = 'Game Library Manager.lnk';
+
+function getAccent() {
+  return accent.normalizeHex(store.get('accentColor')) || accent.DEFAULT_ACCENT;
+}
+
+function readRegistryValue(name) {
+  if (process.platform !== 'win32') return null;
+  try {
+    const out = execFileSync('reg', ['query', ACCENT_REG_KEY, '/v', name],
+      { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const match = out.match(new RegExp(`${name}\\s+REG_SZ\\s+(.*)`));
+    return match ? match[1].trim() : null;
+  } catch {
+    return null; // not set yet
+  }
+}
+
+function writeRegistryValue(name, value) {
+  if (process.platform !== 'win32') return;
+  execFile('reg', ['add', ACCENT_REG_KEY, '/v', name, '/t', 'REG_SZ', '/d', value, '/f'], { windowsHide: true }, (err) => {
+    if (err) console.error(`Could not save ${name} to the registry:`, err.message);
+  });
+}
+
+/** If a colour was picked in the installer since the app last ran, use it. */
+function adoptInstallerAccent() {
+  const fromInstaller = accent.normalizeHex(readRegistryValue('AccentColor'));
+  if (fromInstaller && fromInstaller !== getAccent()) store.set('accentColor', fromInstaller);
+}
+
+/** The .ico for the current accent, drawn the first time it's needed. Null if it can't be written. */
+function accentIconPath(hex = getAccent()) {
+  try {
+    const file = path.join(ACCENT_ICON_DIR, `accent-${hex.slice(1)}.ico`);
+    if (!fs.existsSync(file)) {
+      fs.mkdirSync(ACCENT_ICON_DIR, { recursive: true });
+      fs.writeFileSync(file, accent.iconIco(hex));
+    }
+    return file;
+  } catch (err) {
+    console.error('Could not make the accent icon:', err);
+    return null;
+  }
+}
+
+/** The app's own Desktop, Start menu and pinned taskbar shortcuts (not game shortcuts). */
+function appShortcutPaths() {
+  const appData = app.getPath('appData');
+  const paths = [
+    path.join(app.getPath('desktop'), APP_SHORTCUT_NAME),
+    path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', APP_SHORTCUT_NAME),
+  ];
+  const pinnedDir = path.join(appData, 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar');
+  try {
+    for (const name of fs.readdirSync(pinnedDir)) {
+      if (name.toLowerCase().endsWith('.lnk')) paths.push(path.join(pinnedDir, name));
+    }
+  } catch {
+    // no pinned items
+  }
+  return paths;
+}
+
+/** Points the app's shortcuts at the accent icon. Only touches shortcuts that start this exe. */
+function updateAppShortcutIcons(iconPath) {
+  if (process.platform !== 'win32') return 0;
+  let updated = 0;
+  for (const file of appShortcutPaths()) {
+    let link;
+    try {
+      link = shell.readShortcutLink(file);
+    } catch {
+      continue; // missing or unreadable
+    }
+    if (!link.target || !samePath(link.target, process.execPath)) continue;
+    if ((link.args || '').includes(LAUNCH_ARG)) continue; // a game shortcut keeps the game's icon
+    if (shell.writeShortcutLink(file, 'update', { icon: iconPath, iconIndex: 0 })) updated++;
+  }
+  return updated;
+}
+
+/** Deletes icons drawn for earlier accents. */
+function removeOldAccentIcons(keepPath) {
+  try {
+    for (const name of fs.readdirSync(ACCENT_ICON_DIR)) {
+      const file = path.join(ACCENT_ICON_DIR, name);
+      if (/^accent-[0-9a-f]{6}\.ico$/.test(name) && !samePath(file, keepPath)) fs.unlinkSync(file);
+    }
+  } catch (err) {
+    console.error('Could not tidy old accent icons:', err.message);
+  }
+}
+
+/**
+ * Recolours the window and tray icon, and (when the accent changed) the
+ * app's shortcuts, then remembers the colour for the installer.
+ */
+function applyAccentIcon() {
+  const hex = getAccent();
+  const iconPath = accentIconPath(hex);
+  if (!iconPath) return;
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setIcon(iconPath);
+  if (tray) tray.setImage(iconPath);
+  if (store.get('accentIconApplied') === hex) return;
+  const updated = updateAppShortcutIcons(iconPath);
+  removeOldAccentIcons(iconPath);
+  writeRegistryValue('AccentColor', hex);
+  writeRegistryValue('AccentIcon', iconPath);
+  store.set('accentIconApplied', hex);
+  console.log(`Accent ${hex}: updated ${updated} app shortcut(s)`);
+}
+
+function registerAccentHandlers() {
+  ipcMain.handle('accent-get', () => ({ color: getAccent(), presets: accent.ACCENT_PRESETS }));
+  ipcMain.handle('accent-set', (event, color) => {
+    const hex = accent.normalizeHex(color);
+    if (!hex) return { success: false, error: 'That is not a valid colour' };
+    store.set('accentColor', hex);
+    applyAccentIcon();
+    return { success: true, color: hex };
+  });
+}
+
+// -----------------------------------------------------------------
 // Startup
 // -----------------------------------------------------------------
 
@@ -1429,8 +1565,11 @@ if (!app.requestSingleInstanceLock()) {
       onTrackingChanged();
     });
     registerIPCHandlers();
+    registerAccentHandlers();
+    adoptInstallerAccent();
     const gameId = launchArgFrom(process.argv);
     createWindow({ minimized: Boolean(gameId) });
+    applyAccentIcon();
     if (gameId) launchFromShortcut(gameId).catch(err => console.error('Shortcut launch failed:', err));
   });
 }

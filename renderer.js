@@ -59,6 +59,12 @@ const modalContent = document.getElementById('modalContent');
 const settingsOverlay = document.getElementById('settingsOverlay');
 const notification = document.getElementById('notification');
 
+// Accent color: presets come from the main process when Settings opens.
+let accentPresets = [];
+let currentAccent = null;
+// Color the page with the saved accent before it first paints.
+applyAccent(window.api.initialAccent);
+
 // ===================================
 // Initialization
 // ===================================
@@ -122,6 +128,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   modalContent.addEventListener('click', handleModalAction);
 
   document.getElementById('settingsBtn').addEventListener('click', openSettings);
+  setupAccentSwatches();
   document.getElementById('settingsClose').addEventListener('click', closeSettings);
   settingsOverlay.addEventListener('click', (e) => {
     if (e.target === settingsOverlay) closeSettings();
@@ -406,9 +413,98 @@ function openSettings() {
   document.getElementById('defaultView').value = VIEWS.includes(settings.defaultView) ? settings.defaultView : 'all';
   document.getElementById('sortOrder').value = currentSort;
   renderFolderList();
+  loadAccentSwatches();
   loadAiSettingsForm();
   loadSaveBackupDir();
   settingsOverlay.style.display = 'flex';
+}
+
+// ===================================
+// Accent color
+// ===================================
+
+function normalizeHex(value) {
+  let hex = String(value || '').trim().replace(/^#/, '').toLowerCase();
+  if (/^[0-9a-f]{3}$/.test(hex)) hex = hex.split('').map(c => c + c).join('');
+  return /^[0-9a-f]{6}$/.test(hex) ? `#${hex}` : null;
+}
+
+function relativeLuminance(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** White or near-black, whichever reads better on the accent (same rule as src/accent-icon.js). */
+function accentTextColor(hex) {
+  const lum = relativeLuminance(hex);
+  const onWhite = 1.05 / (lum + 0.05);
+  const onDark = (lum + 0.05) / (relativeLuminance('#111214') + 0.05);
+  return onWhite >= onDark ? '#ffffff' : '#111214';
+}
+
+/** Recolors the page. Saving and the icon are handled by setAccent. */
+function applyAccent(color) {
+  const hex = normalizeHex(color);
+  if (!hex) return;
+  currentAccent = hex;
+  document.documentElement.style.setProperty('--accent', hex);
+  document.documentElement.style.setProperty('--accent-text', accentTextColor(hex));
+}
+
+async function setAccent(color) {
+  applyAccent(color);
+  renderAccentSwatches();
+  try {
+    const result = await window.api.accentSet(currentAccent);
+    if (!result.success) showNotification(result.error || 'Could not change the accent color', 'error');
+  } catch (err) {
+    console.error('Accent error:', err);
+    showNotification('Could not change the accent color', 'error');
+  }
+}
+
+async function loadAccentSwatches() {
+  try {
+    const { color, presets } = await window.api.accentGet();
+    accentPresets = presets;
+    applyAccent(color);
+    renderAccentSwatches();
+  } catch (err) {
+    console.error('Error loading accent color:', err);
+  }
+}
+
+function renderAccentSwatches() {
+  const box = document.getElementById('accentSwatches');
+  const isPreset = accentPresets.some(p => p.hex === currentAccent);
+  box.innerHTML = accentPresets.map(p => `
+    <button type="button" class="accent-swatch${p.hex === currentAccent ? ' selected' : ''}" role="radio"
+      aria-checked="${p.hex === currentAccent}" data-color="${p.hex}" title="${escapeHtml(p.name)}" aria-label="${escapeHtml(p.name)}"
+      style="background:${p.hex}"></button>`).join('') + `
+    <label class="accent-swatch custom${isPreset ? '' : ' selected'}" title="Custom color"
+      style="${isPreset ? '' : `background:${currentAccent}`}">
+      <span aria-hidden="true">${isPreset ? '+' : ''}</span>
+      <input type="color" id="accentCustom" value="${currentAccent || '#c04df0'}" aria-label="Custom color">
+    </label>`;
+}
+
+function setupAccentSwatches() {
+  const box = document.getElementById('accentSwatches');
+  box.addEventListener('click', (e) => {
+    const swatch = e.target.closest('button.accent-swatch');
+    if (swatch) setAccent(swatch.dataset.color);
+  });
+  // Preview while dragging in the color picker; save once a color is chosen.
+  box.addEventListener('input', (e) => {
+    if (e.target.id === 'accentCustom') applyAccent(e.target.value);
+  });
+  box.addEventListener('change', (e) => {
+    if (e.target.id === 'accentCustom') setAccent(e.target.value);
+  });
 }
 
 async function loadAiSettingsForm() {
