@@ -42,7 +42,10 @@ let playtime = null; // PlaytimeTracker, created once the app is ready
 let gamesById = new Map();
 let scanPromise = null;
 let scanGeneration = 0;
-const folderSizeCache = new Map(); // game path -> size in bytes
+// Folder sizes of non-Steam games are saved between runs (store key 'folderSizes':
+// path -> { size, fingerprint, at }) and only re-measured when the folder changed.
+const SIZE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;   // re-measure at least weekly (catches deep changes)
+const SIZE_FORGET_MS = 60 * 24 * 60 * 60 * 1000;   // drop entries for folders gone this long
 let aiRunning = false;
 
 const AI_DEFAULTS = { enabled: false, endpoint: '', model: 'qwen3.6-coder:latest' };
@@ -174,10 +177,11 @@ async function scanAllFolders() {
 
   games.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
 
+  // Show saved sizes right away; computeMissingSizes re-checks them in the background.
+  const savedSizes = store.get('folderSizes', {});
   for (const game of games) {
-    if (game.folderSize === null && folderSizeCache.has(game.path)) {
-      game.folderSize = folderSizeCache.get(game.path);
-    }
+    const saved = savedSizes[game.path];
+    if (game.folderSize === null && saved) game.folderSize = saved.size;
   }
 
   const aiCache = store.get('aiGenreCache', {});
@@ -195,18 +199,52 @@ async function scanAllFolders() {
 }
 
 /**
- * Folder sizes for non-Steam games require walking every file, so they are
- * computed in the background after the scan returns and pushed to the UI.
+ * Folder sizes for non-Steam games require walking every file, so they run in
+ * the background after the scan returns and are pushed to the UI. A saved size
+ * is reused while the folder's fingerprint matches and it is under a week old.
  */
 async function computeMissingSizes(generation) {
-  const pending = [...gamesById.values()].filter(g => g.folderSize === null);
-  for (const game of pending) {
-    if (generation !== scanGeneration) return;
-    const size = await GameScanner.getFolderSize(game.path, () => generation !== scanGeneration);
-    if (size === null || generation !== scanGeneration) return;
-    game.folderSize = size;
-    folderSizeCache.set(game.path, size);
-    sendToRenderer('game-size', { id: game.id, size });
+  const sizes = store.get('folderSizes', {});
+  const now = Date.now();
+  let measured = 0;
+  let unsaved = 0;
+  const save = () => {
+    store.set('folderSizes', sizes);
+    unsaved = 0;
+  };
+
+  // Steam games get their size from Steam; everything else is ours to measure.
+  const games = [...gamesById.values()].filter(g => g.source !== 'steam');
+  try {
+    for (const game of games) {
+      if (generation !== scanGeneration) return;
+      const fingerprint = await GameScanner.getFolderFingerprint(game.path);
+      if (fingerprint === null) continue; // folder unreadable right now; keep what we had
+      const saved = sizes[game.path];
+      if (saved && saved.fingerprint === fingerprint && now - saved.at < SIZE_MAX_AGE_MS) continue;
+
+      const size = await GameScanner.getFolderSize(game.path, () => generation !== scanGeneration);
+      if (size === null || generation !== scanGeneration) return;
+      sizes[game.path] = { size, fingerprint, at: Date.now() };
+      measured++;
+      if (++unsaved >= 5) save();
+      if (game.folderSize !== size) {
+        game.folderSize = size;
+        sendToRenderer('game-size', { id: game.id, size });
+      }
+    }
+
+    // Forget folders that haven't been seen for a long time (kept a while for unplugged drives).
+    const scanned = new Set(games.map(g => g.path));
+    for (const [folder, entry] of Object.entries(sizes)) {
+      if (!scanned.has(folder) && now - entry.at > SIZE_FORGET_MS) {
+        delete sizes[folder];
+        unsaved++;
+      }
+    }
+    console.log(`Folder sizes: ${measured} measured, ${games.length - measured} reused`);
+  } finally {
+    if (unsaved > 0) save();
   }
 }
 
@@ -359,7 +397,6 @@ async function openSteamUrl(url) {
 function registerIPCHandlers() {
   ipcMain.handle('scan-games', async (event, force = false) => {
     if (scanPromise) return scanPromise;
-    if (force) folderSizeCache.clear();
 
     const generation = ++scanGeneration;
     scanPromise = scanAllFolders()

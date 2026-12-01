@@ -1,6 +1,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const crypto = require('crypto');
 const { loadSteamGenres } = require('./steam-appinfo');
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp']);
@@ -382,6 +383,33 @@ class GameScanner {
     }
     const generic = exes.find(e => /^unins/i.test(e));
     return generic ? path.join(dirPath, generic) : null;
+  }
+
+  /**
+   * A cheap summary of a folder's top level (each entry's name, size and change
+   * time, plus the folder's own change time). Installs, uninstalls and most
+   * updates change it, so a cached folder size can be reused while it matches.
+   * Returns null if the folder can't be read.
+   */
+  static async getFolderFingerprint(dirPath) {
+    let dirStat;
+    try {
+      dirStat = await fsp.stat(dirPath);
+    } catch {
+      return null;
+    }
+    const entries = await readDirSafe(dirPath);
+    const parts = await Promise.all(entries.map(async (entry) => {
+      try {
+        const st = await fsp.stat(path.join(dirPath, entry.name));
+        return `${entry.name}|${st.isDirectory() ? 'd' : st.size}|${Math.round(st.mtimeMs)}`;
+      } catch {
+        return `${entry.name}|?`;
+      }
+    }));
+    parts.sort();
+    parts.unshift(String(Math.round(dirStat.mtimeMs)));
+    return crypto.createHash('sha1').update(parts.join('\n')).digest('hex').slice(0, 16);
   }
 
   /** Total size of all files under dirPath, computed asynchronously. */
