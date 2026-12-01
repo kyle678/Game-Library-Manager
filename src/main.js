@@ -540,21 +540,113 @@ async function saveInfo(game) {
   };
 }
 
+/** A backup's backup-info.json, or null if the backup is unreadable. */
+function readBackupInfo(game, name) {
+  try {
+    const info = JSON.parse(fs.readFileSync(path.join(gameSaveBackupDir(game), name, 'backup-info.json'), 'utf8'));
+    if (!info || !Array.isArray(info.folders)) return null;
+    // Each entry: { from: original save folder, to: subfolder of the backup }
+    const folders = info.folders.filter(f => f && typeof f.from === 'string' && path.isAbsolute(f.from) &&
+      typeof f.to === 'string' && f.to && path.basename(f.to) === f.to && f.to !== '..' && f.to !== '.');
+    return {
+      name,
+      createdAt: typeof info.createdAt === 'string' ? info.createdAt : null,
+      bytes: typeof info.bytes === 'number' ? info.bytes : null,
+      beforeRestore: info.kind === 'before-restore',
+      folders,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Puts a backup's files back. Each backed-up folder goes to the save folder
+ * it came from, which must be one of the game's current save folders (or, if
+ * the game has one save folder and the backup one folder, that folder). The
+ * current saves are backed up first, then replaced.
+ */
+async function restoreSaves(game, name) {
+  if (!listSaveBackups(game).includes(name)) return { success: false, error: 'Backup not found' };
+  const info = readBackupInfo(game, name);
+  if (!info) return { success: false, error: 'This backup is missing its backup-info.json, so it can\'t be restored automatically.' };
+  if (info.folders.length === 0) return { success: false, error: 'This backup\'s backup-info.json doesn\'t list any folders that can be restored.' };
+  if (playtime.playingIds().includes(game.id)) {
+    return { success: false, error: `Close ${game.name} first: it would overwrite the restored saves.` };
+  }
+
+  const { folders } = await saveFoldersFor(game);
+  const current = folders.map(f => f.path);
+  const plan = [];
+  for (const f of info.folders) {
+    let target = current.find(c => c.toLowerCase() === f.from.toLowerCase());
+    if (!target && info.folders.length === 1 && current.length === 1) target = current[0];
+    if (!target) {
+      return { success: false, error: `This backup came from ${f.from}, which isn't this game's save folder now. Choose that folder first.` };
+    }
+    const source = path.join(gameSaveBackupDir(game), name, f.to);
+    if (!fs.existsSync(source)) return { success: false, error: `The backup is missing its "${f.to}" folder.` };
+    if (saveLocator.isInside(target, saveBackupBaseDir())) return { success: false, error: 'Refusing to restore into the backups folder.' };
+    plan.push({ source, target });
+  }
+
+  const when = info.createdAt && !Number.isNaN(Date.parse(info.createdAt))
+    ? new Date(info.createdAt).toLocaleString()
+    : name;
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    buttons: ['Restore', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    title: 'Restore Saves',
+    message: `Restore ${game.name} saves from ${when}?`,
+    detail: `The current saves in:\n${plan.map(p => p.target).join('\n')}\n\nwill be replaced. They are backed up first, so you can undo this by restoring that backup.`,
+  });
+  if (response !== 0) return { success: false, canceled: true };
+
+  // Back up what's there now, so the restore can be undone.
+  const hasCurrentFiles = plan.some(p => fs.existsSync(p.target) && fs.readdirSync(p.target).length > 0);
+  let safety = null;
+  if (hasCurrentFiles) {
+    safety = await backUpSaves(game, { beforeRestore: true });
+    if (!safety.success) return { success: false, error: `Could not back up the current saves, so nothing was restored. ${safety.error || ''}`.trim() };
+  }
+
+  for (const { source, target } of plan) {
+    try {
+      await fs.promises.mkdir(target, { recursive: true });
+      for (const entry of await fs.promises.readdir(target)) {
+        await fs.promises.rm(path.join(target, entry), { recursive: true, force: true });
+      }
+      await fs.promises.cp(source, target, { recursive: true, preserveTimestamps: true });
+    } catch (err) {
+      return {
+        success: false,
+        error: `Restore failed: ${err.message}.${safety ? ' Your previous saves are in the "before restore" backup.' : ''}`,
+      };
+    }
+  }
+  return { success: true, restoredFrom: when, safetyBackup: safety ? path.basename(safety.path) : null };
+}
+
 function backupTimestamp(date = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
     `${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
 }
 
-/** Copies a game's save folders into <backup dir>\<game>\<timestamp>\<folder name>. */
-async function backUpSaves(game) {
+/**
+ * Copies a game's save folders into <backup dir>\<game>\<timestamp>\<folder name>.
+ * `beforeRestore` marks the automatic backup made before a restore (no size prompt).
+ */
+async function backUpSaves(game, { beforeRestore = false } = {}) {
   const { folders } = await saveFoldersFor(game);
   const sources = folders.filter(f => f.exists).map(f => f.path);
   if (sources.length === 0) return { success: false, error: 'No save folder found. Choose the folder first.' };
 
   let total = 0;
   for (const src of sources) total += await saveLocator.folderSize(src, LARGE_SAVE_BYTES * 20);
-  if (total > LARGE_SAVE_BYTES) {
+  if (total > LARGE_SAVE_BYTES && !beforeRestore) {
     const { response } = await dialog.showMessageBox(mainWindow, {
       type: 'question',
       buttons: ['Back Up Anyway', 'Cancel'],
@@ -567,7 +659,7 @@ async function backUpSaves(game) {
     if (response !== 0) return { success: false, canceled: true };
   }
 
-  const dest = path.join(gameSaveBackupDir(game), backupTimestamp());
+  const dest = path.join(gameSaveBackupDir(game), backupTimestamp() + (beforeRestore ? ' before restore' : ''));
   try {
     await fs.promises.mkdir(dest, { recursive: true });
     const used = new Set();
@@ -581,6 +673,7 @@ async function backUpSaves(game) {
     }
     await fs.promises.writeFile(path.join(dest, 'backup-info.json'), JSON.stringify({
       game: game.name, gameFolder: game.path, createdAt: new Date().toISOString(), bytes: total, folders: copied,
+      ...(beforeRestore ? { kind: 'before-restore' } : {}),
     }, null, 2));
     return { success: true, path: dest, bytes: total };
   } catch (err) {
@@ -1085,6 +1178,29 @@ function registerIPCHandlers() {
     let result;
     try {
       result = await backUpSaves(game);
+    } finally {
+      savesBackingUp.delete(game.id);
+    }
+    return { ...result, ...await saveInfo(game) };
+  });
+
+  ipcMain.handle('saves-list-backups', async (event, gameId) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    const backups = listSaveBackups(game).map(name => readBackupInfo(game, name)).filter(Boolean)
+      .map(({ name, createdAt, bytes, beforeRestore }) => ({ name, createdAt, bytes, beforeRestore }));
+    return { success: true, backups };
+  });
+
+  ipcMain.handle('saves-restore', async (event, gameId, name) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    if (typeof name !== 'string') return { success: false, error: 'Backup not found' };
+    if (savesBackingUp.has(game.id)) return { success: false, error: 'A backup or restore of this game is already running.' };
+    savesBackingUp.add(game.id);
+    let result;
+    try {
+      result = await restoreSaves(game, name);
     } finally {
       savesBackingUp.delete(game.id);
     }

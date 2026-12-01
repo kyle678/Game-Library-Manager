@@ -51,6 +51,8 @@ contextBridge.exposeInMainWorld('api', {
   savesChoose: (gameId) => ipcRenderer.invoke('saves-choose', gameId),
   savesReset: (gameId) => ipcRenderer.invoke('saves-reset', gameId),
   savesBackup: (gameId) => ipcRenderer.invoke('saves-backup', gameId),
+  savesListBackups: (gameId) => ipcRenderer.invoke('saves-list-backups', gameId),
+  savesRestore: (gameId, name) => ipcRenderer.invoke('saves-restore', gameId, name),
   savesOpenBackups: (gameId) => ipcRenderer.invoke('saves-open-backups', gameId),
   saveBackupDirGet: () => ipcRenderer.invoke('save-backup-dir-get'),
   saveBackupDirChoose: () => ipcRenderer.invoke('save-backup-dir-choose'),

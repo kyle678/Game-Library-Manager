@@ -1111,6 +1111,12 @@ function handleModalAction(e) {
     case 'open-save-backups':
       openSaveBackups(game);
       break;
+    case 'toggle-restore':
+      toggleRestoreList(game);
+      break;
+    case 'restore-save':
+      restoreSaveBackup(game, target.dataset.name);
+      break;
     case 'choose-saves':
       chooseSaveFolder(game);
       break;
@@ -1328,6 +1334,7 @@ function savesHTML(game) {
     : (!info.manual ? '<p class="saves-hint">Found automatically. If this is the wrong folder, choose the right one.</p>' : '');
   const actions = [
     canBackUp ? `<button class="action-btn secondary small" data-action="backup-saves"${info.backingUp ? ' disabled' : ''}>${info.backingUp ? '⏳ Backing up…' : '💾 Back Up Saves'}</button>` : '',
+    info.backupCount > 0 ? `<button class="action-btn secondary small" data-action="toggle-restore"${info.backingUp ? ' disabled' : ''}>↩ Restore${info.restoreList ? ' ▴' : '…'}</button>` : '',
     info.backupCount > 0 ? '<button class="action-btn secondary small" data-action="open-save-backups">🗂️ Open Backups</button>' : '',
     `<button class="link-btn" data-action="choose-saves">✎ ${info.folders.length > 0 ? 'Choose a different folder' : 'Choose save folder'}</button>`,
     info.manual ? '<button class="link-btn" data-action="reset-saves">↺ Find automatically</button>' : '',
@@ -1337,11 +1344,28 @@ function savesHTML(game) {
     <div class="saves-header">${label}<span class="saves-meta">${canBackUp || info.backupCount > 0 ? backupMeta : ''}</span></div>
     ${rows}
     ${hint}
-    <div class="saves-actions">${actions}</div>`;
+    <div class="saves-actions">${actions}</div>
+    ${info.restoreList ? restoreListHTML(info) : ''}`;
+}
+
+function restoreListHTML(info) {
+  const rows = info.restoreList.map(b => `
+    <div class="restore-row">
+      <span class="restore-date">${escapeHtml(backupDateLabel(b.name))}</span>
+      <span class="restore-meta">${b.bytes != null ? escapeHtml(formatSize(b.bytes) || '0 B') : ''}${b.beforeRestore ? ' · made automatically before a restore' : ''}</span>
+      <button class="link-btn" data-action="restore-save" data-name="${escapeHtml(b.name)}"${info.backingUp ? ' disabled' : ''}>↩ Restore this</button>
+    </div>`).join('');
+  return `
+    <div class="restore-list">
+      <p class="saves-hint">Restoring replaces the current saves. They're backed up first, so a restore can be undone.</p>
+      ${rows || '<p class="saves-hint">No backups found.</p>'}
+    </div>`;
 }
 
 function showSaves(game, info) {
-  modalSaves = { gameId: game.id, ...info };
+  // Keep the restore list open across refreshes of the same game
+  const restoreList = modalSaves && modalSaves.gameId === game.id ? modalSaves.restoreList : null;
+  modalSaves = { gameId: game.id, restoreList, ...info };
   if (modalGameId !== game.id) return;
   const el = document.getElementById('modalSaves');
   if (el) el.innerHTML = savesHTML(game);
@@ -1387,6 +1411,51 @@ async function backUpSaves(game, button) {
     return;
   }
   showNotification(`Backed up ${displayName(game)} saves (${formatSize(result.bytes) || '0 B'})`, 'success');
+}
+
+async function loadRestoreList(game) {
+  const result = await window.api.savesListBackups(game.id);
+  if (!result.success) throw new Error(result.error);
+  return result.backups;
+}
+
+async function toggleRestoreList(game) {
+  if (!modalSaves || modalSaves.gameId !== game.id) return;
+  if (modalSaves.restoreList) {
+    showSaves(game, { ...modalSaves, restoreList: null });
+    return;
+  }
+  try {
+    showSaves(game, { ...modalSaves, restoreList: await loadRestoreList(game) });
+  } catch (err) {
+    console.error('Error listing backups:', err);
+    showNotification('Could not list the backups', 'error');
+  }
+}
+
+async function restoreSaveBackup(game, name) {
+  if (modalSaves && modalSaves.gameId === game.id) showSaves(game, { ...modalSaves, backingUp: true });
+  let result;
+  try {
+    result = await window.api.savesRestore(game.id, name);
+  } catch (err) {
+    console.error('Restore error:', err);
+    result = { success: false, error: 'Restore failed' };
+  }
+  let restoreList = modalSaves && modalSaves.restoreList;
+  try {
+    restoreList = await loadRestoreList(game); // a "before restore" backup may have been added
+  } catch (err) {
+    console.error('Error listing backups:', err);
+  }
+  if (result.folders) showSaves(game, { ...result, restoreList });
+  else if (modalSaves && modalSaves.gameId === game.id) showSaves(game, { ...modalSaves, backingUp: false, restoreList });
+  if (result.canceled) return;
+  if (!result.success) {
+    showNotification(result.error || 'Restore failed', 'error');
+    return;
+  }
+  showNotification(`Restored ${displayName(game)} saves from ${result.restoredFrom}`, 'success');
 }
 
 async function openSaveBackups(game) {
