@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -35,6 +35,14 @@ const IMAGE_MIME_TYPES = {
 
 let mainWindow = null;
 let playtime = null; // PlaytimeTracker, created once the app is ready
+let tray = null;
+let quitting = false;
+let hiddenToTray = false; // window closed while a game is tracked (not just minimized)
+let rendererReady = false;
+const queuedForRenderer = []; // [channel, payload] sent once the page has loaded
+
+// Desktop shortcuts start the app with --launch-game="<game folder>".
+const LAUNCH_ARG = '--launch-game=';
 
 // Results of the most recent scan, keyed by game id (its folder path).
 // Every IPC call that touches the filesystem is validated against this map,
@@ -98,8 +106,10 @@ function samePath(a, b) {
 // Window
 // -----------------------------------------------------------------
 
-function createWindow() {
+function createWindow({ minimized = false } = {}) {
+  rendererReady = false;
   mainWindow = new BrowserWindow({
+    show: false,
     width: 1400,
     height: 900,
     minWidth: 1000,
@@ -114,6 +124,32 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(PROJECT_ROOT, 'index.html'));
+
+  // Opened by a game shortcut: stay out of the way on the taskbar.
+  mainWindow.once('ready-to-show', () => {
+    if (minimized) {
+      // Show without stealing focus from the game, then minimize to the taskbar.
+      mainWindow.showInactive();
+      mainWindow.minimize();
+    } else {
+      mainWindow.show();
+    }
+  });
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    rendererReady = true;
+    for (const [channel, payload] of queuedForRenderer.splice(0)) sendToRenderer(channel, payload);
+  });
+
+  // Closing the window while a game is being tracked would lose the session,
+  // so keep running in the tray until the game exits.
+  mainWindow.on('close', (event) => {
+    if (quitting || !playtime || !playtime.isTracking()) return;
+    event.preventDefault();
+    hiddenToTray = true;
+    mainWindow.hide();
+    showTray();
+  });
 
   // The UI never navigates or opens windows; block anything that tries.
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -394,26 +430,61 @@ async function openSteamUrl(url) {
 // IPC
 // -----------------------------------------------------------------
 
-function registerIPCHandlers() {
-  ipcMain.handle('scan-games', async (event, force = false) => {
-    if (scanPromise) return scanPromise;
+/** One scan at a time; callers that arrive mid-scan (UI, shortcut launches) share its result. */
+function runScan() {
+  if (scanPromise) return scanPromise;
 
-    const generation = ++scanGeneration;
-    scanPromise = scanAllFolders()
-      .then((result) => {
-        computeMissingSizes(generation).catch(err => console.error('Size computation failed:', err));
-        classifyMissingGenres(generation).catch(err => console.error('AI genre detection failed:', err));
-        return result;
-      })
-      .catch((err) => {
-        console.error('Scan failed:', err);
-        return { error: `Scan failed: ${err.message}` };
-      })
-      .finally(() => {
-        scanPromise = null;
-      });
-    return scanPromise;
-  });
+  const generation = ++scanGeneration;
+  scanPromise = scanAllFolders()
+    .then((result) => {
+      computeMissingSizes(generation).catch(err => console.error('Size computation failed:', err));
+      classifyMissingGenres(generation).catch(err => console.error('AI genre detection failed:', err));
+      return result;
+    })
+    .catch((err) => {
+      console.error('Scan failed:', err);
+      return { error: `Scan failed: ${err.message}` };
+    })
+    .finally(() => {
+      scanPromise = null;
+    });
+  return scanPromise;
+}
+
+/**
+ * Launches a scanned game: the given exe, 'steam', or (by default) whatever was
+ * launched last time. Starts play time tracking on success.
+ */
+async function launchGame(game, exePath = null) {
+  const target = exePath || resolveLaunchTarget(game);
+  if (!target) return { success: false, error: 'No executable found for this game' };
+
+  let result;
+  if (target === STEAM_TARGET) {
+    // Steam games go through Steam so DRM, overlays and launch options work.
+    if (!game.appid) return { success: false, error: 'This game is not from Steam' };
+    result = await openSteamUrl(`steam://rungameid/${game.appid}`);
+  } else {
+    if (!game.executables.includes(target)) {
+      return { success: false, error: 'Unknown executable' };
+    }
+    if (!fs.existsSync(target)) {
+      return { success: false, error: `Executable not found: ${target}` };
+    }
+    result = await startDetached(target);
+  }
+
+  if (result.success) {
+    rememberLaunchTarget(game, target);
+    playtime.track(game);
+  }
+  return { ...result, launchTarget: game.launchTarget };
+}
+
+function registerIPCHandlers() {
+  ipcMain.handle('scan-games', async () => runScan());
+
+  ipcMain.handle('create-shortcut', async (event, gameId) => createDesktopShortcut(getGame(gameId)));
 
   ipcMain.handle('get-config', async () => {
     return { folders: loadConfig().folders };
@@ -451,31 +522,7 @@ function registerIPCHandlers() {
   ipcMain.handle('launch-game', async (event, gameId, exePath = null) => {
     const game = getGame(gameId);
     if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
-
-    // No explicit choice: use whatever was launched last time (or the default).
-    const target = exePath || resolveLaunchTarget(game);
-    if (!target) return { success: false, error: 'No executable found for this game' };
-
-    let result;
-    if (target === STEAM_TARGET) {
-      // Steam games go through Steam so DRM, overlays and launch options work.
-      if (!game.appid) return { success: false, error: 'This game is not from Steam' };
-      result = await openSteamUrl(`steam://rungameid/${game.appid}`);
-    } else {
-      if (!game.executables.includes(target)) {
-        return { success: false, error: 'Unknown executable' };
-      }
-      if (!fs.existsSync(target)) {
-        return { success: false, error: `Executable not found: ${target}` };
-      }
-      result = await startDetached(target);
-    }
-
-    if (result.success) {
-      rememberLaunchTarget(game, target);
-      playtime.track(game);
-    }
-    return { ...result, launchTarget: game.launchTarget };
+    return launchGame(game, exePath);
   });
 
   ipcMain.handle('open-game-folder', async (event, gameId) => {
@@ -658,17 +705,176 @@ function cleanCollections(input) {
   return result;
 }
 
-app.whenReady().then(() => {
-  playtime = new PlaytimeTracker(store, (update) => {
-    const game = gamesById.get(update.id);
-    if (game) game.playtime = { totalMs: update.totalMs, sessions: update.sessions, lastPlayed: update.lastPlayed, playingSince: update.playingSince };
-    sendToRenderer('playtime', update);
+/** Like sendToRenderer, but held until the page has loaded (for events at startup). */
+function sendWhenReady(channel, payload) {
+  if (rendererReady) sendToRenderer(channel, payload);
+  else queuedForRenderer.push([channel, payload]);
+}
+
+function showMainWindow() {
+  hiddenToTray = false;
+  hideTray();
+  if (!mainWindow) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+// -----------------------------------------------------------------
+// Tray (only while a game is tracked with the window closed)
+// -----------------------------------------------------------------
+
+async function showTray() {
+  if (!tray) {
+    const icon = await app.getFileIcon(process.execPath, { size: 'small' });
+    if (tray || !hiddenToTray) return; // reopened meanwhile
+    tray = new Tray(icon);
+    tray.on('click', showMainWindow);
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Open Game Library', click: showMainWindow },
+      { type: 'separator' },
+      { label: 'Stop tracking and quit', click: () => { quitting = true; app.quit(); } },
+    ]));
+  }
+  updateTrayTooltip();
+}
+
+function updateTrayTooltip() {
+  if (!tray) return;
+  const names = playtime.playingIds().map(id => (gamesById.get(id) || { name: path.basename(id) }).name);
+  const text = names.length > 0
+    ? `Game Library Manager - tracking play time: ${names.join(', ')}`
+    : 'Game Library Manager - waiting for the game to start';
+  tray.setToolTip(text.slice(0, 127)); // Windows tooltip limit
+}
+
+function hideTray() {
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
+}
+
+/** Called whenever play time changes: quit once nothing is left to track from the tray. */
+function onTrackingChanged() {
+  updateTrayTooltip();
+  if (hiddenToTray && !playtime.isTracking()) {
+    quitting = true;
+    app.quit();
+  }
+}
+
+// -----------------------------------------------------------------
+// Desktop shortcuts
+// -----------------------------------------------------------------
+
+function launchArgFrom(argv) {
+  const arg = (argv || []).find(a => typeof a === 'string' && a.startsWith(LAUNCH_ARG));
+  return arg ? arg.slice(LAUNCH_ARG.length).replace(/^"|"$/g, '') : null;
+}
+
+/** Removes characters Windows doesn't allow in file names. */
+function safeFileName(name) {
+  const clean = String(name)
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
+    .trim()
+    .replace(/[. ]+$/, '')
+    .slice(0, 80);
+  return clean || 'Game';
+}
+
+function createDesktopShortcut(game) {
+  if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+  if (process.platform !== 'win32') return { success: false, error: 'Desktop shortcuts are only supported on Windows' };
+
+  const metadata = store.get('gamesMetadata', {})[game.id] || {};
+  const name = safeFileName(metadata.customName || game.name);
+  const shortcutPath = path.join(app.getPath('desktop'), `${name}.lnk`);
+  const launchArg = `${LAUNCH_ARG}"${game.id}"`;
+  // Running from source, electron.exe also needs the app folder.
+  const args = app.isPackaged ? launchArg : `"${app.getAppPath()}" ${launchArg}`;
+  const exeForIcon = (game.launchTarget && game.launchTarget !== STEAM_TARGET && game.launchTarget)
+    || game.executables[0] || process.execPath;
+
+  const ok = shell.writeShortcutLink(shortcutPath, 'create', {
+    target: process.execPath,
+    args,
+    cwd: path.dirname(process.execPath),
+    description: `Play ${name} through Game Library Manager (tracks play time)`,
+    icon: exeForIcon,
+    iconIndex: 0,
   });
-  registerIPCHandlers();
-  createWindow();
-});
+  if (!ok) return { success: false, error: 'Windows refused to create the shortcut' };
+  return { success: true, path: shortcutPath, fromSource: !app.isPackaged };
+}
+
+/** Handles a --launch-game request from a desktop shortcut. */
+async function launchFromShortcut(gameId) {
+  if (gamesById.size === 0 || scanPromise) await runScan();
+  const game = getGame(gameId) || [...gamesById.values()].find(g => samePath(g.id, gameId)) || null;
+
+  if (!game) {
+    showMainWindow();
+    dialog.showMessageBox(mainWindow, {
+      type: 'error',
+      title: 'Game not found',
+      message: 'This shortcut points to a game that is no longer in your library.',
+      detail: `${gameId}\n\nIt may have been moved or uninstalled, or its library folder removed in Settings. Make a new shortcut from the game's window.`,
+    });
+    return;
+  }
+
+  const result = await launchGame(game);
+  sendWhenReady('shortcut-launch', { id: game.id, name: game.name, ...result });
+  if (!result.success) {
+    showMainWindow();
+    dialog.showMessageBox(mainWindow, {
+      type: 'error',
+      title: 'Could not launch',
+      message: `${game.name} could not be launched.`,
+      detail: result.error || '',
+    });
+  }
+}
+
+// -----------------------------------------------------------------
+// Startup
+// -----------------------------------------------------------------
+
+// Only one copy of the app runs; a second start (e.g. from a shortcut while
+// the app is open) hands its arguments to the running one.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', (event, argv) => {
+    const gameId = launchArgFrom(argv);
+    if (gameId) {
+      launchFromShortcut(gameId).catch(err => console.error('Shortcut launch failed:', err));
+    } else {
+      showMainWindow();
+    }
+  });
+
+  app.whenReady().then(() => {
+    playtime = new PlaytimeTracker(store, (update) => {
+      const game = gamesById.get(update.id);
+      if (game) game.playtime = { totalMs: update.totalMs, sessions: update.sessions, lastPlayed: update.lastPlayed, playingSince: update.playingSince };
+      sendToRenderer('playtime', update);
+      onTrackingChanged();
+    });
+    registerIPCHandlers();
+    const gameId = launchArgFrom(process.argv);
+    createWindow({ minimized: Boolean(gameId) });
+    if (gameId) launchFromShortcut(gameId).catch(err => console.error('Shortcut launch failed:', err));
+  });
+}
 
 app.on('before-quit', () => {
+  quitting = true;
+  hideTray();
   if (playtime) playtime.stop();
 });
 

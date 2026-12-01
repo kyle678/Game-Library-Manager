@@ -67,6 +67,15 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   searchInput.addEventListener('input', () => renderGames());
 
+  // A desktop shortcut launched a game through the app.
+  window.api.onShortcutLaunch((info) => {
+    if (!info.success) return; // the main process already showed the error
+    addToRecentlyPlayed(info.id);
+    const game = allGames.find(g => g.id === info.id);
+    if (game && info.launchTarget !== undefined) game.launchTarget = info.launchTarget;
+    showNotification(`Launching ${game ? displayName(game) : info.name} from its desktop shortcut...`, 'success');
+  });
+
   document.querySelectorAll('.nav-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       currentView = btn.dataset.view;
@@ -857,6 +866,7 @@ function renderGameDetail(game) {
       <div class="game-detail-actions">
         ${canLaunch ? `<button class="action-btn launch" data-action="launch">▶ ${launchLabel}</button>` : ''}
         <button class="action-btn secondary" data-action="open-folder">📂 Open Folder</button>
+        ${canLaunch ? '<button class="action-btn secondary" data-action="create-shortcut" title="Put a shortcut on your desktop that launches this game through Game Library Manager, so play time is tracked">🖥️ Desktop Shortcut</button>' : ''}
         <button class="action-btn secondary" data-action="favorite">${isFav ? '⭐ Favorited' : '☆ Add to Favorites'}</button>
         ${game.hasUninstaller ? `<button class="action-btn danger" data-action="uninstall">🗑️ Uninstall</button>` : ''}
       </div>
@@ -909,6 +919,9 @@ function handleModalAction(e) {
       break;
     case 'open-folder':
       openGameFolder(game);
+      break;
+    case 'create-shortcut':
+      createDesktopShortcut(game);
       break;
     case 'favorite': {
       const nowFav = toggleFavorite(game.id);
@@ -983,6 +996,22 @@ async function launchGame(game, exePath = null) {
   } catch (err) {
     console.error('Launch error:', err);
     showNotification('Error launching game', 'error');
+  }
+}
+
+async function createDesktopShortcut(game) {
+  try {
+    const result = await window.api.createShortcut(game.id);
+    if (!result.success) {
+      showNotification(result.error || 'Could not create the shortcut', 'error');
+      return;
+    }
+    showNotification(result.fromSource
+      ? 'Shortcut created on your desktop. It points at this development copy; make shortcuts from the installed app to keep them working.'
+      : `Shortcut for ${displayName(game)} created on your desktop`, 'success');
+  } catch (err) {
+    console.error('Shortcut error:', err);
+    showNotification('Could not create the shortcut', 'error');
   }
 }
 

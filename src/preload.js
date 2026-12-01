@@ -34,6 +34,12 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('game-size', listener);
     return () => ipcRenderer.removeListener('game-size', listener);
   },
+  createShortcut: (gameId) => ipcRenderer.invoke('create-shortcut', gameId),
+  onShortcutLaunch: (callback) => {
+    const listener = (event, payload) => callback(payload);
+    ipcRenderer.on('shortcut-launch', listener);
+    return () => ipcRenderer.removeListener('shortcut-launch', listener);
+  },
   collectionsGet: () => ipcRenderer.invoke('collections-get'),
   collectionsSave: (collections) => ipcRenderer.invoke('collections-save', collections),
   onPlaytime: (callback) => {

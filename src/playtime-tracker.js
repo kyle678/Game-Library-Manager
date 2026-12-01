@@ -88,6 +88,16 @@ class PlaytimeTracker {
     this._schedule(Math.min(5000, this.pollMs)); // first check soon so "Playing" shows quickly
   }
 
+  /** True while any launched game is being waited for or played. */
+  isTracking() {
+    return this.sessions.size > 0;
+  }
+
+  /** Names of games currently being played (for the tray tooltip). */
+  playingIds() {
+    return [...this.sessions].filter(([, s]) => s.start).map(([id]) => id);
+  }
+
   /** Save active sessions so they survive the app closing. */
   checkpoint() {
     const active = {};
@@ -128,6 +138,7 @@ class PlaytimeTracker {
           } else if (now - s.launchedAt > this.startTimeoutMs) {
             this.sessions.delete(gameId); // never started (cancelled, failed, or closed instantly)
             console.log(`Play time: ${gameId} never started, not tracking`);
+            this.onUpdate({ id: gameId, ...this.stats(gameId) });
           }
         }
       }
