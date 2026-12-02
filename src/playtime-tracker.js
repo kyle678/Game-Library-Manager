@@ -6,11 +6,14 @@
  * steamapps/common/<game>), launcher exes that start the real game and exit, and
  * plain exes. A session runs from the first time such a process is seen until the
  * last time it was seen, so time spent in Steam's own update screen doesn't count.
+ * Processes running as administrator are seen too. If something in the folder
+ * runs only briefly (a launcher stub), we keep waiting for the real game.
  *
  * Active sessions are checkpointed to the store on every poll, so if the app is
  * closed (or crashes) mid-game the session is resumed or finalized on next start.
  */
 const { execFile } = require('child_process');
+const os = require('os');
 const path = require('path');
 
 const POLL_MS = 15 * 1000;
@@ -22,12 +25,65 @@ function normalizeDir(dir) {
   return path.resolve(dir).toLowerCase().replace(/[\\/]+$/, '') + path.sep;
 }
 
+// Get-Process can't read the path of a process running as administrator
+// (common for games: Windows' "Run as administrator" compatibility setting,
+// or a launcher that elevates), so those games would never be seen. Process
+// paths are read with QueryFullProcessImageName instead, which only needs
+// PROCESS_QUERY_LIMITED_INFORMATION and works on our own elevated processes.
+// The helper is compiled once and cached in the temp folder; bump the version
+// in the file name when the source changes.
+const PROC_PATHS_CS = `
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class GlmProcPaths {
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern bool QueryFullProcessImageName(IntPtr h, uint flags, StringBuilder name, ref uint size);
+  [DllImport("kernel32.dll")]
+  static extern bool CloseHandle(IntPtr h);
+  public static string List() {
+    var sb = new StringBuilder();
+    foreach (var p in Process.GetProcesses()) {
+      IntPtr h = OpenProcess(0x1000, false, p.Id);
+      if (h == IntPtr.Zero) continue;
+      try {
+        var name = new StringBuilder(1024);
+        uint size = (uint)name.Capacity;
+        if (QueryFullProcessImageName(h, 0, name, ref size)) sb.AppendLine(name.ToString());
+      } finally { CloseHandle(h); }
+    }
+    return sb.ToString();
+  }
+}`;
+const PROC_PATHS_DLL = path.join(os.tmpdir(), 'game-library-manager-procpaths-v1.dll');
+const PROC_PATHS_PS = `
+$ErrorActionPreference = 'Stop'
+try {
+  $dll = '${PROC_PATHS_DLL.replace(/'/g, "''")}'
+  if (-not (Test-Path -LiteralPath $dll)) {
+    $tmp = "$dll.$PID.tmp"
+    Add-Type -TypeDefinition @'
+${PROC_PATHS_CS}
+'@ -OutputAssembly $tmp
+    try { Move-Item -LiteralPath $tmp -Destination $dll -Force } catch { $dll = $tmp }
+  }
+  Add-Type -LiteralPath $dll
+  [GlmProcPaths]::List()
+} catch {
+  # Fall back to what Get-Process can see (misses elevated processes).
+  (Get-Process).Path
+}
+`;
+
 /** Full paths of all running processes we can see (lower-cased). */
 function listProcessPaths() {
   return new Promise((resolve) => {
     execFile('powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', '(Get-Process).Path'],
-      { windowsHide: true, timeout: 10000, maxBuffer: 4 * 1024 * 1024 },
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(PROC_PATHS_PS, 'utf16le').toString('base64')],
+      { windowsHide: true, timeout: 30000, maxBuffer: 4 * 1024 * 1024 },
       (err, stdout) => {
         if (err) {
           console.error('Could not list processes for play time:', err.message);
@@ -150,8 +206,17 @@ class PlaytimeTracker {
   }
 
   _finish(gameId, s) {
-    this.sessions.delete(gameId);
     const duration = s.lastSeen - s.start;
+    if (duration < this.minSessionMs && Date.now() - s.launchedAt < this.startTimeoutMs) {
+      // Probably a launcher stub that handed off to another launcher (EA app,
+      // Ubisoft Connect...) which hasn't started the game yet: keep waiting.
+      s.start = null;
+      s.lastSeen = null;
+      s.misses = 0;
+      this.onUpdate({ id: gameId, ...this.stats(gameId) });
+      return;
+    }
+    this.sessions.delete(gameId);
     if (duration >= this.minSessionMs) {
       const all = this.store.get('playtime', {});
       const prev = all[gameId] || { totalMs: 0, sessions: 0, lastPlayed: null };
@@ -169,3 +234,4 @@ class PlaytimeTracker {
 
 module.exports = PlaytimeTracker;
 module.exports.normalizeDir = normalizeDir;
+module.exports.listProcessPaths = listProcessPaths;
