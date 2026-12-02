@@ -21,6 +21,16 @@ const PROJECT_ROOT = path.join(__dirname, '..');
 // installed, so both see the same library.
 app.setPath('userData', path.join(app.getPath('appData'), 'game-library-manager'));
 
+// Give the app a fixed taskbar identity. Without one, Windows takes the
+// identity (and icon) of the shortcut that started the app, so a game's
+// desktop shortcut made the app's taskbar button show that game's icon.
+// Matches build.appId, which the installer also stamps on its shortcuts.
+// Runs from source get their own id so they don't merge with the installed app.
+const APP_USER_MODEL_ID = 'com.highcs.gamemanager';
+if (process.platform === 'win32') {
+  app.setAppUserModelId(app.isPackaged ? APP_USER_MODEL_ID : `${APP_USER_MODEL_ID}.dev`);
+}
+
 // The folder list. (Not "config.json": electron-store already uses that name
 // in the same folder.)
 const CONFIG_PATH = path.join(app.getPath('userData'), 'library-folders.json');
