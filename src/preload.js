@@ -65,6 +65,22 @@ contextBridge.exposeInMainWorld('api', {
   saveBackupDirReset: () => ipcRenderer.invoke('save-backup-dir-reset'),
   collectionsGet: () => ipcRenderer.invoke('collections-get'),
   collectionsSave: (collections) => ipcRenderer.invoke('collections-save', collections),
+  // Controller compatibility layer
+  controllerGet: () => ipcRenderer.invoke('controller-get'),
+  controllerSave: (settings) => ipcRenderer.invoke('controller-save', settings),
+  controllerGameGet: (gameId) => ipcRenderer.invoke('controller-game-get', gameId),
+  controllerGameSave: (gameId, setting) => ipcRenderer.invoke('controller-game-save', gameId, setting),
+  controllerPreview: (on) => ipcRenderer.invoke('controller-preview', on),
+  onControllerStatus: (callback) => {
+    const listener = (event, payload) => callback(payload);
+    ipcRenderer.on('controller-status', listener);
+    return () => ipcRenderer.removeListener('controller-status', listener);
+  },
+  onControllerState: (callback) => {
+    const listener = (event, payload) => callback(payload);
+    ipcRenderer.on('controller-state', listener);
+    return () => ipcRenderer.removeListener('controller-state', listener);
+  },
   onPlaytime: (callback) => {
     const listener = (event, payload) => callback(payload);
     ipcRenderer.on('playtime', listener);

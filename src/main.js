@@ -11,6 +11,7 @@ const PlaytimeTracker = require('./playtime-tracker');
 const backup = require('./library-backup');
 const saveLocator = require('./save-locator');
 const accent = require('./accent-icon');
+const pad = require('./controller-mapper');
 
 // Project root is one level above src/. In an installed build this is inside
 // the read-only app.asar archive, so nothing may be written here.
@@ -49,6 +50,7 @@ const IMAGE_MIME_TYPES = {
 
 let mainWindow = null;
 let playtime = null; // PlaytimeTracker, created once the app is ready
+let controller = null; // ControllerMapper, created once the app is ready
 let tray = null;
 let quitting = false;
 let hiddenToTray = false; // window closed while a game is tracked (not just minimized)
@@ -762,6 +764,7 @@ function runScan() {
   const generation = ++scanGeneration;
   scanPromise = scanAllFolders()
     .then((result) => {
+      pushControllerConfig();
       computeMissingSizes(generation).catch(err => console.error('Size computation failed:', err));
       classifyMissingGenres(generation).catch(err => console.error('AI genre detection failed:', err));
       return result;
@@ -1538,6 +1541,133 @@ function applyAccentIcon() {
   console.log(`Accent ${hex}: updated ${updated} app shortcut(s)`);
 }
 
+// -----------------------------------------------------------------
+// Controller compatibility layer
+// -----------------------------------------------------------------
+
+// Saved as 'controller': { enabled, defaultProfile } and 'controllerGames': gameId -> { mode, profile }
+function controllerSettings() {
+  const saved = store.get('controller', {});
+  return {
+    enabled: saved.enabled !== false,
+    defaultProfile: pad.normalizeProfile(saved.defaultProfile),
+  };
+}
+
+function controllerGameSetting(gameId, defaultProfile = controllerSettings().defaultProfile) {
+  return pad.normalizeGameSetting(store.get('controllerGames', {})[gameId], defaultProfile);
+}
+
+/** Tell the helper which game folders get which layout. */
+function pushControllerConfig() {
+  if (!controller) return;
+  const { defaultProfile } = controllerSettings();
+  const saved = store.get('controllerGames', {});
+  const games = [];
+  for (const game of gamesById.values()) {
+    const setting = pad.normalizeGameSetting(saved[game.id], defaultProfile);
+    if (setting.mode === 'off') continue;
+    games.push({ dir: game.path, profile: setting.mode === 'custom' ? setting.profile : defaultProfile });
+  }
+  controller.configure(games);
+}
+
+let controllerPreviewOpen = false;
+
+/** Run the helper while mapping is on, or while the layout editor shows the live preview. */
+function updateControllerRunning() {
+  if (!controller) return;
+  if (controllerSettings().enabled || controllerPreviewOpen) {
+    controller.start();
+  } else {
+    controller.stop();
+  }
+}
+
+function controllerStatusForRenderer(status) {
+  let activeGameId = null;
+  if (status.activeDir) {
+    const dir = status.activeDir.toLowerCase();
+    for (const game of gamesById.values()) {
+      if (dir === path.resolve(game.path).toLowerCase().replace(/[\\/]+$/, '') + path.sep) {
+        activeGameId = game.id;
+        break;
+      }
+    }
+  }
+  return {
+    enabled: controllerSettings().enabled,
+    running: status.running,
+    device: status.device,
+    activeGameId,
+    elevated: status.elevated,
+    error: status.error,
+  };
+}
+
+function createController() {
+  controller = new pad.ControllerMapper(
+    path.join(app.getPath('userData'), 'controller'),
+    (status) => sendToRenderer('controller-status', controllerStatusForRenderer(status)),
+    (state) => sendToRenderer('controller-state', state),
+  );
+  pushControllerConfig();
+  updateControllerRunning();
+}
+
+function registerControllerHandlers() {
+  ipcMain.handle('controller-get', async () => {
+    const settings = controllerSettings();
+    return {
+      ...settings,
+      builtInProfile: pad.normalizeProfile(pad.DEFAULT_PROFILE),
+      buttons: pad.BUTTONS,
+      actions: [...pad.ACTIONS.keys()],
+      status: controllerStatusForRenderer(controller.status),
+    };
+  });
+
+  ipcMain.handle('controller-save', async (event, input) => {
+    if (!input || typeof input !== 'object') return { success: false, error: 'Invalid settings' };
+    const current = controllerSettings();
+    const next = {
+      enabled: typeof input.enabled === 'boolean' ? input.enabled : current.enabled,
+      defaultProfile: 'defaultProfile' in input ? pad.normalizeProfile(input.defaultProfile) : current.defaultProfile,
+    };
+    store.set('controller', next);
+    pushControllerConfig();
+    updateControllerRunning();
+    sendToRenderer('controller-status', controllerStatusForRenderer(controller.status));
+    return { success: true, ...next };
+  });
+
+  ipcMain.handle('controller-game-get', async (event, gameId) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found' };
+    const { defaultProfile } = controllerSettings();
+    return { success: true, ...controllerGameSetting(game.id, defaultProfile), defaultProfile };
+  });
+
+  ipcMain.handle('controller-game-save', async (event, gameId, input) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found' };
+    const setting = pad.normalizeGameSetting(input, controllerSettings().defaultProfile);
+    const all = store.get('controllerGames', {});
+    if (setting.mode === 'default' && !setting.profile) delete all[game.id];
+    else all[game.id] = setting;
+    store.set('controllerGames', all);
+    pushControllerConfig();
+    return { success: true, ...setting };
+  });
+
+  ipcMain.handle('controller-preview', async (event, on) => {
+    controllerPreviewOpen = Boolean(on);
+    controller.setMonitoring(controllerPreviewOpen);
+    updateControllerRunning();
+    return { success: true };
+  });
+}
+
 function registerAccentHandlers() {
   ipcMain.handle('accent-get', () => ({ color: getAccent(), presets: accent.ACCENT_PRESETS }));
   ipcMain.handle('accent-set', (event, color) => {
@@ -1576,6 +1706,8 @@ if (!app.requestSingleInstanceLock()) {
     });
     registerIPCHandlers();
     registerAccentHandlers();
+    registerControllerHandlers();
+    createController();
     adoptInstallerAccent();
     const gameId = launchArgFrom(process.argv);
     createWindow({ minimized: Boolean(gameId) });
@@ -1588,6 +1720,7 @@ app.on('before-quit', () => {
   quitting = true;
   hideTray();
   if (playtime) playtime.stop();
+  if (controller) controller.stop();
 });
 
 app.on('window-all-closed', () => {

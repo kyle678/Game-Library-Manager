@@ -1042,6 +1042,7 @@ function openGameDetail(game) {
   if (!modalSaves || modalSaves.gameId !== game.id) modalSaves = null;
   renderGameDetail(game);
   loadModalSaves(game);
+  loadModalController(game);
   detailPanel.style.display = 'block';
   detailPanel.scrollTop = 0;
   markSelectedCard();
@@ -1148,6 +1149,8 @@ function renderGameDetail(game) {
       <div class="game-detail-collections" id="modalCollections">${collectionsRowHTML(game)}</div>
 
       <div class="game-detail-saves" id="modalSaves">${savesHTML(game)}</div>
+
+      <div class="game-detail-saves game-detail-controller" id="modalController">${controllerSectionHTML(game)}</div>
 
       <div class="game-detail-path" title="${escapeHtml(game.path)}">${escapeHtml(game.path)}</div>
 

@@ -29,6 +29,7 @@
       "package.json",
       "index.html",
       "renderer.js",
+      "controller-ui.js",
       "styles.css",
       "src/**/*"
     ],
