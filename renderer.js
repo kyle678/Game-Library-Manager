@@ -37,7 +37,6 @@ let scanning = false;
 let lastScan = { noFolders: false };
 let modalGameId = null;
 let modalSaves = null; // save info for the open game: { gameId, folders, ... }
-let aiSettings = { enabled: false, endpoint: '', model: '' };
 let genreRefreshTimer = null;
 
 // game id -> { src, kind: 'cover' | 'icon' } or null when nothing could be loaded
@@ -167,28 +166,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  window.api.onGameGenres((update) => {
-    const game = allGames.find(g => g.id === update.id);
-    if (!game) return;
-    game.aiGenres = update.aiGenres;
-    game.aiIsGame = update.aiIsGame;
-    game.aiModel = update.aiModel;
-    scheduleGenreRefresh();
-    if (modalGameId === game.id) refreshModalGenres(game);
-  });
-
-  window.api.onAiStatus((status) => {
-    if (status.error) {
-      showNotification(`AI genre detection stopped: ${status.error}`, 'error');
-    } else if (status.running) {
-      showNotification(`Detecting genres for ${status.total} game${status.total === 1 ? '' : 's'} with ${status.model}...`, 'info');
-    } else if (status.done > 0) {
-      showNotification(`AI added genres for ${status.done} game${status.done === 1 ? '' : 's'}`, 'success');
+  // Genres suggested by extensions arrive in batches (e.g. a whole saved cache when one is turned on).
+  window.api.onGenreSuggestions((updates) => {
+    let changed = false;
+    for (const { id, suggestion } of updates) {
+      const game = allGames.find(g => g.id === id);
+      if (!game) continue;
+      game.genreSuggestion = suggestion;
+      changed = true;
+      if (modalGameId === game.id) refreshModalGenres(game);
     }
+    if (changed) scheduleGenreRefresh();
   });
-
-  document.getElementById('aiEnabled').addEventListener('change', updateAiFieldsState);
-  document.getElementById('aiRefresh').addEventListener('click', refreshAiModels);
 
   window.api.onGameSize(({ id, size }) => {
     const game = allGames.find(g => g.id === id);
@@ -219,11 +208,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   setInterval(refreshPlayingTimers, 30000);
 
   await loadConfigFolders();
-  try {
-    aiSettings = (await window.api.aiGetSettings()).settings;
-  } catch (err) {
-    console.error('Error loading AI settings:', err);
-  }
   await loadLists();
   await loadCollections();
   scanGames(false);
@@ -357,11 +341,6 @@ async function importLibrary() {
   await loadLists();
   await loadCollections();
   await loadConfigFolders();
-  try {
-    aiSettings = (await window.api.aiGetSettings()).settings;
-  } catch (err) {
-    console.error('Error loading AI settings:', err);
-  }
   showNotification('Library data imported. Rescanning...', 'success');
   await scanGames(true);
 }
@@ -377,23 +356,6 @@ async function loadConfigFolders() {
 }
 
 async function saveSettings() {
-  try {
-    const result = await window.api.aiSaveSettings({
-      enabled: document.getElementById('aiEnabled').checked,
-      endpoint: document.getElementById('aiEndpoint').value,
-      model: document.getElementById('aiModel').value,
-    });
-    if (!result.success) {
-      showNotification(result.error || 'Could not save AI settings', 'error');
-      return;
-    }
-    aiSettings = result.settings;
-  } catch (err) {
-    console.error('Error saving AI settings:', err);
-    showNotification('Could not save AI settings', 'error');
-    return;
-  }
-
   const defaultView = document.getElementById('defaultView').value;
   const sortOrder = document.getElementById('sortOrder').value;
   persistSettings({ defaultView, sortOrder });
@@ -414,7 +376,6 @@ function openSettings() {
   document.getElementById('sortOrder').value = currentSort;
   renderFolderList();
   loadAccentSwatches();
-  loadAiSettingsForm();
   loadSaveBackupDir();
   settingsOverlay.style.display = 'flex';
   extensionsOnSettingsOpen();
@@ -506,52 +467,6 @@ function setupAccentSwatches() {
   box.addEventListener('change', (e) => {
     if (e.target.id === 'accentCustom') setAccent(e.target.value);
   });
-}
-
-async function loadAiSettingsForm() {
-  try {
-    const { settings, defaultEndpoint } = await window.api.aiGetSettings();
-    aiSettings = settings;
-    document.getElementById('aiEnabled').checked = settings.enabled;
-    const endpointInput = document.getElementById('aiEndpoint');
-    endpointInput.value = settings.endpoint;
-    endpointInput.placeholder = `Ollama address (default: ${defaultEndpoint})`;
-    fillSelect(document.getElementById('aiModel'), [[settings.model, settings.model]], settings.model);
-    updateAiFieldsState();
-    refreshAiModels();
-  } catch (err) {
-    console.error('Error loading AI settings:', err);
-  }
-}
-
-function updateAiFieldsState() {
-  document.getElementById('aiFields').classList.toggle('disabled', !document.getElementById('aiEnabled').checked);
-}
-
-async function refreshAiModels() {
-  const status = document.getElementById('aiStatus');
-  const select = document.getElementById('aiModel');
-  const selected = select.value || aiSettings.model;
-  status.className = 'setting-hint';
-  status.textContent = 'Checking Ollama...';
-
-  let result;
-  try {
-    result = await window.api.aiListModels(document.getElementById('aiEndpoint').value);
-  } catch (err) {
-    result = { error: err.message };
-  }
-  if (result.error) {
-    status.className = 'setting-hint error';
-    status.textContent = result.error;
-    return;
-  }
-
-  const options = result.models.map(m => [m, m]);
-  if (selected && !result.models.includes(selected)) options.unshift([selected, `${selected} (not installed)`]);
-  fillSelect(select, options, selected || (result.models[0] || ''));
-  status.className = 'setting-hint ok';
-  status.textContent = `Connected to ${result.endpoint} — ${result.models.length} model${result.models.length === 1 ? '' : 's'} available`;
 }
 
 function closeSettings() {
@@ -1250,9 +1165,6 @@ function handleModalAction(e) {
     case 'reset-genres':
       saveGenres(null);
       break;
-    case 'ai-genres':
-      askAiForGenres(game, target);
-      break;
     case 'cancel-genres':
       document.getElementById('modalGenres').innerHTML = genresRowHTML(game);
       break;
@@ -1644,10 +1556,11 @@ function applyMetadata(game) {
   game.customGenres = Array.isArray(meta.genres) ? meta.genres : null;
 }
 
+/** Hand-edited genres first, then Steam's, then genres an extension suggested. */
 function effectiveGenres(game) {
   if (game.customGenres) return game.customGenres;
   if (game.genres && game.genres.length > 0) return game.genres;
-  return game.aiGenres || [];
+  return game.genreSuggestion ? game.genreSuggestion.genres : [];
 }
 
 function scheduleGenreRefresh() {
@@ -1662,32 +1575,6 @@ function refreshModalGenres(game) {
   const row = document.getElementById('modalGenres');
   // Don't replace the row while the user is typing in it
   if (row && !row.querySelector('.genre-input')) row.innerHTML = genresRowHTML(game);
-}
-
-async function askAiForGenres(game, button) {
-  button.disabled = true;
-  button.textContent = 'Asking AI...';
-  try {
-    const result = await window.api.aiClassifyGame(game.id);
-    if (!result.success) {
-      showNotification(result.error || 'AI genre detection failed', 'error');
-      refreshModalGenres(game);
-      return;
-    }
-    game.aiGenres = result.aiGenres;
-    game.aiIsGame = result.aiIsGame;
-    game.aiModel = result.aiModel;
-    populateFilters();
-    if (genreFilter !== 'all') renderGames();
-    if (modalGameId === game.id) refreshModalGenres(game);
-    showNotification(result.aiIsGame === false
-      ? `${result.aiModel} thinks ${displayName(game)} isn't a game`
-      : `Genres suggested by ${result.aiModel}`, 'success');
-  } catch (err) {
-    console.error('AI genre error:', err);
-    showNotification('AI genre detection failed', 'error');
-    refreshModalGenres(game);
-  }
 }
 
 function filtersActive() {
@@ -1791,16 +1678,14 @@ function genresRowHTML(game) {
     source = '<span class="genre-source">(edited)</span>';
   } else if (fromSteam) {
     source = '<span class="genre-source">(from Steam)</span>';
-  } else if (game.aiIsGame === false) {
-    source = `<span class="genre-source">(${escapeHtml(game.aiModel)} thinks this isn't a game)</span>`;
+  } else if (game.genreSuggestion && game.genreSuggestion.notAGame) {
+    source = `<span class="genre-source">(${escapeHtml(game.genreSuggestion.source)} thinks this isn't a game)</span>`;
     if (!hiddenGames.has(game.id)) source += '<button class="link-btn" data-action="toggle-hidden">◌ Hide it</button>';
-  } else if (game.aiGenres && game.aiGenres.length > 0) {
-    source = `<span class="genre-source">(suggested by ${escapeHtml(game.aiModel)})</span>`;
+  } else if (game.genreSuggestion && game.genreSuggestion.genres.length > 0) {
+    source = `<span class="genre-source">(suggested by ${escapeHtml(game.genreSuggestion.source)})</span>`;
   }
-  const aiButton = aiSettings.enabled && !fromSteam && !game.customGenres
-    ? `<button class="link-btn" data-action="ai-genres">✦ ${game.aiGenres === null ? 'Ask AI' : 'Ask AI again'}</button>`
-    : '';
-  return `${chips}${source}<button class="link-btn" data-action="edit-genres">✎ Edit genres</button>${aiButton}`;
+  // Buttons added by extensions (window.glm.registerGenreAction)
+  return `${chips}${source}<button class="link-btn" data-action="edit-genres">✎ Edit genres</button>${extensionGenreActionsHTML(game)}`;
 }
 
 function startGenreEdit(game) {

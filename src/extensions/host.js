@@ -1,7 +1,11 @@
 /**
  * Extension host (main process).
  *
- * An extension is a folder with a manifest.json (see extensions/README.md).
+ * Developer guide: extensions/README.md (lifecycle, manifest, the ctx and
+ * window.glm APIs, data, packaging, examples). Keep it in step with this file
+ * and extensions-ui.js.
+ *
+ * An extension is a folder with a manifest.json.
  * Extensions come from two places:
  *   - bundled:   <app>/extensions/<id>/ (shipped with the app, off by default)
  *   - installed: %APPDATA%\game-library-manager\extensions\<id>\ (wins over a bundled copy with the same id)
@@ -13,6 +17,10 @@
  *
  * Which extensions are on is saved in the store under 'extensions' (id -> boolean).
  * Each extension's own data is saved under 'ext:<id>'.
+ *
+ * Extensions can suggest genres for games (ctx.genres). The host keeps them in
+ * memory only, per extension, and drops them when the extension is turned off;
+ * the app shows them for games that have no Steam or hand-edited genres.
  */
 const fs = require('fs');
 const path = require('path');
@@ -22,6 +30,7 @@ const API_VERSION = 1;
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const EVENTS = ['games-scanned', 'game-launched', 'app-quit'];
 const DEACTIVATE_TIMEOUT_MS = 5000;
+const MAX_SUGGESTED_GENRES = 20;
 
 const MIME_TYPES = {
   '.js': 'text/javascript',
@@ -54,6 +63,31 @@ function frozenCopy(value) {
     return v;
   };
   return freeze(copy);
+}
+
+/** Clean a genre suggestion from an extension, or throw. */
+function cleanSuggestion(input) {
+  if (!input || typeof input !== 'object') throw new Error('suggest(gameId, { genres, source, notAGame? })');
+  if (!Array.isArray(input.genres)) throw new Error('"genres" must be an array of strings');
+  const genres = [...new Set(input.genres
+    .filter(g => typeof g === 'string')
+    .map(g => g.trim().slice(0, 40))
+    .filter(Boolean))].slice(0, MAX_SUGGESTED_GENRES);
+  const source = typeof input.source === 'string' ? input.source.trim().slice(0, 100) : '';
+  if (!source) throw new Error('"source" must be a non-empty string');
+  return { genres, source, notAGame: input.notAGame === true };
+}
+
+/** "key" or "key.path.inside" -> the value in the store, or undefined. */
+function readStorePath(store, dotted) {
+  const [key, ...rest] = dotted.split('.');
+  if (!store.has(key)) return undefined;
+  let value = store.get(key);
+  for (const part of rest) {
+    if (!value || typeof value !== 'object' || !Object.prototype.hasOwnProperty.call(value, part)) return undefined;
+    value = value[part];
+  }
+  return value;
 }
 
 /**
@@ -103,6 +137,9 @@ function readManifest(dir) {
       legacyStoreKeys: Array.isArray(manifest.legacyStoreKeys)
         ? manifest.legacyStoreKeys.filter(k => typeof k === 'string' && k)
         : [],
+      enableIfLegacy: typeof manifest.enableIfLegacy === 'string' && manifest.enableIfLegacy.trim()
+        ? manifest.enableIfLegacy.trim()
+        : null,
     };
     return { manifest: clean };
   } catch (err) {
@@ -120,8 +157,9 @@ class ExtensionHost {
    * @param {() => object[]} opts.getGames current game list
    * @param {(channel: string, payload: any) => void} opts.sendToRenderer
    * @param {import('electron').IpcMain} opts.ipcMain
+   * @param {string[]} [opts.steamGenres] Steam's genre names (ctx.genres.steam)
    */
-  constructor({ store, bundledDir, installedDir, dataDir, getGames, sendToRenderer, ipcMain }) {
+  constructor({ store, bundledDir, installedDir, dataDir, getGames, sendToRenderer, ipcMain, steamGenres = [] }) {
     this.store = store;
     this.bundledDir = bundledDir;
     this.installedDir = installedDir;
@@ -129,11 +167,15 @@ class ExtensionHost {
     this.getGames = getGames;
     this.sendToRenderer = sendToRenderer;
     this.ipcMain = ipcMain;
+    this.steamGenres = Object.freeze([...steamGenres]);
     this.events = new EventEmitter();
     this.events.setMaxListeners(0);
     this.known = new Map();   // id -> { id, dir, source, manifest?, error?, shadowsBundled }
     this.active = new Map();  // id -> { module, ctx, disposers: Function[], handlers: Map }
     this.activationErrors = new Map(); // id -> message from the last failed activation
+    this.suggestions = new Map(); // extension id -> Map(game id -> { genres, source, notAGame })
+    this.changedSuggestions = new Set(); // game ids whose suggestion changed since the last push
+    this.suggestionFlush = null;
   }
 
   // ---------------------------------------------------------------
@@ -211,6 +253,7 @@ class ExtensionHost {
   /** Activate every extension that is turned on. Called once at startup. */
   async start() {
     this.discover();
+    for (const ext of this.known.values()) this._enableIfLegacy(ext);
     for (const id of this.known.keys()) {
       if (this.isEnabled(id)) await this._activate(id);
     }
@@ -231,6 +274,20 @@ class ExtensionHost {
     }
     // The old keys are left in place, so an older version of the app still finds them.
     this.store.set(key, data);
+  }
+
+  /**
+   * A bundled extension that replaced a built-in feature the user had turned on
+   * is turned on once, the first time this version runs (before it has any
+   * storage of its own), so the feature doesn't silently disappear.
+   */
+  _enableIfLegacy(ext) {
+    if (ext.source !== 'bundled' || !ext.manifest || !ext.manifest.enableIfLegacy) return;
+    if (this.store.has(this._storageKey(ext.id)) || this.isEnabled(ext.id)) return;
+    if (readStorePath(this.store, ext.manifest.enableIfLegacy) === true) {
+      console.log(`Turning on extension ${ext.id}: the built-in feature it replaces was on`);
+      this._setEnabledFlag(ext.id, true);
+    }
   }
 
   _createContext(ext, record) {
@@ -279,6 +336,27 @@ class ExtensionHost {
         get(gameId) {
           const game = host.getGames().find(g => g.id === gameId);
           return game ? frozenCopy(game) : null;
+        },
+      }),
+      genres: Object.freeze({
+        /** Steam's genre names, the ones Steam games are tagged with. */
+        steam: host.steamGenres,
+        /**
+         * Suggest genres for a game. Shown (and used by the genre filter) only while
+         * the game has no hand-edited or Steam genres, and only while this
+         * extension is on. Not saved: set them again from your own storage in activate().
+         */
+        suggest(gameId, suggestion) {
+          if (typeof gameId !== 'string' || !gameId) throw new Error('suggest(gameId, suggestion) needs a game id');
+          host._setSuggestion(id, gameId, cleanSuggestion(suggestion));
+        },
+        /** Remove this extension's suggestion for a game. */
+        clear(gameId) {
+          if (typeof gameId === 'string') host._setSuggestion(id, gameId, null);
+        },
+        /** Remove all of this extension's suggestions. */
+        clearAll() {
+          host._clearSuggestions(id);
         },
       }),
       /** Subscribe to 'games-scanned' | 'game-launched' | 'app-quit'. Returns an unsubscribe function. */
@@ -344,6 +422,7 @@ class ExtensionHost {
       const mod = require(path.join(ext.dir, ext.manifest.main));
       record.module = mod;
       record.ctx = this._createContext(ext, record);
+      record.disposers.push(() => this._clearSuggestions(id));
       this.active.set(id, record);
       if (typeof mod.activate === 'function') await mod.activate(record.ctx);
       console.log(`Extension ${id} ${ext.manifest.version} activated (${ext.source})`);
@@ -392,6 +471,62 @@ class ExtensionHost {
       await this._deactivate(id);
     }
     return { success: true };
+  }
+
+  /** Turn running extensions off and on again, e.g. after their storage was replaced by an import. */
+  async restart(ids) {
+    for (const id of ids) {
+      if (!this.active.has(id)) continue;
+      await this._deactivate(id);
+      await this._activate(id);
+    }
+  }
+
+  // ---------------------------------------------------------------
+  // Genre suggestions
+  // ---------------------------------------------------------------
+
+  _setSuggestion(extId, gameId, suggestion) {
+    if (!this.active.has(extId)) return;
+    let map = this.suggestions.get(extId);
+    if (!suggestion) {
+      if (!map || !map.delete(gameId)) return;
+    } else {
+      if (!map) this.suggestions.set(extId, map = new Map());
+      map.set(gameId, suggestion);
+    }
+    this._queueSuggestionPush(gameId);
+  }
+
+  _clearSuggestions(extId) {
+    const map = this.suggestions.get(extId);
+    if (!map) return;
+    this.suggestions.delete(extId);
+    for (const gameId of map.keys()) this._queueSuggestionPush(gameId);
+  }
+
+  /** Changes are sent to the page in one batch, so restoring a whole cache is one message. */
+  _queueSuggestionPush(gameId) {
+    this.changedSuggestions.add(gameId);
+    if (this.suggestionFlush) return;
+    this.suggestionFlush = setImmediate(() => {
+      this.suggestionFlush = null;
+      const updates = [...this.changedSuggestions].map(id => ({ id, suggestion: this.genreSuggestion(id) }));
+      this.changedSuggestions.clear();
+      this.sendToRenderer('genre-suggestions', updates);
+    });
+  }
+
+  /**
+   * The suggestion the app shows for a game: from the first running extension
+   * (by id) that has one, as { genres, source, notAGame, extensionId }, or null.
+   */
+  genreSuggestion(gameId) {
+    for (const extId of [...this.suggestions.keys()].sort()) {
+      const suggestion = this.suggestions.get(extId).get(gameId);
+      if (suggestion) return { ...suggestion, extensionId: extId };
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------

@@ -2,11 +2,10 @@ const dns = require('dns').promises;
 const net = require('net');
 const os = require('os');
 const path = require('path');
-const { STEAM_GENRES } = require('./steam-appinfo');
 
-// The model may only answer with Steam's genre names, so AI-detected genres
-// line up with the ones read from Steam.
-const ALLOWED_GENRES = Object.values(STEAM_GENRES);
+// Talks to a local Ollama server. The model may only answer with Steam's genre
+// names (passed in as allowedGenres, from ctx.genres.steam), so AI-detected
+// genres line up with the ones read from Steam.
 
 const DEFAULT_PORT = 11434;
 const REQUEST_TIMEOUT_MS = 120000; // first request may need to load the model
@@ -77,9 +76,14 @@ async function assertLocalEndpoint(endpoint) {
   }
 }
 
-async function requestJson(endpoint, route, body, timeoutMs = REQUEST_TIMEOUT_MS) {
+async function requestJson(endpoint, route, body, timeoutMs = REQUEST_TIMEOUT_MS, signal = null) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onStop = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onStop, { once: true });
+  }
   try {
     const res = await fetch(`${endpoint}${route}`, {
       method: body ? 'POST' : 'GET',
@@ -91,11 +95,13 @@ async function requestJson(endpoint, route, body, timeoutMs = REQUEST_TIMEOUT_MS
     if (!res.ok) throw new Error(data.error || `Ollama returned HTTP ${res.status}`);
     return data;
   } catch (err) {
+    if (err.name === 'AbortError' && signal && signal.aborted) throw new Error('Stopped');
     if (err.name === 'AbortError') throw new Error(`Ollama did not answer within ${Math.round(timeoutMs / 1000)}s`);
     if (err.cause && err.cause.code === 'ECONNREFUSED') throw new Error(`Ollama is not running at ${endpoint}`);
     throw err;
   } finally {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onStop);
   }
 }
 
@@ -112,9 +118,10 @@ async function listModels(endpointSetting) {
 
 /**
  * Ask the model for a game's genres. Returns { isGame, genres }, where genres
- * only contains names from ALLOWED_GENRES.
+ * only contains names from allowedGenres. `signal` (an AbortSignal) stops the request.
  */
-async function classifyGame(endpointSetting, model, game) {
+async function classifyGame(endpointSetting, model, game, allowedGenres, signal = null) {
+  const ALLOWED_GENRES = [...allowedGenres];
   const endpoint = resolveEndpoint(endpointSetting);
   await assertLocalEndpoint(endpoint);
 
@@ -142,7 +149,7 @@ async function classifyGame(endpointSetting, model, game) {
       { role: 'system', content: SYSTEM_PROMPT },
       { role: 'user', content: JSON.stringify(facts) },
     ],
-  });
+  }, REQUEST_TIMEOUT_MS, signal);
 
   let parsed;
   try {
@@ -158,4 +165,4 @@ async function classifyGame(endpointSetting, model, game) {
   return { isGame, genres };
 }
 
-module.exports = { resolveEndpoint, listModels, classifyGame, ALLOWED_GENRES };
+module.exports = { resolveEndpoint, listModels, classifyGame };

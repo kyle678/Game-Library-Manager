@@ -6,7 +6,7 @@ const { spawn, execFile, execFileSync } = require('child_process');
 const Store = require('electron-store');
 const GameScanner = require('./game-scanner');
 const { resolveGamesDir } = require('./game-scanner');
-const ollama = require('./ollama-genres');
+const { STEAM_GENRES } = require('./steam-appinfo');
 const PlaytimeTracker = require('./playtime-tracker');
 const backup = require('./library-backup');
 const saveLocator = require('./save-locator');
@@ -17,7 +17,7 @@ const { ExtensionHost } = require('./extensions/host');
 // the read-only app.asar archive, so nothing may be written here.
 const PROJECT_ROOT = path.join(__dirname, '..');
 
-// Keep all user data (folders, favorites, genres, AI cache) in one fixed
+// Keep all user data (folders, favorites, genres, extension data) in one fixed
 // folder, %APPDATA%\game-library-manager, whether running from source or
 // installed, so both see the same library.
 app.setPath('userData', path.join(app.getPath('appData'), 'game-library-manager'));
@@ -78,13 +78,6 @@ let scanGeneration = 0;
 // path -> { size, fingerprint, at }) and only re-measured when the folder changed.
 const SIZE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;   // re-measure at least weekly (catches deep changes)
 const SIZE_FORGET_MS = 60 * 24 * 60 * 60 * 1000;   // drop entries for folders gone this long
-let aiRunning = false;
-
-const AI_DEFAULTS = { enabled: false, endpoint: '', model: 'qwen3.6-coder:latest' };
-
-function getAiSettings() {
-  return { ...AI_DEFAULTS, ...store.get('aiGenreSettings', {}) };
-}
 
 // -----------------------------------------------------------------
 // Config
@@ -247,9 +240,6 @@ async function scanAllFolders() {
     if (game.folderSize === null && saved) game.folderSize = saved.size;
   }
 
-  const aiCache = store.get('aiGenreCache', {});
-  for (const game of games) applyAiResult(game, aiCache[game.id]);
-
   const launchTargets = store.get('launchTargets', {});
   for (const game of games) {
     game.launchTarget = resolveLaunchTarget(game, launchTargets);
@@ -318,67 +308,6 @@ async function computeMissingSizes(generation) {
   } finally {
     if (unsaved > 0) save();
   }
-}
-
-// -----------------------------------------------------------------
-// AI genre detection (local Ollama model)
-// -----------------------------------------------------------------
-
-function applyAiResult(game, cached) {
-  game.aiGenres = cached ? cached.genres : null;
-  game.aiIsGame = cached ? cached.isGame : null;
-  game.aiModel = cached ? cached.model : null;
-}
-
-function saveAiResult(game, result, model) {
-  const cached = { genres: result.genres, isGame: result.isGame, model, at: Date.now() };
-  const cache = store.get('aiGenreCache', {});
-  cache[game.id] = cached;
-  store.set('aiGenreCache', cache);
-  applyAiResult(game, cached);
-  const current = gamesById.get(game.id);
-  if (current && current !== game) applyAiResult(current, cached);
-  return { id: game.id, aiGenres: game.aiGenres, aiIsGame: game.aiIsGame, aiModel: game.aiModel };
-}
-
-/** Games with no Steam genres, no user-edited genres and no earlier AI answer. */
-function gamesNeedingAi() {
-  const metadata = store.get('gamesMetadata', {});
-  return [...gamesById.values()].filter(g =>
-    g.genres.length === 0 &&
-    !(metadata[g.id] && Array.isArray(metadata[g.id].genres)) &&
-    g.aiGenres === null);
-}
-
-/**
- * Runs in the background after a scan: asks the local model for genres of
- * games Steam has no data for, one at a time, pushing each answer to the UI.
- */
-async function classifyMissingGenres(generation) {
-  const settings = getAiSettings();
-  if (!settings.enabled || aiRunning) return;
-  const pending = gamesNeedingAi();
-  if (pending.length === 0) return;
-
-  aiRunning = true;
-  let done = 0;
-  sendToRenderer('ai-status', { running: true, total: pending.length, done, model: settings.model });
-  try {
-    for (const game of pending) {
-      if (generation !== scanGeneration) break;
-      const result = await ollama.classifyGame(settings.endpoint, settings.model, game);
-      sendToRenderer('game-genres', saveAiResult(game, result, settings.model));
-      done++;
-    }
-    sendToRenderer('ai-status', { running: false, total: pending.length, done, model: settings.model });
-  } catch (err) {
-    console.error('AI genre detection failed:', err.message);
-    sendToRenderer('ai-status', { running: false, total: pending.length, done, error: err.message });
-  } finally {
-    aiRunning = false;
-  }
-  // A rescan happened while this batch ran; classify the new results.
-  if (generation !== scanGeneration) classifyMissingGenres(scanGeneration);
 }
 
 // -----------------------------------------------------------------
@@ -772,9 +701,8 @@ function runScan() {
   const generation = ++scanGeneration;
   scanPromise = scanAllFolders()
     .then((result) => {
-      if (extensions) extensions.emit('games-scanned', [...gamesById.values()]);
+      if (extensions) extensions.emit('games-scanned', gamesForExtensions());
       computeMissingSizes(generation).catch(err => console.error('Size computation failed:', err));
-      classifyMissingGenres(generation).catch(err => console.error('AI genre detection failed:', err));
       return result;
     })
     .catch((err) => {
@@ -819,7 +747,15 @@ async function launchGame(game, exePath = null) {
 }
 
 function registerIPCHandlers() {
-  ipcMain.handle('scan-games', async () => runScan());
+  ipcMain.handle('scan-games', async () => {
+    await extensionsStarted; // so genre suggestions from extensions are in the result
+    const result = await runScan();
+    if (!result.games || !extensions) return result;
+    return {
+      ...result,
+      games: result.games.map(g => ({ ...g, genreSuggestion: extensions.genreSuggestion(g.id) })),
+    };
+  });
 
   ipcMain.handle('create-shortcut', async (event, gameId) => createDesktopShortcut(getGame(gameId)));
 
@@ -925,60 +861,6 @@ function registerIPCHandlers() {
     return startDetached(game.uninstallerPath);
   });
 
-  ipcMain.handle('ai-get-settings', async () => {
-    const settings = getAiSettings();
-    let resolvedEndpoint = null;
-    try {
-      resolvedEndpoint = ollama.resolveEndpoint(settings.endpoint);
-    } catch {
-      // invalid saved endpoint; the UI shows the raw value
-    }
-    return { settings, resolvedEndpoint, defaultEndpoint: ollama.resolveEndpoint('') };
-  });
-
-  ipcMain.handle('ai-save-settings', async (event, input) => {
-    if (!input || typeof input !== 'object') return { success: false, error: 'Invalid settings' };
-    const endpoint = typeof input.endpoint === 'string' ? input.endpoint.trim().slice(0, 200) : '';
-    const model = typeof input.model === 'string' ? input.model.trim().slice(0, 200) : '';
-    if (endpoint) {
-      try {
-        ollama.resolveEndpoint(endpoint);
-      } catch {
-        return { success: false, error: 'The Ollama address is not a valid URL' };
-      }
-    }
-    const enabled = input.enabled === true;
-    if (enabled && !model) return { success: false, error: 'Choose a model for AI genre detection' };
-
-    const settings = { enabled, endpoint, model: model || AI_DEFAULTS.model };
-    store.set('aiGenreSettings', settings);
-    if (enabled) {
-      classifyMissingGenres(scanGeneration).catch(err => console.error('AI genre detection failed:', err));
-    }
-    return { success: true, settings };
-  });
-
-  ipcMain.handle('ai-list-models', async (event, endpoint) => {
-    try {
-      return await ollama.listModels(typeof endpoint === 'string' ? endpoint.trim() : '');
-    } catch (err) {
-      return { error: err.message };
-    }
-  });
-
-  ipcMain.handle('ai-classify-game', async (event, gameId) => {
-    const game = getGame(gameId);
-    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
-    const settings = getAiSettings();
-    if (!settings.enabled) return { success: false, error: 'AI genre detection is turned off in Settings' };
-    try {
-      const result = await ollama.classifyGame(settings.endpoint, settings.model, game);
-      return { success: true, ...saveAiResult(game, result, settings.model) };
-    } catch (err) {
-      return { success: false, error: err.message };
-    }
-  });
-
   ipcMain.handle('get-all-metadata', async () => {
     return { metadata: store.get('gamesMetadata', {}) };
   });
@@ -1039,7 +921,7 @@ function registerIPCHandlers() {
     });
     if (result.canceled || !result.filePath) return { success: false, canceled: true };
     try {
-      const data = backup.createBackup(store, loadConfig().folders, uiSettings, coversForBackup());
+      const data = backup.createBackup(store, loadConfig().folders, uiSettings, coversForBackup(), extensionIds());
       fs.writeFileSync(result.filePath, JSON.stringify(data, null, 2));
       return { success: true, filePath: result.filePath };
     } catch (err) {
@@ -1060,17 +942,7 @@ function registerIPCHandlers() {
       const stat = fs.statSync(picked.filePaths[0]);
       if (stat.size > 300 * 1024 * 1024) throw new Error('This file is too large to be a library backup.');
       const parsed = JSON.parse(fs.readFileSync(picked.filePaths[0], 'utf8'));
-      data = backup.readBackup(parsed, {
-        cleanCollections,
-        isValidAiEndpoint: (endpoint) => {
-          try {
-            ollama.resolveEndpoint(endpoint);
-            return true;
-          } catch {
-            return false;
-          }
-        },
-      });
+      data = backup.readBackup(parsed, { cleanCollections });
     } catch (err) {
       const message = err instanceof SyntaxError ? 'This file is not a Game Library Manager backup.' : err.message;
       return { success: false, error: message };
@@ -1097,7 +969,7 @@ function registerIPCHandlers() {
       const backupsDir = path.join(app.getPath('userData'), 'backups');
       fs.mkdirSync(backupsDir, { recursive: true });
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const safetyCopy = backup.createBackup(store, loadConfig().folders, currentUiSettings, coversForBackup());
+      const safetyCopy = backup.createBackup(store, loadConfig().folders, currentUiSettings, coversForBackup(), extensionIds());
       fs.writeFileSync(path.join(backupsDir, `before-import-${stamp}.json`), JSON.stringify(safetyCopy, null, 2));
     } catch (err) {
       return { success: false, error: `Could not save a copy of your current data, so nothing was imported: ${err.message}` };
@@ -1105,6 +977,11 @@ function registerIPCHandlers() {
 
     backup.applyBackup(store, data);
     saveConfig({ ...loadConfig(), folders: data.folders });
+    // Running extensions whose data was replaced start again from the imported data.
+    if (extensions) {
+      await extensions.restart(Object.keys(data.extensionData))
+        .catch(err => console.error('Restarting extensions after import failed:', err));
+    }
     try {
       restoreCoversFromBackup(data.customCovers);
     } catch (err) {
@@ -1554,15 +1431,35 @@ function applyAccentIcon() {
 // Extensions (see src/extensions/host.js and extensions/README.md)
 // -----------------------------------------------------------------
 
+/** Games as extensions see them: the scan results plus the user's own name and genres. */
+function gamesForExtensions() {
+  const metadata = store.get('gamesMetadata', {});
+  return [...gamesById.values()].map((game) => {
+    const meta = metadata[game.id] || {};
+    return {
+      ...game,
+      customName: typeof meta.customName === 'string' && meta.customName ? meta.customName : null,
+      customGenres: Array.isArray(meta.genres) ? meta.genres : null,
+    };
+  });
+}
+
+/** Ids of every extension found, for the library backup (which saves each one's storage). */
+function extensionIds() {
+  if (!extensions) return [];
+  return [...extensions.discover().keys()];
+}
+
 function createExtensionHost() {
   extensions = new ExtensionHost({
     store,
     bundledDir: path.join(PROJECT_ROOT, 'extensions'),
     installedDir: path.join(app.getPath('userData'), 'extensions'),
     dataDir: path.join(app.getPath('userData'), 'extension-data'),
-    getGames: () => [...gamesById.values()],
+    getGames: gamesForExtensions,
     sendToRenderer,
     ipcMain,
+    steamGenres: Object.values(STEAM_GENRES),
   });
 
   protocol.handle(EXT_SCHEME, async (request) => {

@@ -1,0 +1,12 @@
+{
+  "id": "ai-genres",
+  "name": "AI Genre Detection",
+  "version": "1.0.0",
+  "description": "Suggests genres for games Steam has no genres for, using a local AI model (Ollama) on this PC or your local network. Saved suggestions show without asking the model again.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css",
+  "legacyStoreKeys": ["aiGenreSettings", "aiGenreCache"],
+  "enableIfLegacy": "aiGenreSettings.enabled"
+}

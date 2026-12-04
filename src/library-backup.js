@@ -1,7 +1,8 @@
 // Export and import of everything the user has set up in the library:
 // folders, favorites, recently played, hidden games, collections, play time,
 // edited names and genres, custom covers, chosen save folders, launch choices,
-// AI settings and AI answers. (Save file backups themselves are not included.)
+// and each extension's saved data (its 'ext:<id>' store key). Which extensions
+// are turned on is not included. (Save file backups themselves are not included.)
 // Caches that are cheap to rebuild (folder sizes) are left out.
 
 const BACKUP_FORMAT = 'game-library-manager-backup';
@@ -10,6 +11,8 @@ const BACKUP_VERSION = 1;
 const MAX_ID_LENGTH = 1024;
 const MAX_LIST = 5000;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const EXTENSION_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const MAX_EXTENSION_DATA_CHARS = 20 * 1024 * 1024;
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -83,7 +86,9 @@ function cleanLaunchTarget(input) {
   return typeof input === 'string' && input.length > 0 && input.length <= MAX_ID_LENGTH ? input : undefined;
 }
 
-function cleanAiCacheEntry(input) {
+// Backups made before AI genre detection became the 'ai-genres' extension have
+// top-level aiGenreSettings / aiGenreCache; they're imported into its storage.
+function cleanLegacyAiCacheEntry(input) {
   if (!isPlainObject(input)) return undefined;
   const genres = cleanGenres(input.genres);
   return {
@@ -128,14 +133,45 @@ function cleanUiSettings(input) {
   return clean;
 }
 
+function cleanLegacyAiSettings(input) {
+  if (!isPlainObject(input)) return {};
+  const endpoint = typeof input.endpoint === 'string' ? input.endpoint.trim().slice(0, 200) : '';
+  const model = typeof input.model === 'string' ? input.model.trim().slice(0, 200) : '';
+  return {
+    enabled: input.enabled === true && Boolean(model),
+    endpoint,
+    ...(model ? { model } : {}),
+  };
+}
+
+/**
+ * Extension storage from a backup: { <id>: { ...json } }. Values are plain JSON
+ * (they came from JSON.parse); each extension checks its own data when it reads it.
+ */
+function cleanExtensionData(input) {
+  const result = {};
+  if (!isPlainObject(input)) return result;
+  for (const [id, data] of Object.entries(input)) {
+    if (!EXTENSION_ID.test(id) || !isPlainObject(data)) continue;
+    if (JSON.stringify(data).length > MAX_EXTENSION_DATA_CHARS) continue;
+    result[id] = data;
+  }
+  return result;
+}
+
 /**
  * Collects the backup file's contents.
  * @param {import('electron-store')} store
  * @param {string[]} folders the library folder list
  * @param {object} uiSettings display preferences sent by the window
  * @param {object} [customCovers] gameId -> { ext, data (base64) }
+ * @param {string[]} [extensionIds] extensions whose storage ('ext:<id>') is included
  */
-function createBackup(store, folders, uiSettings, customCovers = {}) {
+function createBackup(store, folders, uiSettings, customCovers = {}, extensionIds = []) {
+  const extensionData = {};
+  for (const id of extensionIds) {
+    if (EXTENSION_ID.test(id) && store.has(`ext:${id}`)) extensionData[id] = store.get(`ext:${id}`);
+  }
   return {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
@@ -149,8 +185,7 @@ function createBackup(store, folders, uiSettings, customCovers = {}) {
       gamesMetadata: store.get('gamesMetadata', {}),
       playtime: store.get('playtime', {}),
       launchTargets: store.get('launchTargets', {}),
-      aiGenreSettings: store.get('aiGenreSettings', {}),
-      aiGenreCache: store.get('aiGenreCache', {}),
+      extensionData,
       customCovers,
       saveFolders: store.get('saveFolders', {}),
       saveBackupDir: store.get('saveBackupDir', ''),
@@ -163,9 +198,9 @@ function createBackup(store, folders, uiSettings, customCovers = {}) {
  * Checks a parsed backup file and returns its cleaned data, or throws an Error
  * with a message fit to show the user.
  * @param {unknown} parsed
- * @param {{ cleanCollections: Function, isValidAiEndpoint: (endpoint: string) => boolean }} helpers
+ * @param {{ cleanCollections: Function }} helpers
  */
-function readBackup(parsed, { cleanCollections, isValidAiEndpoint }) {
+function readBackup(parsed, { cleanCollections }) {
   if (!isPlainObject(parsed) || parsed.format !== BACKUP_FORMAT || !isPlainObject(parsed.data)) {
     throw new Error('This file is not a Game Library Manager backup.');
   }
@@ -174,15 +209,11 @@ function readBackup(parsed, { cleanCollections, isValidAiEndpoint }) {
   }
   const d = parsed.data;
 
-  let aiGenreSettings = {};
-  if (isPlainObject(d.aiGenreSettings)) {
-    const endpoint = typeof d.aiGenreSettings.endpoint === 'string' ? d.aiGenreSettings.endpoint.trim().slice(0, 200) : '';
-    const model = typeof d.aiGenreSettings.model === 'string' ? d.aiGenreSettings.model.trim().slice(0, 200) : '';
-    const endpointOk = !endpoint || isValidAiEndpoint(endpoint);
-    aiGenreSettings = {
-      enabled: d.aiGenreSettings.enabled === true && endpointOk && Boolean(model),
-      endpoint: endpointOk ? endpoint : '',
-      ...(model ? { model } : {}),
+  const extensionData = cleanExtensionData(d.extensionData);
+  if (!extensionData['ai-genres'] && (isPlainObject(d.aiGenreSettings) || isPlainObject(d.aiGenreCache))) {
+    extensionData['ai-genres'] = {
+      aiGenreSettings: cleanLegacyAiSettings(d.aiGenreSettings),
+      aiGenreCache: cleanMap(d.aiGenreCache, cleanLegacyAiCacheEntry),
     };
   }
 
@@ -196,8 +227,7 @@ function readBackup(parsed, { cleanCollections, isValidAiEndpoint }) {
     gamesMetadata: cleanMap(d.gamesMetadata, cleanMetadataEntry),
     playtime: cleanMap(d.playtime, cleanPlaytimeEntry),
     launchTargets: cleanMap(d.launchTargets, cleanLaunchTarget),
-    aiGenreSettings,
-    aiGenreCache: cleanMap(d.aiGenreCache, cleanAiCacheEntry),
+    extensionData,
     customCovers: cleanMap(d.customCovers, cleanCoverEntry),
     saveFolders: cleanMap(d.saveFolders, cleanSaveFolderList),
     saveBackupDir: typeof d.saveBackupDir === 'string' ? d.saveBackupDir.trim().slice(0, MAX_ID_LENGTH) : '',
@@ -214,8 +244,8 @@ function applyBackup(store, data) {
   store.set('gamesMetadata', data.gamesMetadata);
   store.set('playtime', data.playtime);
   store.set('launchTargets', data.launchTargets);
-  store.set('aiGenreSettings', data.aiGenreSettings);
-  store.set('aiGenreCache', data.aiGenreCache);
+  // Only extensions the backup has data for are replaced; others keep theirs.
+  for (const [id, extData] of Object.entries(data.extensionData)) store.set(`ext:${id}`, extData);
   store.set('saveFolders', data.saveFolders);
   if (data.saveBackupDir) store.set('saveBackupDir', data.saveBackupDir);
   else store.delete('saveBackupDir');

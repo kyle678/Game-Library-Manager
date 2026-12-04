@@ -128,23 +128,6 @@
           <button class="secondary-btn add-folder-btn" id="addFolderBtn">+ Add Folder</button>
         </div>
         
-        <div class="setting-group">
-          <label>AI Genre Detection</label>
-          <label class="toggle-row">
-            <input type="checkbox" id="aiEnabled">
-            <span>Fill in missing genres with a local AI model (Ollama)</span>
-          </label>
-          <div class="ai-fields" id="aiFields">
-            <input type="text" id="aiEndpoint" spellcheck="false" aria-label="Ollama address">
-            <div class="ai-model-row">
-              <select id="aiModel" aria-label="Model"></select>
-              <button class="secondary-btn ai-check-btn" id="aiRefresh" type="button">↻ Check</button>
-            </div>
-            <p class="setting-hint" id="aiStatus"></p>
-            <p class="setting-hint">Only asked about games Steam has no genres for. Requests only go to this PC or your local network.</p>
-          </div>
-        </div>
-
         <!-- Settings groups added by extensions (window.glm.registerSettingsSection) -->
         <div id="extSettingsSections"></div>
 
@@ -179,8 +162,8 @@
           <label>Save Backups</label>
           <div class="backup-dir-row">
             <span class="backup-dir-path" id="saveBackupDir"></span>
-            <button class="secondary-btn ai-check-btn" id="saveBackupDirBtn" type="button">Change</button>
-            <button class="secondary-btn ai-check-btn" id="saveBackupDirReset" type="button" style="display: none;">Use default</button>
+            <button class="secondary-btn field-btn" id="saveBackupDirBtn" type="button">Change</button>
+            <button class="secondary-btn field-btn" id="saveBackupDirReset" type="button" style="display: none;">Use default</button>
           </div>
           <p class="setting-hint">Where "Back Up Saves" copies a game's save files. Each backup is a dated folder per game.</p>
         </div>

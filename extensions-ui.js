@@ -12,6 +12,7 @@ const EXT_REOPEN_KEY = 'glmReopenSettings';
 
 const extSettingsSections = new Map(); // section id -> { id, title, render, onOpen, el }
 const extDetailSections = new Map();   // section id -> { id, render, onClick, onChange, onInput }
+const extGenreActions = new Map();     // action id -> { id, render, onClick }
 const extDetailOpenListeners = new Set();
 const extOverlayStack = [];            // open glm overlays, last = top
 const extLoadedAssets = new Set();     // extension ids whose script/styles are in this page
@@ -82,6 +83,25 @@ function refreshExtensionDetailSlot() {
   const slot = document.getElementById('modalExtensions');
   const game = allGames.find(g => g.id === modalGameId);
   if (slot && game) slot.innerHTML = extensionDetailSlotHTML(game);
+  if (game) refreshModalGenres(game); // genre buttons from extensions (left alone while editing)
+}
+
+// ===================================
+// Genre row buttons (after "Edit genres" in the game panel)
+// ===================================
+
+/** Called by genresRowHTML() in renderer.js. */
+function extensionGenreActionsHTML(game) {
+  const view = glmGameView(game);
+  return [...extGenreActions.values()].map((action) => {
+    try {
+      const html = action.render(view);
+      return html ? `<span class="ext-genre-action" data-ext-genre-action="${escapeHtml(action.id)}">${html}</span>` : '';
+    } catch (err) {
+      extLog(action.id, 'genre action failed to render:', err);
+      return '';
+    }
+  }).join('');
 }
 
 /** Called by openGameDetail() in renderer.js. */
@@ -94,6 +114,22 @@ function extensionsOnGameDetailOpen(game) {
       console.error('onGameDetailOpen listener failed:', err);
     }
   }
+}
+
+function setupExtensionGenreActionEvents() {
+  modalContent.addEventListener('click', (e) => {
+    const wrapper = e.target.closest('[data-ext-genre-action]');
+    if (!wrapper) return;
+    const action = extGenreActions.get(wrapper.dataset.extGenreAction);
+    const game = allGames.find(g => g.id === modalGameId);
+    if (!action || typeof action.onClick !== 'function' || !game) return;
+    try {
+      const result = action.onClick(e, glmGameView(game));
+      if (result && typeof result.catch === 'function') result.catch(err => extLog(action.id, 'genre action failed:', err));
+    } catch (err) {
+      extLog(action.id, 'genre action failed:', err);
+    }
+  });
 }
 
 function setupExtensionDetailEvents() {
@@ -175,7 +211,7 @@ function glmUnregister(map, id) {
     if (!entry) return;
     map.delete(id);
     if (entry.el) entry.el.remove();
-    if (map === extDetailSections) refreshExtensionDetailSlot();
+    if (map === extDetailSections || map === extGenreActions) refreshExtensionDetailSlot();
   };
 }
 
@@ -215,7 +251,29 @@ window.glm = Object.freeze({
     return glmUnregister(extDetailSections, section.id);
   },
 
-  /** Re-render the extension sections of the open game panel (after async data arrives). */
+  /**
+   * Add a button (or any HTML) to the genres row of the game panel, after
+   * "Edit genres". render(game) returns HTML ('' for nothing) and runs every
+   * time the row renders; clicks inside it go to onClick(event, game).
+   * @param {{ id: string, render: (game: object) => string, onClick?: (event: MouseEvent, game: object) => void }} action
+   * @returns {() => void} unregister
+   */
+  registerGenreAction(action) {
+    if (!action || typeof action.id !== 'string' || typeof action.render !== 'function') {
+      throw new Error('registerGenreAction needs { id, render }');
+    }
+    if (extGenreActions.has(action.id)) throw new Error(`Genre action "${action.id}" already exists`);
+    extGenreActions.set(action.id, { ...action });
+    refreshExtensionDetailSlot();
+    return glmUnregister(extGenreActions, action.id);
+  },
+
+  /** The genres the app shows for a game: hand-edited, else Steam's, else a suggestion. */
+  effectiveGenres(game) {
+    return game ? [...effectiveGenres(game)] : [];
+  },
+
+  /** Re-render the extension sections and genre buttons of the open game panel (after async data arrives). */
   refreshGameDetail: refreshExtensionDetailSlot,
 
   /** cb(game) whenever a game's detail panel opens. Returns an unsubscribe function. */
@@ -422,6 +480,7 @@ function setupExtensionSettings() {
 
 document.addEventListener('DOMContentLoaded', async () => {
   setupExtensionDetailEvents();
+  setupExtensionGenreActionEvents();
   setupExtensionSettings();
 
   await refreshExtensionList();
