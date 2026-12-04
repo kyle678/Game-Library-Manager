@@ -1,29 +1,145 @@
 # Extensions
 
-Extensions add optional features to Game Library Manager. Each extension is a
-folder with a `manifest.json`, a Node script that runs in the main process, and
-optionally a script and stylesheet for the app window.
+This guide explains how Game Library Manager's extensions work and how to write
+one. It is checked against the code in:
+
+- `src/extensions/host.js`: the extension host in the main process (finding,
+  turning on and off, `ctx`, genre suggestions, the `glm-ext://` files).
+- `extensions-ui.js`: `window.glm` for page scripts, loading extension files into
+  the page, and **Settings → Extensions**.
+- `src/main.js` (section "Extensions") and `src/preload.js` (`window.api.ext`):
+  the IPC between them.
+
+## Contents
+
+1. [Overview](#overview)
+2. [Where extensions live](#where-extensions-live)
+3. [Lifecycle](#lifecycle)
+4. [manifest.json](#manifestjson)
+5. [Main script and `ctx`](#main-script-and-ctx)
+6. [Suggested genres](#suggested-genres)
+7. [Page script and `window.glm`](#page-script-and-windowglm)
+8. [How extension files reach the page](#how-extension-files-reach-the-page)
+9. [Saved data](#saved-data)
+10. [Packaging (bundled extensions)](#packaging-bundled-extensions)
+11. [Walkthrough: a small extension](#walkthrough-a-small-extension)
+12. [Installing, testing and debugging](#installing-testing-and-debugging)
+13. [The bundled extensions](#the-bundled-extensions)
+
+## Overview
+
+An extension adds an optional feature to the app. It is a folder with:
+
+- `manifest.json`: its id, name, version and files;
+- a **main script** (Node.js) that runs in Electron's main process: reading files,
+  starting programs, talking to the network, saving data;
+- optionally a **page script** and a **stylesheet** that run in the app window:
+  Settings sections, controls in a game's panel, overlays.
+
+The two halves talk through private IPC channels (`ctx.ipc` on the main side,
+`glm.invoke` / `glm.on` on the page side).
 
 > **Extensions are trusted local code.** There is no sandbox and no permission
-> system: the main script runs with full Node.js access, and the page script runs
-> inside the app window. Only install extensions you wrote or fully trust.
-> There is no extension store and no auto-update.
+> system. The main script has full Node.js access (files, processes, network),
+> and the page script runs inside the app window with the same access as the
+> app's own page code. Only install extensions you wrote or fully trust. There is
+> no extension store, no signing and no auto-update.
+
+What the host does give you: each extension's IPC channels and storage are kept
+apart from other extensions; listeners and handlers registered through `ctx` are
+removed when the extension turns off; a crash in `activate` turns the extension
+off and shows the error in Settings instead of breaking the app.
 
 ## Where extensions live
 
 | Kind | Folder | Default |
 | --- | --- | --- |
-| Bundled | `extensions/<id>/` in this repo (packed into the app) | off |
+| Bundled | `extensions/<id>/` in this repo, packed into the app | off |
 | Installed | `%APPDATA%\game-library-manager\extensions\<id>\` | off |
 
-The folder name must equal the extension's `id`. If the same id exists in both
-places, the installed copy is used. Turn extensions on and off in
-**Settings → Extensions**; that list also has **Install from folder…** (copies a
-folder with a valid manifest into the installed folder) and **Remove** (installed
-extensions only; their saved data is kept).
+- The folder name must equal the manifest's `id`; otherwise it shows in Settings
+  with an error and can't be turned on.
+- If the same id exists in both places, the **installed** copy is used (Settings
+  shows "Installed · replaces the bundled copy"). Removing the installed copy
+  brings the bundled one back, turned off.
+- Both folders are re-read whenever Settings → Extensions is shown, and when an
+  extension is turned on or off, installed or removed. A new folder dropped into
+  the installed folder shows up the next time Settings opens.
+- Which extensions are on is saved in the app's store (`config.json` in the app
+  data folder) under `extensions`: `{ "<id>": true }`. Every extension, bundled
+  ones included, is off until turned on in Settings (or by
+  [`enableIfLegacy`](#manifestjson)).
 
-Which extensions are on is saved in the app's store under `extensions`
-(`{ "<id>": true }`).
+**Settings → Extensions** lists every extension found, with its version, source
+and any error, and has:
+
+- a switch to turn each one on or off (takes effect right away);
+- **Install from folder…**: checks the folder's manifest, asks for
+  confirmation, then copies the folder (without `.git` and `node_modules/.cache`)
+  to the installed folder, replacing an installed copy with the same id. An
+  extension that was on is restarted with the new code;
+- **Remove** (installed extensions only): deletes the installed folder. Its saved
+  data is kept, so installing it again restores its settings.
+
+## Lifecycle
+
+### Startup
+
+1. The app creates the host before the window opens and reads both folders.
+2. For each bundled extension with `enableIfLegacy`, the one-time first-run check
+   runs (see [manifest.json](#manifestjson)).
+3. Every extension that is on is **activated**, one at a time.
+4. The window loads. The first game scan waits until step 3 is done, so the
+   first `games-scanned` event and the first game list the page gets already
+   include what extensions set up (e.g. suggested genres).
+5. `extensions-ui.js` asks for the list of extensions and adds the styles and
+   page script of each one that is running.
+
+### Activation (turning on)
+
+When an extension is turned on, at startup or from Settings:
+
+1. Bundled extensions with `legacyStoreKeys` copy those keys into their storage,
+   the first time only ([Saved data](#saved-data)).
+2. Cached copies of the extension's own modules are dropped, then its `main`
+   script is `require`d fresh. Turning an extension off and on again runs new
+   code, so you can edit and re-toggle while developing.
+3. `activate(ctx)` is called and awaited.
+4. If anything throws (or the returned promise rejects), the extension is turned
+   off again, cleanup runs, the error shows on its row in Settings, and the
+   switch stays off. Fix it and turn it on again.
+5. From Settings, the page then adds the extension's stylesheet and script.
+
+### Deactivation (turning off)
+
+When an extension is turned off in Settings, removed, replaced by an install, or
+restarted after a library import:
+
+1. `deactivate()` is called (if exported) and awaited, for at most **5 seconds**.
+   Errors are logged and ignored.
+2. Everything registered through `ctx` is undone, newest first: event listeners
+   (`ctx.on`), IPC handlers (`ctx.ipc.handle`), its [genre
+   suggestions](#suggested-genres), and every `ctx.onDispose` callback.
+3. Its modules are dropped from Node's cache. Its `glm-ext://` files stop being
+   served.
+4. In the window: if the extension's page script or stylesheet was loaded, the
+   window **reloads** (page code can't be taken out cleanly) and Settings opens
+   again at Extensions. Its page script simply isn't loaded after the reload.
+
+**Your `deactivate()` must stop everything `ctx` doesn't know about:** child
+processes, timers and intervals, sockets and servers, file watchers, pending
+network requests (use an `AbortController`), and anything else that would keep
+running or call back into `ctx` later. After `deactivate()`, treat `ctx` as dead:
+`ctx.ipc.send` is ignored and `ctx.genres` calls do nothing, but storage writes
+would still happen. Async work that finishes late should check it is still
+current (both bundled extensions keep a module-level `ctx` and set it to `null`
+in `deactivate()`).
+
+### Quit
+
+On quit the host emits `app-quit`, then calls every running extension's
+`deactivate()` straight away (without changing which are on). Synchronous cleanup
+is finished before the app exits; don't rely on async work finishing.
 
 ## manifest.json
 
@@ -42,29 +158,33 @@ Which extensions are on is saved in the app's store under `extensions`
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `id` | yes | `a-z`, `0-9` and `-`. Must match the folder name. |
+| `id` | yes | `a-z`, `0-9` and `-`, starting with a letter or digit, at most 64 characters. Must match the folder name. Also names the extension's storage, data folder, IPC namespace and `glm-ext://` host. |
 | `name` | yes | Shown in Settings. |
-| `version` | yes | Any string; shown in Settings and used to bust the page's cache. |
+| `version` | yes | Any non-empty string. Shown in Settings and added to the page-file URLs (`?v=<version>`), so changing it makes the window load fresh copies. |
 | `description` | no | Shown in Settings. |
-| `apiVersion` | yes | Must be `1`. |
-| `main` | yes | Node script for the main process (relative path inside the folder). |
-| `renderer` | no | Script loaded into the app window after the app's own scripts. |
-| `styles` | no | CSS loaded into the app window. |
-| `legacyStoreKeys` | no | Bundled extensions only: app store keys copied into the extension's storage the first time it runs (used when a built-in feature becomes an extension). |
+| `apiVersion` | yes | Must be `1`. Any other value is an error ("Needs extension API version …"). |
+| `main` | yes | Node script for the main process, relative to the folder. |
+| `renderer` | no | Page script, loaded after the app's own scripts. |
+| `styles` | no | Stylesheet loaded into the app window. |
+| `legacyStoreKeys` | no | Bundled extensions only. App store keys copied into the extension's storage the first time it is activated, when a built-in feature becomes an extension. See [Saved data](#saved-data). |
+| `enableIfLegacy` | no | Bundled extensions only. An app store key, optionally followed by a path inside it, e.g. `"aiGenreSettings.enabled"`. On startup, if the extension has no storage yet (it has never run) and is off, and that value is exactly `true`, the extension is turned on once, so a built-in feature the user had on doesn't vanish when it becomes an extension. Once the extension has run, it has storage and this check never applies again, so the user's later choice stands. |
 
-## Main script
+`main`, `renderer` and `styles` must name files inside the extension folder.
+An invalid manifest (bad JSON, missing or wrong fields, a missing file) shows in
+Settings as an error and the extension can't be turned on.
 
-The `main` script exports `activate(ctx)` and, optionally, `deactivate()`. Both
-may be `async`. `deactivate()` must stop everything the extension started that
-`ctx` doesn't track: child processes, timers, sockets, file watchers.
-Listeners and IPC handlers registered through `ctx` are removed automatically.
-Extensions are turned on and off while the app runs, so `activate` can be called
-again later in the same process (the module is loaded fresh each time).
+## Main script and `ctx`
+
+The `main` script is a CommonJS module that exports `activate(ctx)` and,
+optionally, `deactivate()`. Both may be `async`. Keep state in module variables;
+a fresh copy of the module is loaded on every activation.
 
 ```js
+let ctx = null;
 let timer = null;
 
-function activate(ctx) {
+function activate(context) {
+  ctx = context;
   ctx.ipc.handle('hello', (name) => `Hello ${name}`);
   ctx.on('game-launched', (game) => ctx.log.info('Launched', game.name));
   timer = setInterval(() => ctx.ipc.send('tick', Date.now()), 60000);
@@ -72,84 +192,394 @@ function activate(ctx) {
 
 function deactivate() {
   clearInterval(timer);
+  ctx = null;
 }
 
 module.exports = { activate, deactivate };
 ```
 
-### `ctx`
+### `ctx` reference
+
+`ctx` and its sub-objects are frozen.
+
+**Identity and paths**
 
 | Member | Description |
 | --- | --- |
-| `ctx.id`, `ctx.version`, `ctx.apiVersion` | The extension's id and version, and the host's API version. |
-| `ctx.extensionPath` | The extension's folder. For a bundled extension in an installed build this is inside `app.asar`: `fs` can read it, but outside programs can't. |
-| `ctx.dataPath` | `%APPDATA%\game-library-manager\extension-data\<id>`, a writable folder for this extension. Not created until you call `ctx.ensureDataPath()` (which returns it). |
-| `ctx.storage.get(key, fallback)` / `.set(key, value)` / `.delete(key)` / `.getAll()` | JSON values saved in the app's store under the single key `ext:<id>`. Kept when the extension is removed. |
-| `ctx.games.list()` / `ctx.games.get(id)` | Read-only (frozen) copies of the games from the last scan. A game's `id` is its folder path. |
-| `ctx.on(event, listener)` | Returns an unsubscribe function. Events: `'games-scanned'` (array of games), `'game-launched'` (the game, plus `launchedWith`: the exe path or `'steam'`), `'app-quit'`. |
-| `ctx.ipc.handle(channel, fn)` | Answers `window.api.ext.invoke(id, channel, ...args)` from the page. `fn(...args)` may return a value or a promise. |
-| `ctx.ipc.send(channel, payload)` | Delivers to `window.api.ext.on(id, channel, cb)` in the page. |
+| `ctx.id`, `ctx.version` | The extension's id and version (from the manifest). |
+| `ctx.apiVersion` | The host's API version (`1`). |
+| `ctx.extensionPath` | The extension's folder. For a bundled extension in an installed build this is inside `app.asar`: Node's `fs` can read it, outside programs can't (see [Packaging](#packaging-bundled-extensions)). Never write here. |
+| `ctx.dataPath` | `%APPDATA%\game-library-manager\extension-data\<id>`, a writable folder for this extension (helpers, caches, logs). Not created until you call `ctx.ensureDataPath()`. Kept when the extension is removed. |
+| `ctx.ensureDataPath()` | Creates `ctx.dataPath` if needed and returns it. |
+
+**Storage**: small JSON settings and data, saved in the app's store under the
+single key `ext:<id>` (see [Saved data](#saved-data)).
+
+| Member | Description |
+| --- | --- |
+| `ctx.storage.get(key, fallback)` | A copy of the saved value, or `fallback` if the key isn't set. Changing the copy changes nothing until you `set` it. |
+| `ctx.storage.set(key, value)` | Save a JSON value (no functions, `undefined`, `Map`s or class instances). Written to disk right away. |
+| `ctx.storage.delete(key)` | Remove a key. |
+| `ctx.storage.getAll()` | A copy of everything saved, as an object. |
+
+Each call reads or rewrites the whole `ext:<id>` object, so keep it small (a
+few MB at most) and put big data in files under `ctx.dataPath`.
+
+**Games**
+
+| Member | Description |
+| --- | --- |
+| `ctx.games.list()` | Deep-frozen copies of all games from the last scan (empty before the first scan). |
+| `ctx.games.get(id)` | One game, or `null`. A game's `id` is its folder path. |
+
+Game fields: `id`, `name` (as scanned), `folderName`, `path`, `source`
+(`'steam'` or `'folder'`), `appid` (Steam games, else `null`), `executables`
+(full paths, best first), `genres` (Steam's genres, may be empty), `folderSize`
+(bytes or `null`), `lastPlayed`, `library` / `libraryLabel` (the library folder
+it came from), `launchTarget` (exe path, `'steam'` or `null`), `playtime`
+(`{ totalMs, sessions, lastPlayed, … }`), cover fields, and the user's own edits:
+`customName` (string or `null`) and `customGenres` (array, or `null` when the user
+hasn't set genres by hand). Read only the fields you need; others may change.
+
+**Events**: `ctx.on(event, listener)` subscribes and returns an unsubscribe
+function. Listeners are removed automatically on deactivation. A listener that
+throws or rejects is logged and doesn't affect others.
+
+| Event | Payload | When |
+| --- | --- | --- |
+| `'games-scanned'` | Array of games (as `ctx.games.list()`) | After every scan: the first one at startup and every rescan. An extension turned on later should also read `ctx.games.list()` in `activate`. |
+| `'game-launched'` | The game, plus `launchedWith` (the exe path or `'steam'`) | After a game starts from the app or a desktop shortcut. This copy has no `customName` / `customGenres`. |
+| `'app-quit'` | none | Just before extensions are turned off on quit. |
+
+**IPC with the page script.** Channels are private to the extension: another
+extension can't call or receive them.
+
+| Member | Description |
+| --- | --- |
+| `ctx.ipc.handle(channel, fn)` | Answer `glm.invoke(id, channel, ...args)` from the page. `fn(...args)` may return a value or a promise; the page gets the result (structured-clone: plain data only). If `fn` throws, the page's promise rejects. Registering the same channel again replaces the handler. |
+| `ctx.ipc.send(channel, payload)` | Deliver `payload` to `glm.on(id, channel, cb)` listeners in the page. Ignored after the extension is turned off. Not queued: a message sent while the window is loading or reloading is lost, so the page should also ask for current state with `glm.invoke` when its script starts. |
+
+Calling a channel with no handler, or an extension that isn't running, rejects
+the page's promise with an error.
+
+**Genres**: see [Suggested genres](#suggested-genres).
+
+| Member | Description |
+| --- | --- |
+| `ctx.genres.suggest(gameId, { genres, source, notAGame? })` | Suggest genres for a game. |
+| `ctx.genres.clear(gameId)` | Remove this extension's suggestion for a game. |
+| `ctx.genres.clearAll()` | Remove all of this extension's suggestions. |
+| `ctx.genres.steam` | Steam's genre names (frozen array), e.g. to make suggestions match Steam's. |
+
+**Cleanup and logging**
+
+| Member | Description |
+| --- | --- |
 | `ctx.onDispose(fn)` | Run `fn` when the extension is turned off, after `deactivate()`. |
-| `ctx.log.info / warn / error` | Console output prefixed with `[ext:<id>]`. |
+| `ctx.log.info / warn / error(...args)` | Console output prefixed with `[ext:<id>]`. |
 
-Channels are private to the extension: another extension can't call or receive them.
+## Suggested genres
 
-## Page script (`window.glm`)
+Genres belong to the app: Steam genres from the scan, and genres the user sets
+with **✎ Edit genres** in a game's panel. An extension can add *suggested*
+genres for games. The app shows one genre list per game, the first of these that
+exists, and uses the same list for the genre filter and "Uncategorized":
 
-The `renderer` script is a classic script that runs once when the extension is
-turned on (or when the app starts with it on). Use only `window.glm` and
-`window.api.ext`, not the app's own globals, which may change. Wrapping the
-script in `(() => { ... })()` keeps its variables private.
+1. genres the user set by hand (`customGenres`),
+2. else Steam's genres (`genres`, when not empty),
+3. else a suggestion from an extension. If several extensions suggest genres for
+   the same game, the one whose id sorts first wins.
 
-The page's Content Security Policy only allows scripts and styles from the app
-and from `glm-ext://`, which serves files from the extension folders of
-extensions that are on. Inline `<script>` and `eval` don't work; inline
-`style="..."` attributes do.
+`ctx.genres.suggest(gameId, suggestion)`:
 
-When an extension is turned off, the app reloads the window to take its UI out.
+- `genres`: array of strings. Trimmed, at most 40 characters each, duplicates
+  dropped, at most 20. An empty array is allowed: the game shows "No genres", but
+  the suggestion still exists, so page code can tell "answered" from "never asked".
+- `source`: required, non-empty (at most 100 characters). Shown as
+  "(suggested by *source*)" after the genres.
+- `notAGame: true` means the program isn't a game (a launcher, a tool). The app
+  shows "(*source* thinks this isn't a game)" and a **◌ Hide it** button.
+- Throws if `genres` isn't an array or `source` is empty.
+
+Suggestions live **in memory only**, per extension, and exist only while the
+extension is on. Turning it off removes them from the app right away. Save them
+yourself (e.g. in `ctx.storage`) and suggest them again in `activate()`; this
+needs no rescan. They can be set for any game id, also before the first scan, and
+are kept across rescans. Changes reach the window in one batch per tick, so
+restoring hundreds of saved suggestions in a loop is fine.
+
+In the page, each game has `genreSuggestion`: `{ genres, source, notAGame,
+extensionId }` for the suggestion the app uses, or `null`. Use
+[`glm.registerGenreAction`](#windowglm-reference) to add a button (like "✦ Ask
+AI") to the genres row.
+
+## Page script and `window.glm`
+
+The `renderer` script is a classic script (not a module) that runs once when the
+extension is turned on, or when the window loads with it on. Use only
+`window.glm` and `window.api.ext`, not the app's own globals, which may change.
+Wrap the script in `(() => { ... })()` to keep its variables private. There is
+no "page deactivate": when the extension is turned off the window reloads.
+
+### `window.glm` reference
 
 | Member | Description |
 | --- | --- |
 | `glm.apiVersion` | `1` |
-| `glm.registerSettingsSection({ id, title, render(el), onOpen?(el) })` | Adds a group to Settings (above Accent Color). `render` fills `el` once; `onOpen` runs each time Settings opens. Returns an unregister function. |
-| `glm.registerGameDetailSection({ id, render(game), onClick?, onChange?, onInput? })` | Adds a section to the game panel, under the Launch button. `render(game)` returns an HTML string (`''` for nothing) and runs every time the panel renders. `onClick(event, game)` etc. receive events from inside the section. Returns an unregister function. |
-| `glm.refreshGameDetail()` | Re-render the extension sections of the open game panel, e.g. after async data arrives. |
+| `glm.registerSettingsSection({ id, title, render(el), onOpen?(el) })` | Adds a group to Settings, after **Game Folders** and above **Accent Color**, titled `title`. `render(el)` fills `el` once, when registered. `onOpen(el)` runs each time Settings opens, and right away if Settings is already open. Returns an unregister function. Ids must be unique per page. |
+| `glm.registerGameDetailSection({ id, render(game), onClick?, onChange?, onInput? })` | Adds a section to the game panel, in the slot under the Launch button. `render(game)` returns an HTML string (`''` for nothing) and runs every time the panel renders. `onClick(event, game)`, `onChange(…)` and `onInput(…)` receive those events from inside the section. Returns an unregister function. |
+| `glm.registerGenreAction({ id, render(game), onClick? })` | Adds a button (or any HTML) to the genres row of the game panel, after **✎ Edit genres**. `render(game)` returns an HTML string (`''` for nothing) and runs every time the row renders. `onClick(event, game)` receives clicks inside it. The row isn't re-rendered while the user is editing genres. Returns an unregister function. |
+| `glm.refreshGameDetail()` | Re-render the open game panel's extension sections and genre-row buttons, e.g. after async data arrives or your state changes. |
 | `glm.onGameDetailOpen(cb)` | `cb(game)` whenever a game's panel opens. Returns an unsubscribe function. |
-| `glm.openOverlay({ html, className?, onClose? })` | Opens a modal over everything (Settings included) and returns `{ element, body, close() }`. `html` goes into `body`. Escape closes the top overlay only; so do its × button and a click on the backdrop. `onClose` runs however it was closed. |
-| `glm.notify(message, type?)` | Toast. `type` is `'info'`, `'success'` or `'error'`. |
-| `glm.escapeHtml(value)` | Escape text for HTML. Use it for anything you put into `render` output. |
-| `glm.getGame(id)` / `glm.getGames()` | Read-only copies of games as the page knows them, with a `displayName` field. |
+| `glm.openOverlay({ html, className?, onClose? })` | Opens a modal above everything, Settings included, and returns `{ element, body, close() }`. `html` goes into `body`; `className` is added to the inner `.modal`. Closed by its × button, a click on the backdrop, **Escape** (closes only the top overlay, not Settings or the game panel under it) or `close()`. `onClose` runs once, however it was closed. |
+| `glm.notify(message, type?)` | Shows a toast. `type` is `'info'` (default), `'success'` or `'error'`. |
+| `glm.escapeHtml(value)` | Escapes text for HTML. Use it for every value you put into `render` output or `innerHTML`. |
+| `glm.getGame(id)` / `glm.getGames()` | Frozen (shallow) copies of games as the page knows them: the fields listed under [`ctx.games`](#ctx-reference) plus `displayName` and `genreSuggestion`. |
 | `glm.currentGameId()` | Id of the game whose panel is open, or `null`. |
-| `glm.displayName(game)` | The name the app shows for a game. |
-| `glm.invoke(id, channel, ...args)` / `glm.on(id, channel, cb)` | Same as `window.api.ext.invoke` / `.on`. |
+| `glm.displayName(game)` | The name the app shows for a game: the user's custom name, else the scanned name. |
+| `glm.effectiveGenres(game)` | The genres the app shows for a game (hand-edited, else Steam, else suggested). |
+| `glm.invoke(id, channel, ...args)` | Calls `ctx.ipc.handle(channel)` in the main script; returns a promise. Same as `window.api.ext.invoke`. |
+| `glm.on(id, channel, cb)` | Listens for `ctx.ipc.send(channel, payload)`; returns an unsubscribe function. Same as `window.api.ext.on`. |
 
-Useful app CSS classes: `setting-hint`, `toggle-row`, `secondary-btn`,
-`primary-btn`, `link-btn`, `action-btn secondary small`, `backup-row`. Colors are
-CSS variables such as `--accent`, `--text-primary`, `--text-secondary`,
-`--bg-primary`, `--border-color`.
+The `game` passed to `render` and event callbacks is one of these frozen views.
+Errors thrown by your callbacks are logged to the window's console (mostly
+prefixed `[ext:<id>]`) and the rest of the page keeps working.
 
-## Example
+Inline handlers (`onclick="…"`) don't work (see below); attach listeners in
+`render(el)` for Settings sections, or use the `onClick` / `onChange` / `onInput`
+callbacks for game panel sections and genre actions. Give elements ids or data
+attributes prefixed with your extension id, so they don't clash with the app's.
 
-`renderer.js` for an extension that shows the folder size from its main script:
+Useful app CSS classes: `setting-hint` (small grey text; add `error` or `ok` for
+red or green), `toggle-row` (checkbox with a label), `secondary-btn`, `primary-btn`,
+`link-btn`, `action-btn secondary small`, `backup-row` (a row of buttons),
+`secondary-btn field-btn` (small button beside a field). Colors are CSS variables
+such as `--accent`, `--text-primary`, `--text-secondary`, `--text-muted`,
+`--bg-primary`, `--bg-tertiary`, `--border-color`. Settings sections get the
+classes `setting-group ext-settings-section`; text inputs and selects inside are
+styled like the app's own.
+
+## How extension files reach the page
+
+- The main process serves the files of **running** extensions under a private URL
+  scheme: `glm-ext://<id>/<path inside the folder>`. Paths outside the folder,
+  and extensions that aren't running, get a 404. Content types come from the
+  file extension (`.js`, `.css`, `.json`, images, `.woff2`).
+- `extensions-ui.js` adds `<link rel="stylesheet">` for `styles` and
+  `<script>` for `renderer`, with `?v=<version>` added, so a new version isn't
+  served from cache. While developing, a window reload (turning the extension off
+  reloads the window) also picks up changes.
+- The page's Content Security Policy is
+  `default-src 'self'; script-src 'self' glm-ext:; style-src 'self' 'unsafe-inline' glm-ext:; img-src 'self' data:`.
+  So: scripts only from the app and `glm-ext://` (no inline `<script>`, no
+  `eval`, no inline event attributes); styles from the app, `glm-ext://`, and
+  inline `style="…"` attributes; images only from the app or `data:` URLs (to
+  show an image from your folder, read it in the main script and send a `data:`
+  URL). The page can't fetch the network; do that in the main script.
+- Extension stylesheets load after `styles.css`, so equal-specificity rules in
+  them win. Prefix your class names (e.g. `ai-…`, `pad-…`) to avoid touching the
+  app's own elements.
+
+## Saved data
+
+| What | Where |
+| --- | --- |
+| Which extensions are on | App store key `extensions` (`{ "<id>": true }`) |
+| `ctx.storage` | App store key `ext:<id>` (an object of your keys) |
+| Files | `ctx.dataPath` = `%APPDATA%\game-library-manager\extension-data\<id>\` |
+
+The app store is `%APPDATA%\game-library-manager\config.json` (electron-store).
+Storage and the data folder are kept when an extension is turned off or removed.
+
+**Migrating from built-in features (`legacyStoreKeys`).** When a built-in feature
+becomes a bundled extension, list the old store keys in `legacyStoreKeys`. The
+first time the extension is activated (when `ext:<id>` doesn't exist yet), each
+listed key that exists is copied into its storage under the same name, e.g. the
+old `aiGenreCache` key becomes `ctx.storage.get('aiGenreCache')`. The old keys
+are left in place so an older app version still finds them, and are never read
+again. Combine with `enableIfLegacy` if the feature had an on/off setting.
+
+**Library export and import** (Settings → Library Data):
+
+- Export includes the storage (`ext:<id>`) of every extension found in either
+  folder, on or not, under `extensionData`. Not included: which extensions are
+  on, files in `ctx.dataPath`, and storage left behind by extensions that are no
+  longer in either folder.
+- Import replaces the storage of each extension the backup has data for and
+  leaves other extensions' storage alone. Running extensions whose data was
+  replaced are restarted (deactivated and activated) so they use it.
+- Backups from before AI genre detection became an extension have top-level
+  `aiGenreSettings` / `aiGenreCache`; import puts them into the `ai-genres`
+  extension's storage (`src/library-backup.js`).
+- Imported data may come from an older version of your extension, or be edited
+  by hand. Check what you read from storage and fall back to defaults.
+
+## Packaging (bundled extensions)
+
+- `package.json` `build.files` includes `extensions/**/*` (except this README),
+  so `npm run build` packs every bundled extension into `app.asar`. Nothing else
+  is needed for plain JS, CSS and JSON files.
+- Inside an installed build, `ctx.extensionPath` is inside `app.asar`. Electron
+  lets Node's `fs` and `require` read from it, but **other programs can't**:
+  `child_process` can't run an `.exe` from there, and a compiler can't read a
+  source file there. Either copy the file to `ctx.dataPath` first (the controller
+  does this with `pad-helper.cs` before compiling it), or add it to
+  `build.asarUnpack` in `package.json` so it's unpacked to
+  `app.asar.unpacked/extensions/<id>/…` (then replace `app.asar` with
+  `app.asar.unpacked` in the path). No bundled extension uses `asarUnpack` today.
+- Never write into `ctx.extensionPath`; it's read-only in installed builds.
+- Installed extensions (in `%APPDATA%`) are plain folders and have none of these
+  limits.
+- After a build, check that the files are there:
+  `npx asar list "dist/win-unpacked/resources/app.asar" | findstr extensions`.
+
+## Walkthrough: a small extension
+
+An extension that shows a game folder's size in the game panel.
+
+`folder-size/manifest.json`:
+
+```json
+{
+  "id": "folder-size",
+  "name": "Folder Size",
+  "version": "1.0.0",
+  "description": "Shows the game folder's size in the game panel.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js"
+}
+```
+
+`folder-size/main.js`, which measures the folder in the main process:
+
+```js
+const fs = require('fs');
+const path = require('path');
+
+let ctx = null;
+
+async function folderSize(dir) {
+  let total = 0;
+  for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) total += await folderSize(full);
+    else if (entry.isFile()) total += (await fs.promises.stat(full)).size;
+  }
+  return total;
+}
+
+function activate(context) {
+  ctx = context;
+  ctx.ipc.handle('size', async (gameId) => {
+    const game = ctx.games.get(gameId); // only act on games the app scanned
+    if (!game) return null;
+    const bytes = await folderSize(game.path);
+    return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  });
+}
+
+function deactivate() {
+  ctx = null;
+}
+
+module.exports = { activate, deactivate };
+```
+
+`folder-size/renderer.js`, which shows it under the Launch button:
 
 ```js
 (() => {
+  const glm = window.glm;
   const sizes = new Map();
-  window.glm.registerGameDetailSection({
+
+  glm.registerGameDetailSection({
     id: 'folder-size',
     render: (game) => sizes.has(game.id)
-      ? `<p class="setting-hint">Folder: ${window.glm.escapeHtml(sizes.get(game.id))}</p>`
+      ? `<p class="setting-hint">Folder: ${glm.escapeHtml(sizes.get(game.id))}</p>`
       : '',
   });
-  window.glm.onGameDetailOpen(async (game) => {
-    sizes.set(game.id, await window.glm.invoke('folder-size', 'size', game.id));
-    if (window.glm.currentGameId() === game.id) window.glm.refreshGameDetail();
+
+  glm.onGameDetailOpen(async (game) => {
+    if (sizes.has(game.id)) return;
+    sizes.set(game.id, await glm.invoke('folder-size', 'size', game.id));
+    if (glm.currentGameId() === game.id) glm.refreshGameDetail();
   });
 })();
 ```
 
-## Bundled extensions
+Things to notice: the main script checks the game id against `ctx.games`
+instead of trusting a path from the page; the page escapes what it renders; the
+page asks for data when a panel opens and re-renders when it arrives.
 
-- `controller/`: play keyboard-and-mouse games with a PS4 or XInput controller.
-  Its C# helper (`pad-helper.cs`) is copied out of the app and compiled with the
-  .NET Framework's `csc.exe` into its data folder on first use.
+## Installing, testing and debugging
+
+**Run from source.** `npm install`, then `npm start` (or `npm run dev`, which
+also opens DevTools). Run it from a terminal: main-process output, including
+`ctx.log` (`[ext:<id>] …`) and the host's own lines (`Extension <id> 1.0.0
+activated (bundled)`, activation errors with stack traces), is printed there.
+
+**Install your extension.** Either:
+
+- put the folder in `%APPDATA%\game-library-manager\extensions\<id>\` and open
+  Settings → Extensions; or
+- use **Install from folder…** in Settings, which copies the folder. Install
+  again after each change, or work directly in the installed folder.
+
+Then turn it on with its switch. Bundled extensions are developed in
+`extensions/<id>/` in the repo and work the same way.
+
+**Reload code.** Turn the extension off and on: the main script is loaded fresh
+and the window reloads. Changing `version` also forces fresh page files. Changes
+to the app itself need an app restart.
+
+**Debug the page side.** Open DevTools (`npm run dev`, or **View → Toggle Developer
+Tools** / Ctrl+Shift+I). Errors from your callbacks are logged as `[ext:<id>]`; a
+page script that fails to load logs `could not load glm-ext://…`. You can call
+`glm.invoke('<id>', '<channel>', …)` from the console to test handlers.
+
+**Check the off state.** Turn the extension off and make sure nothing of it is
+left: no UI after the reload, no processes or timers (check Task Manager for
+helper programs), no more log output.
+
+**Your data during testing.** Running from source uses the same data folder as
+the installed app (`%APPDATA%\game-library-manager`). Back up `config.json` if
+you're testing migrations or imports.
+
+## The bundled extensions
+
+Read these as complete examples.
+
+### `controller/`: Controller as Keyboard & Mouse
+
+Play keyboard-and-mouse games with a PS4 (DualShock 4) or XInput controller.
+
+- `main.js`: settings and per-game choices in storage (`controller`,
+  `controllerGames`, taken over from the app's old keys with `legacyStoreKeys`);
+  starts the helper only while a ticked game exists or the layout editor is
+  open; pushes status to the page with `ctx.ipc.send`; follows `games-scanned`.
+- `mapper.js`: copies `pad-helper.cs` out of the app into `ctx.dataPath`,
+  compiles it with the .NET Framework's `csc.exe`, runs it as a child process
+  and stops it in `deactivate()`.
+- `renderer.js`: a Settings section, a per-game checkbox in the game panel
+  (`registerGameDetailSection`), and a layout editor in `glm.openOverlay`.
+- Shows: child processes and cleanup, files that must leave `app.asar`, overlays.
+
+### `ai-genres/`: AI Genre Detection
+
+Suggests genres for games without Steam or hand-edited genres, using a local
+Ollama model. Requests only go to this PC or a private-network address.
+
+- `main.js`: settings (`aiGenreSettings`) and saved answers (`aiGenreCache`) in
+  storage, taken over with `legacyStoreKeys`; turned on once by `enableIfLegacy`
+  for users who had the built-in detection on. In `activate()` it suggests every
+  saved answer with `ctx.genres.suggest` (no model calls); after each scan it
+  asks the model about games with no Steam, hand-edited or saved genres, one at a
+  time; aborts requests in `deactivate()`.
+- `ollama.js`: endpoint handling, the local-network check, model list, and the
+  classification request (answers limited to `ctx.genres.steam`).
+- `renderer.js`: the Settings section (on/off, Ollama address, model list with
+  "↻ Check", status), saved as soon as a field changes, and the "✦ Ask AI" button
+  via `glm.registerGenreAction`.
+- Shows: the suggested-genres API, legacy migration, network work in the main
+  script, cancelling async work on deactivate.
