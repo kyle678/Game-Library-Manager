@@ -417,6 +417,7 @@ function openSettings() {
   loadAiSettingsForm();
   loadSaveBackupDir();
   settingsOverlay.style.display = 'flex';
+  extensionsOnSettingsOpen();
 }
 
 // ===================================
@@ -1042,7 +1043,7 @@ function openGameDetail(game) {
   if (!modalSaves || modalSaves.gameId !== game.id) modalSaves = null;
   renderGameDetail(game);
   loadModalSaves(game);
-  loadModalController(game);
+  extensionsOnGameDetailOpen(game);
   detailPanel.style.display = 'block';
   detailPanel.scrollTop = 0;
   markSelectedCard();
@@ -1125,7 +1126,7 @@ function renderGameDetail(game) {
         ${game.hasUninstaller ? `<button class="action-btn danger" data-action="uninstall">✕ Uninstall</button>` : ''}
       </div>
 
-      <div class="game-detail-controller" id="modalController">${controllerSectionHTML(game)}</div>
+      <div class="game-detail-ext" id="modalExtensions">${extensionDetailSlotHTML(game)}</div>
 
       <div class="game-detail-stats">
         <div class="stat-card">

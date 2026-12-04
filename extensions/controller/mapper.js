@@ -2,7 +2,7 @@
  * Controller compatibility layer: lets a PS4 controller (or any XInput pad)
  * play keyboard-and-mouse games.
  *
- * The work is done by a small C# helper (src/controller/pad-helper.cs), built
+ * The work is done by a small C# helper (pad-helper.cs, next to this file), built
  * with the C# compiler that ships with Windows and run as a child process. This
  * module builds it, starts it, and tells it which layout to use for which game
  * folder. The helper only sends input while one of those games is the window in
@@ -24,7 +24,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const HELPER_SOURCE = path.join(__dirname, 'controller', 'pad-helper.cs');
+const HELPER_SOURCE = path.join(__dirname, 'pad-helper.cs');
 
 const BUTTONS = [
   ['cross', 'Cross ✕'], ['circle', 'Circle ○'], ['square', 'Square □'], ['triangle', 'Triangle △'],
@@ -160,7 +160,8 @@ function compilerPath() {
 
 /**
  * Build the helper into `dir` (once per version of its source) and return the exe path.
- * The source is copied out first because the compiler can't read from inside the app's asar archive.
+ * The source is copied out first because the compiler can't read from inside the app's asar archive
+ * (bundled extensions are packed into it).
  */
 function buildHelper(dir) {
   return new Promise((resolve, reject) => {
@@ -219,9 +220,11 @@ class ControllerMapper {
    * @param {string} helperDir folder to build the helper into (the app's user data folder)
    * @param {(status: object) => void} onStatus connection / active game / error changes
    * @param {(state: object) => void} onState live controller state while monitoring
+   * @param {{ info: Function, error: Function }} [log]
    */
-  constructor(helperDir, onStatus, onState) {
+  constructor(helperDir, onStatus, onState, log = console) {
     this.helperDir = helperDir;
+    this.log = log;
     this.onStatus = onStatus;
     this.onState = onState;
     this.child = null;
@@ -249,7 +252,7 @@ class ControllerMapper {
         if (!this.wanted) return;
         this._spawn(exe);
       } catch (err) {
-        console.error('Controller helper:', err.message);
+        this.log.error('Controller helper:', err.message);
         this._setStatus({ running: false, error: err.message });
       } finally {
         this.starting = null;
@@ -284,10 +287,10 @@ class ControllerMapper {
         buffered = buffered.slice(nl + 1);
       }
     });
-    child.stderr.on('data', (chunk) => console.error('Controller helper:', String(chunk).trim()));
+    child.stderr.on('data', (chunk) => this.log.error('Controller helper:', String(chunk).trim()));
     child.stdin.on('error', () => { /* helper exited; handled below */ });
     child.on('error', (err) => {
-      console.error('Controller helper failed to start:', err.message);
+      this.log.error('Controller helper failed to start:', err.message);
       this._setStatus({ error: err.message });
     });
     child.on('exit', (code) => {
@@ -295,7 +298,7 @@ class ControllerMapper {
       this.child = null;
       this._setStatus({ running: false, device: 'none', activeDir: '', elevated: false });
       if (!this.wanted) return;
-      console.error(`Controller helper exited (${code}); restarting`);
+      this.log.error(`Controller helper exited (${code}); restarting`);
       clearTimeout(this.restartTimer);
       this.restartTimer = setTimeout(() => this.start(), this.restartDelay);
       this.restartDelay = Math.min(this.restartDelay * 2, 30000);
@@ -324,7 +327,7 @@ class ControllerMapper {
         break;
       }
       case 'error':
-        console.error('Controller helper:', f.join(' '));
+        this.log.error('Controller helper:', f.join(' '));
         break;
     }
   }

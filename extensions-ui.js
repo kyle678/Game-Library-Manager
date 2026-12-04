@@ -1,0 +1,439 @@
+// ===================================
+// Extensions - the window.glm API for extension scripts, loading them, and
+// Settings → Extensions. Loaded after renderer.js and uses its helpers
+// (escapeHtml, showNotification, displayName, allGames, modalGameId, ...).
+//
+// Extensions are trusted local code: their scripts run in this page with the
+// same access as the app's own code. See extensions/README.md.
+// ===================================
+
+const GLM_API_VERSION = 1;
+const EXT_REOPEN_KEY = 'glmReopenSettings';
+
+const extSettingsSections = new Map(); // section id -> { id, title, render, onOpen, el }
+const extDetailSections = new Map();   // section id -> { id, render, onClick, onChange, onInput }
+const extDetailOpenListeners = new Set();
+const extOverlayStack = [];            // open glm overlays, last = top
+const extLoadedAssets = new Set();     // extension ids whose script/styles are in this page
+let extList = [];
+
+function extLog(id, ...args) {
+  console.error(`[ext:${id}]`, ...args);
+}
+
+// ===================================
+// Settings sections
+// ===================================
+
+function mountExtSettingsSection(section) {
+  const container = document.getElementById('extSettingsSections');
+  if (!container) return;
+  const el = document.createElement('div');
+  el.className = 'setting-group ext-settings-section';
+  el.dataset.extSection = section.id;
+  el.innerHTML = `<label>${escapeHtml(section.title)}</label><div class="ext-settings-body"></div>`;
+  container.appendChild(el);
+  section.el = el;
+  section.body = el.querySelector('.ext-settings-body');
+  try {
+    section.render(section.body);
+  } catch (err) {
+    extLog(section.id, 'settings section failed to render:', err);
+  }
+}
+
+function openExtSettingsSection(section) {
+  if (typeof section.onOpen !== 'function' || !section.body) return;
+  try {
+    const result = section.onOpen(section.body);
+    if (result && typeof result.catch === 'function') result.catch(err => extLog(section.id, 'onOpen failed:', err));
+  } catch (err) {
+    extLog(section.id, 'onOpen failed:', err);
+  }
+}
+
+/** Called by openSettings() in renderer.js. */
+function extensionsOnSettingsOpen() {
+  for (const section of extSettingsSections.values()) openExtSettingsSection(section);
+  renderExtensionList();
+  refreshExtensionList();
+}
+
+// ===================================
+// Game detail sections (slot under the Launch button)
+// ===================================
+
+function extDetailSectionHTML(section, game) {
+  try {
+    const html = section.render(game);
+    return html ? `<div class="ext-detail-section" data-ext-section="${escapeHtml(section.id)}">${html}</div>` : '';
+  } catch (err) {
+    extLog(section.id, 'game detail section failed to render:', err);
+    return '';
+  }
+}
+
+/** Called by renderGameDetail() in renderer.js. */
+function extensionDetailSlotHTML(game) {
+  return [...extDetailSections.values()].map(s => extDetailSectionHTML(s, game)).join('');
+}
+
+function refreshExtensionDetailSlot() {
+  const slot = document.getElementById('modalExtensions');
+  const game = allGames.find(g => g.id === modalGameId);
+  if (slot && game) slot.innerHTML = extensionDetailSlotHTML(game);
+}
+
+/** Called by openGameDetail() in renderer.js. */
+function extensionsOnGameDetailOpen(game) {
+  for (const listener of extDetailOpenListeners) {
+    try {
+      const result = listener(glmGameView(game));
+      if (result && typeof result.catch === 'function') result.catch(err => console.error('onGameDetailOpen listener failed:', err));
+    } catch (err) {
+      console.error('onGameDetailOpen listener failed:', err);
+    }
+  }
+}
+
+function setupExtensionDetailEvents() {
+  for (const type of ['click', 'change', 'input']) {
+    modalContent.addEventListener(type, (e) => {
+      const wrapper = e.target.closest('[data-ext-section]');
+      if (!wrapper) return;
+      const section = extDetailSections.get(wrapper.dataset.extSection);
+      const handler = section && section[`on${type[0].toUpperCase()}${type.slice(1)}`];
+      const game = allGames.find(g => g.id === modalGameId);
+      if (typeof handler !== 'function' || !game) return;
+      try {
+        handler(e, glmGameView(game));
+      } catch (err) {
+        extLog(section.id, `${type} handler failed:`, err);
+      }
+    });
+  }
+}
+
+// ===================================
+// Overlays
+// ===================================
+
+function glmOpenOverlay({ html = '', className = '', onClose } = {}) {
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay ext-overlay';
+  overlay.innerHTML = `
+    <div class="modal ${escapeHtml(className)}">
+      <button class="modal-close" type="button" title="Close (Esc)">×</button>
+      <div class="settings-content"></div>
+    </div>`;
+  const body = overlay.querySelector('.settings-content');
+  body.innerHTML = html;
+  let closed = false;
+  const handle = {
+    element: overlay,
+    body,
+    close() {
+      if (closed) return;
+      closed = true;
+      const i = extOverlayStack.indexOf(handle);
+      if (i >= 0) extOverlayStack.splice(i, 1);
+      overlay.remove();
+      if (typeof onClose === 'function') {
+        try { onClose(); } catch (err) { console.error('Overlay onClose failed:', err); }
+      }
+    },
+  };
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) handle.close();
+  });
+  overlay.querySelector('.modal-close').addEventListener('click', () => handle.close());
+  document.body.appendChild(overlay);
+  extOverlayStack.push(handle);
+  return handle;
+}
+
+// Escape closes the top extension overlay only, not the Settings or game panel under it.
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || extOverlayStack.length === 0) return;
+  e.stopPropagation();
+  e.preventDefault();
+  extOverlayStack[extOverlayStack.length - 1].close();
+}, true);
+
+// ===================================
+// window.glm - the API extension scripts use (documented in extensions/README.md)
+// ===================================
+
+/** A copy of a game for extensions, so they can't change the app's own objects by accident. */
+function glmGameView(game) {
+  return game ? Object.freeze({ ...game, displayName: displayName(game) }) : null;
+}
+
+function glmUnregister(map, id) {
+  return () => {
+    const entry = map.get(id);
+    if (!entry) return;
+    map.delete(id);
+    if (entry.el) entry.el.remove();
+    if (map === extDetailSections) refreshExtensionDetailSlot();
+  };
+}
+
+window.glm = Object.freeze({
+  apiVersion: GLM_API_VERSION,
+
+  /**
+   * Add a group to Settings.
+   * @param {{ id: string, title: string, render: (el: HTMLElement) => void, onOpen?: (el: HTMLElement) => void }} section
+   * @returns {() => void} unregister
+   */
+  registerSettingsSection(section) {
+    if (!section || typeof section.id !== 'string' || typeof section.render !== 'function') {
+      throw new Error('registerSettingsSection needs { id, title, render }');
+    }
+    if (extSettingsSections.has(section.id)) throw new Error(`Settings section "${section.id}" already exists`);
+    const entry = { ...section, title: section.title || section.id };
+    extSettingsSections.set(entry.id, entry);
+    mountExtSettingsSection(entry);
+    if (settingsOverlay.style.display !== 'none') openExtSettingsSection(entry);
+    return glmUnregister(extSettingsSections, entry.id);
+  },
+
+  /**
+   * Add a section to the game detail panel, under the Launch button. render(game)
+   * returns HTML ('' for nothing) and runs every time the panel renders. Events
+   * inside the section go to onClick / onChange / onInput (event, game).
+   * @returns {() => void} unregister
+   */
+  registerGameDetailSection(section) {
+    if (!section || typeof section.id !== 'string' || typeof section.render !== 'function') {
+      throw new Error('registerGameDetailSection needs { id, render }');
+    }
+    if (extDetailSections.has(section.id)) throw new Error(`Game detail section "${section.id}" already exists`);
+    extDetailSections.set(section.id, { ...section });
+    refreshExtensionDetailSlot();
+    return glmUnregister(extDetailSections, section.id);
+  },
+
+  /** Re-render the extension sections of the open game panel (after async data arrives). */
+  refreshGameDetail: refreshExtensionDetailSlot,
+
+  /** cb(game) whenever a game's detail panel opens. Returns an unsubscribe function. */
+  onGameDetailOpen(cb) {
+    if (typeof cb !== 'function') throw new Error('onGameDetailOpen needs a function');
+    extDetailOpenListeners.add(cb);
+    return () => extDetailOpenListeners.delete(cb);
+  },
+
+  /** Open a modal on top of everything. Escape, the × button and a backdrop click close it. */
+  openOverlay: glmOpenOverlay,
+
+  notify(message, type = 'info') {
+    showNotification(String(message), ['info', 'success', 'error'].includes(type) ? type : 'info');
+  },
+  escapeHtml,
+  getGame(id) {
+    return glmGameView(allGames.find(g => g.id === id));
+  },
+  getGames() {
+    return allGames.map(glmGameView);
+  },
+  /** Id of the game whose detail panel is open, or null. */
+  currentGameId() {
+    return modalGameId;
+  },
+  /** The name the app shows for a game (its custom name if it has one). */
+  displayName(game) {
+    return game && game.displayName ? game.displayName : displayName(game);
+  },
+
+  /** Call / listen to the extension's own main-process code (ctx.ipc). */
+  invoke: (extId, channel, ...args) => window.api.ext.invoke(extId, channel, ...args),
+  on: (extId, channel, cb) => window.api.ext.on(extId, channel, cb),
+});
+
+// ===================================
+// Loading extension scripts and styles
+// ===================================
+
+/** Add an extension's styles and script to the page (once). They're served by the main process as glm-ext://. */
+function loadExtensionAssets(ext) {
+  if (!ext.active || extLoadedAssets.has(ext.id)) return;
+  if (!ext.renderer && !ext.styles) return;
+  extLoadedAssets.add(ext.id);
+  if (ext.styles) {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = ext.styles;
+    link.dataset.extension = ext.id;
+    document.head.appendChild(link);
+  }
+  if (ext.renderer) {
+    const script = document.createElement('script');
+    script.src = ext.renderer;
+    script.async = false;
+    script.dataset.extension = ext.id;
+    script.addEventListener('error', () => extLog(ext.id, `could not load ${ext.renderer}`));
+    document.body.appendChild(script);
+  }
+}
+
+/** Some extension UI can't be taken out of a running page cleanly, so reload and come back to Settings. */
+function reloadForExtensions() {
+  try { sessionStorage.setItem(EXT_REOPEN_KEY, '1'); } catch { /* ignore */ }
+  window.api.ext.reloadWindow();
+}
+
+// ===================================
+// Settings → Extensions
+// ===================================
+
+function extensionRowHTML(ext) {
+  const source = ext.source === 'bundled'
+    ? 'Bundled'
+    : ext.shadowsBundled ? 'Installed · replaces the bundled copy' : 'Installed';
+  return `
+    <div class="ext-row${ext.error ? ' has-error' : ''}" data-ext-id="${escapeHtml(ext.id)}">
+      <div class="ext-info">
+        <div class="ext-title">
+          <span class="ext-name">${escapeHtml(ext.name)}</span>
+          ${ext.version ? `<span class="ext-version">${escapeHtml(ext.version)}</span>` : ''}
+          <span class="ext-source">${escapeHtml(source)}</span>
+        </div>
+        ${ext.description ? `<p class="ext-description">${escapeHtml(ext.description)}</p>` : ''}
+        ${ext.error ? `<p class="ext-error">${escapeHtml(ext.error)}</p>` : ''}
+        ${ext.source === 'installed' ? '<button class="link-btn ext-remove" type="button" data-ext-remove>Remove</button>' : ''}
+      </div>
+      <label class="ext-switch" title="${ext.enabled ? 'Turn off' : 'Turn on'}">
+        <input type="checkbox" data-ext-toggle${ext.enabled ? ' checked' : ''} aria-label="${escapeHtml(ext.name)}">
+        <span class="ext-switch-track"></span>
+      </label>
+    </div>`;
+}
+
+function renderExtensionList() {
+  const box = document.getElementById('extensionList');
+  if (!box) return;
+  box.innerHTML = extList.length
+    ? extList.map(extensionRowHTML).join('')
+    : '<p class="setting-hint">No extensions found.</p>';
+}
+
+async function refreshExtensionList() {
+  try {
+    extList = await window.api.ext.list();
+  } catch (err) {
+    console.error('Error listing extensions:', err);
+  }
+  renderExtensionList();
+  return extList;
+}
+
+async function setExtensionEnabled(id, on) {
+  const before = extList.find(e => e.id === id);
+  let result;
+  try {
+    result = await window.api.ext.setEnabled(id, on);
+  } catch (err) {
+    result = { success: false, error: err.message };
+  }
+  if (result.extensions) extList = result.extensions;
+  if (!result.success) {
+    renderExtensionList();
+    showNotification(result.error || 'Could not change the extension', 'error');
+    return;
+  }
+  const name = before ? before.name : id;
+  if (on) {
+    const ext = extList.find(e => e.id === id);
+    if (ext) loadExtensionAssets(ext);
+    renderExtensionList();
+    showNotification(`${name} turned on`, 'success');
+  } else if (extLoadedAssets.has(id)) {
+    reloadForExtensions();
+  } else {
+    renderExtensionList();
+    showNotification(`${name} turned off`, 'success');
+  }
+}
+
+async function installExtension() {
+  let result;
+  try {
+    result = await window.api.ext.install();
+  } catch (err) {
+    result = { success: false, error: err.message };
+  }
+  if (result.canceled) return;
+  if (result.extensions) extList = result.extensions;
+  if (!result.success) {
+    renderExtensionList();
+    showNotification(result.error || 'Could not install the extension', 'error');
+    return;
+  }
+  if (result.wasActive && extLoadedAssets.has(result.id)) {
+    reloadForExtensions(); // running code was replaced
+    return;
+  }
+  renderExtensionList();
+  const ext = extList.find(e => e.id === result.id);
+  if (ext && ext.active) loadExtensionAssets(ext);
+  showNotification(ext && ext.enabled ? `Updated ${result.name}` : `Installed ${result.name}. Turn it on below.`, 'success');
+}
+
+async function removeExtension(id) {
+  const ext = extList.find(e => e.id === id);
+  if (!ext) return;
+  if (!window.confirm(`Remove ${ext.name}? Its folder is deleted; its saved settings are kept.`)) return;
+  let result;
+  try {
+    result = await window.api.ext.remove(id);
+  } catch (err) {
+    result = { success: false, error: err.message };
+  }
+  if (result.extensions) extList = result.extensions;
+  if (!result.success) {
+    renderExtensionList();
+    showNotification(result.error || 'Could not remove the extension', 'error');
+    return;
+  }
+  if (extLoadedAssets.has(id)) {
+    reloadForExtensions();
+    return;
+  }
+  renderExtensionList();
+  showNotification(`Removed ${ext.name}`, 'success');
+}
+
+function setupExtensionSettings() {
+  const box = document.getElementById('extensionList');
+  box.addEventListener('change', (e) => {
+    if (!e.target.matches('[data-ext-toggle]')) return;
+    const row = e.target.closest('[data-ext-id]');
+    e.target.disabled = true;
+    setExtensionEnabled(row.dataset.extId, e.target.checked);
+  });
+  box.addEventListener('click', (e) => {
+    if (!e.target.closest('[data-ext-remove]')) return;
+    removeExtension(e.target.closest('[data-ext-id]').dataset.extId);
+  });
+  document.getElementById('extInstallBtn').addEventListener('click', installExtension);
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+  setupExtensionDetailEvents();
+  setupExtensionSettings();
+
+  await refreshExtensionList();
+  for (const ext of extList) loadExtensionAssets(ext);
+
+  let reopen = false;
+  try {
+    reopen = sessionStorage.getItem(EXT_REOPEN_KEY) === '1';
+    sessionStorage.removeItem(EXT_REOPEN_KEY);
+  } catch { /* ignore */ }
+  if (reopen) {
+    openSettings();
+    document.getElementById('extensionsGroup').scrollIntoView({ block: 'start' });
+  }
+});

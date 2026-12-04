@@ -1,6 +1,6 @@
 // Controller -> keyboard/mouse helper for Game Library Manager.
 //
-// Compiled on first use by src/controller-mapper.js (csc.exe ships with
+// Compiled on first use by extensions/controller/mapper.js (csc.exe ships with
 // Windows' .NET Framework) and run as a child process. It reads a PS4
 // controller (DualShock 4) straight from its HID reports, USB or Bluetooth,
 // and falls back to any XInput controller (Xbox pads, or a DS4 behind

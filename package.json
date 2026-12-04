@@ -29,9 +29,11 @@
       "package.json",
       "index.html",
       "renderer.js",
-      "controller-ui.js",
+      "extensions-ui.js",
       "styles.css",
-      "src/**/*"
+      "src/**/*",
+      "extensions/**/*",
+      "!extensions/README.md"
     ],
     "win": {
       "target": [

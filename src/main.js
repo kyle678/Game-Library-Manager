@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -11,7 +11,7 @@ const PlaytimeTracker = require('./playtime-tracker');
 const backup = require('./library-backup');
 const saveLocator = require('./save-locator');
 const accent = require('./accent-icon');
-const pad = require('./controller-mapper');
+const { ExtensionHost } = require('./extensions/host');
 
 // Project root is one level above src/. In an installed build this is inside
 // the read-only app.asar archive, so nothing may be written here.
@@ -40,6 +40,13 @@ const LEGACY_CONFIG_PATH = path.join(PROJECT_ROOT, 'config.json');
 
 const store = new Store();
 
+// Extension files (scripts, styles) are served to the page as glm-ext://<id>/<file>.
+// Must be registered before the app is ready.
+const EXT_SCHEME = 'glm-ext';
+protocol.registerSchemesAsPrivileged([
+  { scheme: EXT_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+
 const IMAGE_MIME_TYPES = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -50,7 +57,8 @@ const IMAGE_MIME_TYPES = {
 
 let mainWindow = null;
 let playtime = null; // PlaytimeTracker, created once the app is ready
-let controller = null; // ControllerMapper, created once the app is ready
+let extensions = null; // ExtensionHost, created once the app is ready
+let extensionsStarted = Promise.resolve(); // settles once enabled extensions have activated
 let tray = null;
 let quitting = false;
 let hiddenToTray = false; // window closed while a game is tracked (not just minimized)
@@ -764,7 +772,7 @@ function runScan() {
   const generation = ++scanGeneration;
   scanPromise = scanAllFolders()
     .then((result) => {
-      pushControllerConfig();
+      if (extensions) extensions.emit('games-scanned', [...gamesById.values()]);
       computeMissingSizes(generation).catch(err => console.error('Size computation failed:', err));
       classifyMissingGenres(generation).catch(err => console.error('AI genre detection failed:', err));
       return result;
@@ -805,6 +813,7 @@ async function launchGame(game, exePath = null) {
   if (result.success) {
     rememberLaunchTarget(game, target);
     playtime.track(game);
+    if (extensions) extensions.emit('game-launched', { ...game, launchedWith: target });
   }
   return { ...result, launchTarget: game.launchTarget };
 }
@@ -1542,137 +1551,83 @@ function applyAccentIcon() {
 }
 
 // -----------------------------------------------------------------
-// Controller compatibility layer
+// Extensions (see src/extensions/host.js and extensions/README.md)
 // -----------------------------------------------------------------
 
-// Saved as 'controller': { enabled, defaultProfile } and 'controllerGames': gameId -> { enabled, layout, profile }
-function controllerSettings() {
-  const saved = store.get('controller', {});
-  return {
-    enabled: saved.enabled !== false,
-    defaultProfile: pad.normalizeProfile(saved.defaultProfile),
-  };
-}
+function createExtensionHost() {
+  extensions = new ExtensionHost({
+    store,
+    bundledDir: path.join(PROJECT_ROOT, 'extensions'),
+    installedDir: path.join(app.getPath('userData'), 'extensions'),
+    dataDir: path.join(app.getPath('userData'), 'extension-data'),
+    getGames: () => [...gamesById.values()],
+    sendToRenderer,
+    ipcMain,
+  });
 
-function controllerGameSetting(gameId, defaultProfile = controllerSettings().defaultProfile) {
-  return pad.normalizeGameSetting(store.get('controllerGames', {})[gameId], defaultProfile);
-}
-
-/** Tell the helper which game folders get which layout. */
-function pushControllerConfig() {
-  if (!controller) return;
-  const { defaultProfile } = controllerSettings();
-  const saved = store.get('controllerGames', {});
-  const games = [];
-  for (const game of gamesById.values()) {
-    const setting = pad.normalizeGameSetting(saved[game.id], defaultProfile);
-    if (!setting.enabled) continue;
-    games.push({ dir: game.path, profile: setting.layout === 'custom' ? setting.profile : defaultProfile });
-  }
-  controllerMappedGames = games.length;
-  controller.configure(games);
-  updateControllerRunning();
-}
-
-let controllerPreviewOpen = false;
-let controllerMappedGames = 0; // games ticked for controller mapping
-
-/**
- * Run the helper while at least one game is ticked for mapping (and mapping is on
- * in Settings), or while the layout editor shows the live preview.
- */
-function updateControllerRunning() {
-  if (!controller) return;
-  if ((controllerSettings().enabled && controllerMappedGames > 0) || controllerPreviewOpen) {
-    controller.start();
-  } else {
-    controller.stop();
-  }
-}
-
-function controllerStatusForRenderer(status) {
-  let activeGameId = null;
-  if (status.activeDir) {
-    const dir = status.activeDir.toLowerCase();
-    for (const game of gamesById.values()) {
-      if (dir === path.resolve(game.path).toLowerCase().replace(/[\\/]+$/, '') + path.sep) {
-        activeGameId = game.id;
-        break;
-      }
+  protocol.handle(EXT_SCHEME, async (request) => {
+    const target = extensions.resolveFile(request.url);
+    if (!target) return new Response('Not found', { status: 404 });
+    try {
+      const body = await fs.promises.readFile(target.file);
+      return new Response(body, { headers: { 'content-type': target.type } });
+    } catch {
+      return new Response('Not found', { status: 404 });
     }
-  }
-  return {
-    enabled: controllerSettings().enabled,
-    mappedGames: controllerMappedGames,
-    running: status.running,
-    device: status.device,
-    activeGameId,
-    elevated: status.elevated,
-    error: status.error,
-  };
-}
-
-function createController() {
-  controller = new pad.ControllerMapper(
-    path.join(app.getPath('userData'), 'controller'),
-    (status) => sendToRenderer('controller-status', controllerStatusForRenderer(status)),
-    (state) => sendToRenderer('controller-state', state),
-  );
-  pushControllerConfig();
-}
-
-function registerControllerHandlers() {
-  ipcMain.handle('controller-get', async () => {
-    const settings = controllerSettings();
-    return {
-      ...settings,
-      builtInProfile: pad.normalizeProfile(pad.DEFAULT_PROFILE),
-      buttons: pad.BUTTONS,
-      actions: [...pad.ACTIONS.keys()],
-      status: controllerStatusForRenderer(controller.status),
-    };
   });
 
-  ipcMain.handle('controller-save', async (event, input) => {
-    if (!input || typeof input !== 'object') return { success: false, error: 'Invalid settings' };
-    const current = controllerSettings();
-    const next = {
-      enabled: typeof input.enabled === 'boolean' ? input.enabled : current.enabled,
-      defaultProfile: 'defaultProfile' in input ? pad.normalizeProfile(input.defaultProfile) : current.defaultProfile,
-    };
-    store.set('controller', next);
-    pushControllerConfig();
-    updateControllerRunning();
-    sendToRenderer('controller-status', controllerStatusForRenderer(controller.status));
-    return { success: true, ...next };
+  ipcMain.handle('ext-list', async () => {
+    await extensionsStarted;
+    extensions.discover();
+    return extensions.list();
   });
 
-  ipcMain.handle('controller-game-get', async (event, gameId) => {
-    const game = getGame(gameId);
-    if (!game) return { success: false, error: 'Game not found' };
-    const { defaultProfile } = controllerSettings();
-    return { success: true, ...controllerGameSetting(game.id, defaultProfile), defaultProfile };
+  ipcMain.handle('ext-set-enabled', async (event, id, on) => {
+    if (typeof id !== 'string') return { success: false, error: 'Invalid extension' };
+    const result = await extensions.setEnabled(id, Boolean(on));
+    return { ...result, extensions: extensions.list() };
   });
 
-  ipcMain.handle('controller-game-save', async (event, gameId, input) => {
-    const game = getGame(gameId);
-    if (!game) return { success: false, error: 'Game not found' };
-    const setting = pad.normalizeGameSetting(input, controllerSettings().defaultProfile);
-    const all = store.get('controllerGames', {});
-    if (!setting.enabled && setting.layout === 'default' && !setting.profile) delete all[game.id];
-    else all[game.id] = setting;
-    store.set('controllerGames', all);
-    pushControllerConfig();
-    sendToRenderer('controller-status', controllerStatusForRenderer(controller.status));
-    return { success: true, ...setting };
+  ipcMain.handle('ext-install', async () => {
+    const pick = await dialog.showOpenDialog(mainWindow, {
+      title: 'Install extension from folder',
+      properties: ['openDirectory'],
+    });
+    if (pick.canceled || pick.filePaths.length === 0) return { success: false, canceled: true };
+    const src = pick.filePaths[0];
+    const check = extensions.inspect(src);
+    if (!check.success) return { success: false, error: `Not a valid extension: ${check.error}` };
+    const confirm = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      buttons: ['Install', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1,
+      title: 'Install extension',
+      message: `Install "${check.manifest.name}" ${check.manifest.version}?`,
+      detail: 'Extensions run with the same access to your PC as Game Library Manager itself. Only install extensions you trust.',
+    });
+    if (confirm.response !== 0) return { success: false, canceled: true };
+    const result = await extensions.install(src);
+    return { ...result, extensions: extensions.list() };
   });
 
-  ipcMain.handle('controller-preview', async (event, on) => {
-    controllerPreviewOpen = Boolean(on);
-    controller.setMonitoring(controllerPreviewOpen);
-    updateControllerRunning();
-    return { success: true };
+  ipcMain.handle('ext-remove', async (event, id) => {
+    if (typeof id !== 'string') return { success: false, error: 'Invalid extension' };
+    const result = await extensions.remove(id);
+    return { ...result, extensions: extensions.list() };
   });
+
+  // The page can't reload itself (will-navigate blocks it), so an extension turned off reloads it from here.
+  ipcMain.handle('ext-reload-window', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
+  });
+
+  ipcMain.handle('ext-invoke', async (event, id, channel, args) => {
+    if (typeof id !== 'string' || typeof channel !== 'string') throw new Error('Invalid extension call');
+    return extensions.invoke(id, channel, args);
+  });
+
+  extensionsStarted = extensions.start().catch(err => console.error('Extensions failed to start:', err));
 }
 
 function registerAccentHandlers() {
@@ -1713,8 +1668,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     registerIPCHandlers();
     registerAccentHandlers();
-    registerControllerHandlers();
-    createController();
+    createExtensionHost();
     adoptInstallerAccent();
     const gameId = launchArgFrom(process.argv);
     createWindow({ minimized: Boolean(gameId) });
@@ -1727,7 +1681,7 @@ app.on('before-quit', () => {
   quitting = true;
   hideTray();
   if (playtime) playtime.stop();
-  if (controller) controller.stop();
+  if (extensions) extensions.shutdown().catch(err => console.error('Extension shutdown failed:', err));
 });
 
 app.on('window-all-closed', () => {

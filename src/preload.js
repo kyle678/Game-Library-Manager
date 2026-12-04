@@ -65,25 +65,27 @@ contextBridge.exposeInMainWorld('api', {
   saveBackupDirReset: () => ipcRenderer.invoke('save-backup-dir-reset'),
   collectionsGet: () => ipcRenderer.invoke('collections-get'),
   collectionsSave: (collections) => ipcRenderer.invoke('collections-save', collections),
-  // Controller compatibility layer
-  controllerGet: () => ipcRenderer.invoke('controller-get'),
-  controllerSave: (settings) => ipcRenderer.invoke('controller-save', settings),
-  controllerGameGet: (gameId) => ipcRenderer.invoke('controller-game-get', gameId),
-  controllerGameSave: (gameId, setting) => ipcRenderer.invoke('controller-game-save', gameId, setting),
-  controllerPreview: (on) => ipcRenderer.invoke('controller-preview', on),
-  onControllerStatus: (callback) => {
-    const listener = (event, payload) => callback(payload);
-    ipcRenderer.on('controller-status', listener);
-    return () => ipcRenderer.removeListener('controller-status', listener);
-  },
-  onControllerState: (callback) => {
-    const listener = (event, payload) => callback(payload);
-    ipcRenderer.on('controller-state', listener);
-    return () => ipcRenderer.removeListener('controller-state', listener);
-  },
   onPlaytime: (callback) => {
     const listener = (event, payload) => callback(payload);
     ipcRenderer.on('playtime', listener);
     return () => ipcRenderer.removeListener('playtime', listener);
+  },
+  // Extensions (see extensions/README.md)
+  ext: {
+    list: () => ipcRenderer.invoke('ext-list'),
+    setEnabled: (id, on) => ipcRenderer.invoke('ext-set-enabled', id, on),
+    install: () => ipcRenderer.invoke('ext-install'),
+    remove: (id) => ipcRenderer.invoke('ext-remove', id),
+    reloadWindow: () => ipcRenderer.invoke('ext-reload-window'),
+    /** Call a handler the extension registered with ctx.ipc.handle(channel, fn). */
+    invoke: (id, channel, ...args) => ipcRenderer.invoke('ext-invoke', id, channel, args),
+    /** Listen for ctx.ipc.send(channel, payload) from the extension. Returns an unsubscribe function. */
+    on: (id, channel, callback) => {
+      const listener = (event, message) => {
+        if (message && message.id === id && message.channel === channel) callback(message.payload);
+      };
+      ipcRenderer.on('ext-event', listener);
+      return () => ipcRenderer.removeListener('ext-event', listener);
+    },
   },
 });
