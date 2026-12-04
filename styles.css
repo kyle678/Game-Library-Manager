@@ -1962,3 +1962,40 @@ body {
   opacity: 0.6;
   cursor: default;
 }
+
+.game-detail-controller:empty {
+  display: none;
+}
+
+.game-detail-controller {
+  margin: -4px 0 16px;
+}
+
+.pad-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.pad-toggle input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.pad-toggle:hover span:not(.pad-active) {
+  color: var(--text-primary);
+}
+
+.pad-active {
+  font-size: 11px;
+  color: var(--accent-green);
+}
+
+.game-detail-controller .pad-mode-row {
+  margin-top: 8px;
+}

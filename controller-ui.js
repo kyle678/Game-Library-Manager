@@ -5,7 +5,7 @@
 
 let padInfo = null;     // { enabled, defaultProfile, builtInProfile, buttons, actions }
 let padStatus = null;   // { enabled, running, device, activeGameId, elevated, error }
-const padGameSettings = new Map(); // game id -> { mode, profile }
+const padGameSettings = new Map(); // game id -> { enabled, layout, profile }
 let padEditor = null;   // { profile (working copy), resetProfile, onSave }
 let padPressed = new Set();
 let padActionOptions = '';
@@ -13,10 +13,9 @@ let padActionOptions = '';
 const PAD_STICKS = [['leftStick', 'Left stick', 'ls'], ['rightStick', 'Right stick', 'rs']];
 const PAD_DIRS = [['up', 'Up'], ['down', 'Down'], ['left', 'Left'], ['right', 'Right']];
 const PAD_STICK_MODES = [['keys', 'Keys (move)'], ['mouse', 'Mouse (look / aim)'], ['none', 'Nothing']];
-const PAD_GAME_MODES = [
+const PAD_GAME_LAYOUTS = [
   ['default', 'Default layout'],
   ['custom', 'Custom layout for this game'],
-  ['off', 'Off (game has its own controller support)'],
 ];
 
 function cloneProfile(profile) {
@@ -58,7 +57,11 @@ function padStatusText(status = padStatus) {
   if (!status) return '';
   if (status.error) return `Controller support couldn't start: ${status.error}`;
   if (!status.enabled) return 'Off.';
-  if (!status.running) return 'Starting…';
+  if (!status.running) {
+    return status.mappedGames > 0
+      ? 'Starting…'
+      : 'Ready. Tick "Use controller as keyboard & mouse" on a game, under its Launch button, to use it there.';
+  }
   const device = {
     'ds4-usb': 'PS4 controller connected (USB).',
     'ds4-bt': 'PS4 controller connected (Bluetooth).',
@@ -140,33 +143,34 @@ async function editDefaultLayout() {
 // ===================================
 
 function controllerSectionHTML(game) {
-  const label = '<span class="saves-label">Controller</span>';
   const setting = padGameSettings.get(game.id);
-  if (!setting || !padInfo) return `<div class="saves-header">${label}<span class="saves-meta">Loading…</span></div>`;
+  if (!setting || !padInfo) return '';
 
-  const options = PAD_GAME_MODES.map(([value, text]) =>
-    `<option value="${value}"${setting.mode === value ? ' selected' : ''}>${escapeHtml(text)}</option>`).join('');
-  let meta = '';
-  if (padStatus && padStatus.activeGameId === game.id) meta = 'Active now';
+  const active = padStatus && padStatus.activeGameId === game.id;
+  const toggle = `
+    <label class="pad-toggle" title="Turn your controller's buttons into keyboard and mouse input in this game. Leave this off for games that support controllers themselves.">
+      <input type="checkbox" data-controller-enabled${setting.enabled ? ' checked' : ''}>
+      <span>Use controller as keyboard &amp; mouse</span>
+      ${active && setting.enabled ? '<span class="pad-active">● Active</span>' : ''}
+    </label>`;
+  if (!setting.enabled) return toggle;
+
+  const options = PAD_GAME_LAYOUTS.map(([value, text]) =>
+    `<option value="${value}"${setting.layout === value ? ' selected' : ''}>${escapeHtml(text)}</option>`).join('');
+  const action = setting.layout === 'custom'
+    ? '<button class="action-btn secondary small" data-action="controller-edit">✎ Edit layout</button>'
+    : '<button class="link-btn" data-action="controller-customize">✎ Customize for this game</button>';
   let hint = '';
   if (!padInfo.enabled) {
-    hint = '<p class="saves-hint">Controller support is turned off in Settings.</p>';
-  } else if (setting.mode === 'off') {
-    hint = '<p class="saves-hint">Your controller won\'t press any keys in this game.</p>';
-  } else if (padStatus && padStatus.activeGameId === game.id && padStatus.elevated) {
+    hint = '<p class="saves-hint warning">Controller support is turned off in Settings, so this has no effect.</p>';
+  } else if (active && padStatus.elevated) {
     hint = '<p class="saves-hint warning">This game runs as administrator, so Windows blocks the controller\'s input. Run Game Library Manager as administrator too.</p>';
   }
-  const actions = setting.mode === 'custom'
-    ? '<button class="action-btn secondary small" data-action="controller-edit">✎ Edit layout</button>'
-    : setting.mode === 'default'
-      ? '<button class="link-btn" data-action="controller-customize">✎ Customize for this game</button>'
-      : '';
-
   return `
-    <div class="saves-header">${label}<span class="saves-meta">${escapeHtml(meta)}</span></div>
+    ${toggle}
     <div class="pad-mode-row">
-      <select class="pad-mode-select" data-controller-mode aria-label="Controller layout for this game">${options}</select>
-      ${actions}
+      <select class="pad-mode-select" data-controller-layout aria-label="Controller layout for this game">${options}</select>
+      ${action}
     </div>
     ${hint}`;
 }
@@ -182,11 +186,11 @@ async function loadModalController(game) {
     if (!padInfo) await loadPadInfo();
     const result = await window.api.controllerGameGet(game.id);
     if (!result.success) throw new Error(result.error);
-    padGameSettings.set(game.id, { mode: result.mode, profile: result.profile });
+    padGameSettings.set(game.id, { enabled: result.enabled, layout: result.layout, profile: result.profile });
     if (padInfo && result.defaultProfile) padInfo.defaultProfile = result.defaultProfile;
   } catch (err) {
     console.error('Error loading controller layout:', err);
-    padGameSettings.set(game.id, { mode: 'default', profile: null });
+    padGameSettings.set(game.id, { enabled: false, layout: 'default', profile: null });
   }
   refreshModalController(game);
 }
@@ -195,7 +199,7 @@ async function saveGameController(game, setting, message) {
   try {
     const result = await window.api.controllerGameSave(game.id, setting);
     if (!result.success) throw new Error(result.error);
-    padGameSettings.set(game.id, { mode: result.mode, profile: result.profile });
+    padGameSettings.set(game.id, { enabled: result.enabled, layout: result.layout, profile: result.profile });
     refreshModalController(game);
     if (message) showNotification(message, 'success');
     return true;
@@ -206,16 +210,26 @@ async function saveGameController(game, setting, message) {
   }
 }
 
-function setGameControllerMode(game, mode, openEditor = false) {
-  const current = padGameSettings.get(game.id) || { mode: 'default', profile: null };
-  const profile = current.profile || (mode === 'custom' ? cloneProfile(padInfo.defaultProfile) : null);
-  const messages = {
-    default: `${displayName(game)} uses the default controller layout`,
-    custom: `${displayName(game)} uses its own controller layout`,
-    off: `Controller turned off for ${displayName(game)}`,
-  };
-  saveGameController(game, { mode, profile }, messages[mode]).then((saved) => {
-    if (saved && mode === 'custom' && (openEditor || !current.profile)) editGameLayout(game);
+function currentGameController(game) {
+  return padGameSettings.get(game.id) || { enabled: false, layout: 'default', profile: null };
+}
+
+function setGameControllerEnabled(game, enabled) {
+  const current = currentGameController(game);
+  const message = enabled
+    ? `Your controller will act as keyboard & mouse in ${displayName(game)}`
+    : `Controller mapping turned off for ${displayName(game)}`;
+  saveGameController(game, { ...current, enabled }, message);
+}
+
+function setGameControllerLayout(game, layout, openEditor = false) {
+  const current = currentGameController(game);
+  const profile = current.profile || (layout === 'custom' ? cloneProfile(padInfo.defaultProfile) : null);
+  const message = layout === 'custom'
+    ? `${displayName(game)} uses its own controller layout`
+    : `${displayName(game)} uses the default controller layout`;
+  saveGameController(game, { ...current, layout, profile }, message).then((saved) => {
+    if (saved && layout === 'custom' && (openEditor || !current.profile)) editGameLayout(game);
   });
 }
 
@@ -228,7 +242,7 @@ function editGameLayout(game) {
     resetProfile: padInfo.defaultProfile,
     resetLabel: '↺ Copy the default layout',
     onSave: async (profile) => {
-      const saved = await saveGameController(game, { mode: 'custom', profile });
+      const saved = await saveGameController(game, { ...currentGameController(game), layout: 'custom', profile });
       if (!saved) throw new Error('not saved');
       showNotification(`Controller layout saved for ${displayName(game)}`, 'success');
     },
@@ -402,9 +416,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // The game panel's controller section
   modalContent.addEventListener('change', (e) => {
-    if (!e.target.matches('[data-controller-mode]')) return;
     const game = allGames.find(g => g.id === modalGameId);
-    if (game && padInfo) setGameControllerMode(game, e.target.value);
+    if (!game || !padInfo) return;
+    if (e.target.matches('[data-controller-enabled]')) setGameControllerEnabled(game, e.target.checked);
+    if (e.target.matches('[data-controller-layout]')) setGameControllerLayout(game, e.target.value);
   });
   modalContent.addEventListener('click', (e) => {
     const target = e.target.closest('[data-action]');
@@ -412,7 +427,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const game = allGames.find(g => g.id === modalGameId);
     if (!game) return;
     if (target.dataset.action === 'controller-edit') editGameLayout(game);
-    if (target.dataset.action === 'controller-customize') setGameControllerMode(game, 'custom', true);
+    if (target.dataset.action === 'controller-customize') setGameControllerLayout(game, 'custom', true);
   });
 
   window.api.onControllerStatus((status) => {

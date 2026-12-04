@@ -1545,7 +1545,7 @@ function applyAccentIcon() {
 // Controller compatibility layer
 // -----------------------------------------------------------------
 
-// Saved as 'controller': { enabled, defaultProfile } and 'controllerGames': gameId -> { mode, profile }
+// Saved as 'controller': { enabled, defaultProfile } and 'controllerGames': gameId -> { enabled, layout, profile }
 function controllerSettings() {
   const saved = store.get('controller', {});
   return {
@@ -1566,18 +1566,24 @@ function pushControllerConfig() {
   const games = [];
   for (const game of gamesById.values()) {
     const setting = pad.normalizeGameSetting(saved[game.id], defaultProfile);
-    if (setting.mode === 'off') continue;
-    games.push({ dir: game.path, profile: setting.mode === 'custom' ? setting.profile : defaultProfile });
+    if (!setting.enabled) continue;
+    games.push({ dir: game.path, profile: setting.layout === 'custom' ? setting.profile : defaultProfile });
   }
+  controllerMappedGames = games.length;
   controller.configure(games);
+  updateControllerRunning();
 }
 
 let controllerPreviewOpen = false;
+let controllerMappedGames = 0; // games ticked for controller mapping
 
-/** Run the helper while mapping is on, or while the layout editor shows the live preview. */
+/**
+ * Run the helper while at least one game is ticked for mapping (and mapping is on
+ * in Settings), or while the layout editor shows the live preview.
+ */
 function updateControllerRunning() {
   if (!controller) return;
-  if (controllerSettings().enabled || controllerPreviewOpen) {
+  if ((controllerSettings().enabled && controllerMappedGames > 0) || controllerPreviewOpen) {
     controller.start();
   } else {
     controller.stop();
@@ -1597,6 +1603,7 @@ function controllerStatusForRenderer(status) {
   }
   return {
     enabled: controllerSettings().enabled,
+    mappedGames: controllerMappedGames,
     running: status.running,
     device: status.device,
     activeGameId,
@@ -1612,7 +1619,6 @@ function createController() {
     (state) => sendToRenderer('controller-state', state),
   );
   pushControllerConfig();
-  updateControllerRunning();
 }
 
 function registerControllerHandlers() {
@@ -1653,10 +1659,11 @@ function registerControllerHandlers() {
     if (!game) return { success: false, error: 'Game not found' };
     const setting = pad.normalizeGameSetting(input, controllerSettings().defaultProfile);
     const all = store.get('controllerGames', {});
-    if (setting.mode === 'default' && !setting.profile) delete all[game.id];
+    if (!setting.enabled && setting.layout === 'default' && !setting.profile) delete all[game.id];
     else all[game.id] = setting;
     store.set('controllerGames', all);
     pushControllerConfig();
+    sendToRenderer('controller-status', controllerStatusForRenderer(controller.status));
     return { success: true, ...setting };
   });
 

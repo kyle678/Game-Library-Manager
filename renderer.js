@@ -1125,6 +1125,8 @@ function renderGameDetail(game) {
         ${game.hasUninstaller ? `<button class="action-btn danger" data-action="uninstall">✕ Uninstall</button>` : ''}
       </div>
 
+      <div class="game-detail-controller" id="modalController">${controllerSectionHTML(game)}</div>
+
       <div class="game-detail-stats">
         <div class="stat-card">
           <div class="stat-value game-detail-size">${game.folderSize ? formatSize(game.folderSize) : '—'}</div>
@@ -1149,8 +1151,6 @@ function renderGameDetail(game) {
       <div class="game-detail-collections" id="modalCollections">${collectionsRowHTML(game)}</div>
 
       <div class="game-detail-saves" id="modalSaves">${savesHTML(game)}</div>
-
-      <div class="game-detail-saves game-detail-controller" id="modalController">${controllerSectionHTML(game)}</div>
 
       <div class="game-detail-path" title="${escapeHtml(game.path)}">${escapeHtml(game.path)}</div>
 

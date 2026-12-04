@@ -78,7 +78,7 @@ const DEFAULT_PROFILE = Object.freeze({
   invertY: false,
 });
 
-const GAME_MODES = ['default', 'custom', 'off'];
+const GAME_LAYOUTS = ['default', 'custom'];
 
 function clampNumber(value, min, max, fallback) {
   const n = Number(value);
@@ -114,15 +114,20 @@ function normalizeProfile(input, fallback = DEFAULT_PROFILE) {
 }
 
 /**
- * Per-game setting: { mode: 'default' | 'custom' | 'off', profile }. The game's own
- * profile is used only in 'custom' mode, but kept in the others so switching back restores it.
+ * Per-game setting: { enabled, layout: 'default' | 'custom', profile }.
+ * Off unless the game is ticked, since many games support controllers themselves.
+ * The game's own profile is used only with the 'custom' layout, but is kept
+ * otherwise so switching back restores it.
  */
 function normalizeGameSetting(input, defaultProfile) {
   const s = input && typeof input === 'object' ? input : {};
-  const mode = GAME_MODES.includes(s.mode) ? s.mode : 'default';
+  // Older saves had { mode: 'default' | 'custom' | 'off' } and no enabled flag: they stay off.
+  const legacyLayout = s.mode === 'custom' ? 'custom' : 'default';
+  const layout = GAME_LAYOUTS.includes(s.layout) ? s.layout : legacyLayout;
+  const enabled = s.enabled === true;
   const hasProfile = s.profile && typeof s.profile === 'object';
-  if (mode === 'custom' || hasProfile) return { mode, profile: normalizeProfile(s.profile, defaultProfile) };
-  return { mode, profile: null };
+  const profile = layout === 'custom' || hasProfile ? normalizeProfile(s.profile, defaultProfile) : null;
+  return { enabled, layout, profile };
 }
 
 /** The helper's command lines for one profile. */
@@ -364,7 +369,7 @@ module.exports = {
   BUTTONS,
   ACTIONS,
   STICK_MODES,
-  GAME_MODES,
+  GAME_LAYOUTS,
   normalizeProfile,
   normalizeGameSetting,
   profileCommands,
