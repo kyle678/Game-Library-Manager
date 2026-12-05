@@ -707,7 +707,9 @@ class ExtensionHost {
   /** Forget cached modules from the extension's folder, so turning it on again loads fresh code. */
   _clearRequireCache(dir) {
     for (const file of Object.keys(require.cache)) {
-      if (isInside(dir, file)) delete require.cache[file];
+      // Only real file paths: built-in entries such as 'electron' would otherwise
+      // resolve against the working folder and be dropped when it is inside `dir`.
+      if (path.isAbsolute(file) && isInside(dir, file)) delete require.cache[file];
     }
   }
 
