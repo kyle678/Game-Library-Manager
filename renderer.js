@@ -189,6 +189,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (changed) scheduleGenreRefresh();
   });
 
+  // Covers, banners and descriptions suggested by extensions (ctx.metadata).
+  window.api.onMetadataSuggestions((updates) => {
+    const byId = new Map(allGames.map(g => [g.id, g]));
+    for (const { id, suggestion } of updates) {
+      const game = byId.get(id);
+      if (!game) continue;
+      game.metadataSuggestion = suggestion;
+      coverCache.delete(id);
+      heroCache.delete(id);
+      const card = cardElements.get(id);
+      if (card) {
+        card.querySelector('.game-cover').innerHTML = coverPlaceholderHTML(displayName(game));
+        requestCover(game);
+      }
+      if (modalGameId === id) rerenderModal(game);
+    }
+  });
+
+  // An extension changed favorites, hidden games or collections (ctx.library).
+  window.api.onLibraryChanged(applyLibraryState);
+
   window.api.onGameSize(({ id, size }) => {
     const game = allGames.find(g => g.id === id);
     if (!game) return;
@@ -296,6 +317,32 @@ function saveLists(lists) {
       console.error('Error saving lists:', err);
       showNotification('Could not save your changes', 'error');
     });
+}
+
+/**
+ * Favorites, hidden games and collections as the main process saved them after
+ * an extension changed them. The open game panel's buttons are updated in place
+ * so a section being edited there isn't wiped.
+ */
+function applyLibraryState(state) {
+  if (!state) return;
+  favorites = new Set(state.favorites);
+  hiddenGames = new Set(state.hiddenGames);
+  collections = state.collections;
+  populateFilters();
+  renderGames();
+  const game = modalGameId && allGames.find(g => g.id === modalGameId);
+  if (!game) return;
+  const fav = modalContent.querySelector('.game-detail-actions [data-action="favorite"]');
+  if (fav) fav.textContent = favorites.has(game.id) ? '★ Favorited' : '☆ Add to Favorites';
+  const hide = modalContent.querySelector('.game-detail-actions [data-action="toggle-hidden"]');
+  if (hide) {
+    const hidden = hiddenGames.has(game.id);
+    hide.textContent = hidden ? '● Unhide' : '◌ Hide';
+    hide.title = hidden ? 'Show this game in your library again' : 'Keep this game out of your library views (it stays installed)';
+  }
+  refreshModalCollections();
+  refreshModalGenres(game); // the "Hide it" link
 }
 
 function persistFavorites() {
@@ -860,9 +907,13 @@ function requestCover(game) {
 function pumpCoverQueue() {
   while (activeCoverLoads < IMAGE_CONCURRENCY && coverQueue.length > 0) {
     const game = coverQueue.shift();
+    const rev = suggestionRev(game);
+    let stale = false;
     activeCoverLoads++;
     loadCover(game)
       .then((cover) => {
+        // An extension suggested a different cover while this one loaded: load again.
+        if (suggestionRev(game) !== rev) { stale = true; return; }
         coverCache.set(game.id, cover);
         const card = cardElements.get(game.id);
         if (card && cover) applyCover(card, cover);
@@ -870,14 +921,25 @@ function pumpCoverQueue() {
       .finally(() => {
         queuedCovers.delete(game.id);
         activeCoverLoads--;
+        if (stale) requestCover(game);
         pumpCoverQueue();
       });
   }
 }
 
+/** Changes whenever an extension suggests different images for the game. */
+function suggestionRev(game) {
+  return game.metadataSuggestion ? game.metadataSuggestion.rev : 0;
+}
+
+/** Does an extension suggest a 'cover' or 'hero' image? (The user's own cover still wins, in main.) */
+function hasSuggestedImage(game, kind) {
+  return Boolean(game.metadataSuggestion && game.metadataSuggestion[kind]);
+}
+
 async function loadCover(game) {
   try {
-    if (game.coverImage) {
+    if (game.coverImage || hasSuggestedImage(game, 'cover')) {
       const result = await window.api.loadCoverImage(game.id, 'cover');
       if (result.dataUrl) return { src: result.dataUrl, kind: 'cover' };
       console.warn(`Cover failed for ${game.name}:`, result.error);
@@ -895,7 +957,7 @@ async function loadCover(game) {
 async function loadHero(game) {
   if (heroCache.has(game.id)) return heroCache.get(game.id);
   let src = null;
-  if (game.heroImage) {
+  if (game.heroImage || hasSuggestedImage(game, 'hero')) {
     try {
       const result = await window.api.loadCoverImage(game.id, 'hero');
       src = result.dataUrl || null;
@@ -1056,6 +1118,8 @@ function renderGameDetail(game) {
         ${game.hasUninstaller ? `<button class="action-btn danger" data-action="uninstall">✕ Uninstall</button>` : ''}
       </div>
 
+      ${descriptionHTML(game)}
+
       <div class="game-detail-ext" id="modalExtensions">${extensionDetailSlotHTML(game)}</div>
 
       <div class="game-detail-stats">
@@ -1088,6 +1152,14 @@ function renderGameDetail(game) {
       ${exeListHTML}
     </div>
   `;
+}
+
+/** A short description suggested by an extension (ctx.metadata), as plain text. */
+function descriptionHTML(game) {
+  const suggestion = game.metadataSuggestion;
+  if (!suggestion || !suggestion.description) return '';
+  return `<p class="game-detail-description">${escapeHtml(suggestion.description)}
+    <span class="genre-source">(from ${escapeHtml(suggestion.source)})</span></p>`;
 }
 
 function handleModalAction(e) {

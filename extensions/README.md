@@ -4,8 +4,10 @@ This guide explains how Game Library Manager's extensions work and how to write
 one. It is checked against the code in:
 
 - `src/extensions/host.js`: the extension host in the main process (finding,
-  turning on and off, `ctx`, genre suggestions, before-launch handlers, the
-  `glm-ext://` files).
+  turning on and off, `ctx`, genre and metadata suggestions, before-launch
+  handlers, the `glm-ext://` files).
+- `src/extensions/library.js`: `ctx.library` (favorites, hidden games,
+  collections).
 - `extensions-ui.js`: `window.glm` for page scripts, loading extension files into
   the page, and **Settings → Extensions**.
 - `src/main.js` (section "Extensions") and `src/preload.js` (`window.api.ext`):
@@ -18,7 +20,7 @@ one. It is checked against the code in:
 3. [Lifecycle](#lifecycle)
 4. [manifest.json](#manifestjson)
 5. [Main script and `ctx`](#main-script-and-ctx)
-6. [Suggested genres](#suggested-genres)
+6. [Suggested genres, covers and descriptions](#suggested-genres-covers-and-descriptions)
 7. [Page script and `window.glm`](#page-script-and-windowglm)
 8. [How extension files reach the page](#how-extension-files-reach-the-page)
 9. [Saved data](#saved-data)
@@ -119,8 +121,9 @@ restarted after a library import:
 1. `deactivate()` is called (if exported) and awaited, for at most **5 seconds**.
    Errors are logged and ignored.
 2. Everything registered through `ctx` is undone, newest first: event listeners
-   (`ctx.on`), IPC handlers (`ctx.ipc.handle`), its [genre
-   suggestions](#suggested-genres), and every `ctx.onDispose` callback.
+   (`ctx.on`), IPC handlers (`ctx.ipc.handle`), its [genre and metadata
+   suggestions](#suggested-genres-covers-and-descriptions), and every
+   `ctx.onDispose` callback.
 3. Its modules are dropped from Node's cache. Its `glm-ext://` files stop being
    served.
 4. In the window: if the extension's page script or stylesheet was loaded, the
@@ -131,7 +134,8 @@ restarted after a library import:
 processes, timers and intervals, sockets and servers, file watchers, pending
 network requests (use an `AbortController`), and anything else that would keep
 running or call back into `ctx` later. After `deactivate()`, treat `ctx` as dead:
-`ctx.ipc.send` is ignored and `ctx.genres` calls do nothing, but storage writes
+`ctx.ipc.send` and `ctx.notify` are ignored, `ctx.genres` and `ctx.metadata`
+calls do nothing and `ctx.library` writes are refused, but storage writes
 would still happen. Async work that finishes late should check it is still
 current (both bundled extensions keep a module-level `ctx` and set it to `null`
 in `deactivate()`).
@@ -253,6 +257,7 @@ throws or rejects is logged and doesn't affect others.
 | `'game-launched'` | The game, plus `launchedWith` (the exe path or `'steam'`) | After a game starts from the app or a desktop shortcut. This copy has no `customName` / `customGenres`. |
 | `'playing-changed'` | `{ playing }`: the ids now running, as `ctx.games.playing()` | When a tracked game starts running or exits (only when the set of ids changes). An extension turned on later should also read `ctx.games.playing()` in `activate`. |
 | `'session-ended'` | The game, plus the [after-exit fields](#after-a-game-closes) (`outcome` is always `'played'`) | After a play session long enough to count (30 seconds or more) was added to the game's play time. `game.playtime` already includes it. |
+| `'library-changed'` | `{ favorites, hidden, collections }`, as [`ctx.library`](#ctx-reference) returns them | After favorites, hidden games or collections change: in the app, or through `ctx.library` (yours included). |
 | `'app-quit'` | none | Just before extensions are turned off on quit. |
 
 **IPC with the page script.** Channels are private to the extension: another
@@ -327,14 +332,45 @@ for extensions. Every method checks the game id against the last scan.
 Backups go to the folder chosen in Settings, as `<game>\<date> auto\`, and the
 user can restore them like any other ("made automatically by an extension").
 
-**Genres**: see [Suggested genres](#suggested-genres).
+**Library**: the user's favorites, hidden games and collections. Reads return
+frozen copies of what is saved. Writes check every game id against the last
+scan, save right away, update the window live and emit `'library-changed'`;
+each returns `{ success: true, changed }` (`changed: false` when it was already
+so) or `{ success: false, error }`. They never throw.
+
+| Member | Description |
+| --- | --- |
+| `ctx.library.favorites()` | Ids of favorite games. |
+| `ctx.library.hidden()` | Ids of hidden games (left out of every view except **Hidden**). |
+| `ctx.library.collections()` | `[{ id, name, gameIds }]`. `gameIds` may include games that aren't in the current scan (e.g. on an unplugged drive). |
+| `ctx.library.setFavorite(gameId, on)` | Add (`on === true`) or remove a favorite. |
+| `ctx.library.setHidden(gameId, on)` | Hide or unhide a game. |
+| `ctx.library.addToCollection(collectionId, gameId)` / `removeFromCollection(collectionId, gameId)` | Change a collection's games. |
+| `ctx.library.createCollection(name, gameIds?)` | Make a collection (name trimmed, at most 60 characters, not already used, case ignored). Resolves to `{ success, collection }`. |
+
+There is no way to rename or delete the user's collections, or to change
+recently played: those stay the user's. Writes are refused (`"The library has
+not been loaded yet"`) on the very first start after an upgrade from a version
+that kept favorites in the window, until the window has moved them. If the user
+and an extension change the same list at the same moment, the last write wins.
+
+**Toasts**
+
+| Member | Description |
+| --- | --- |
+| `ctx.notify(message, type?)` | Show a toast in the app window, like `glm.notify`. `type` is `'info'` (default), `'success'` or `'error'`; the message is trimmed to 300 characters. Held until the window has loaded (also across the reload when an extension is turned off); lost if the window is closed to the tray. Ignored after the extension is turned off. |
+
+**Genres, covers and descriptions**: see [Suggested genres, covers and
+descriptions](#suggested-genres-covers-and-descriptions).
 
 | Member | Description |
 | --- | --- |
 | `ctx.genres.suggest(gameId, { genres, source, notAGame? })` | Suggest genres for a game. |
-| `ctx.genres.clear(gameId)` | Remove this extension's suggestion for a game. |
-| `ctx.genres.clearAll()` | Remove all of this extension's suggestions. |
+| `ctx.genres.clear(gameId)` | Remove this extension's genre suggestion for a game. |
+| `ctx.genres.clearAll()` | Remove all of this extension's genre suggestions. |
 | `ctx.genres.steam` | Steam's genre names (frozen array), e.g. to make suggestions match Steam's. |
+| `ctx.metadata.suggest(gameId, { source, cover?, hero?, description? })` | Suggest a cover, a banner and/or a short description for a game. |
+| `ctx.metadata.clear(gameId)` / `ctx.metadata.clearAll()` | Remove this extension's metadata suggestion for a game / for all games. |
 
 **Cleanup and logging**
 
@@ -369,7 +405,9 @@ instead. A separate `BrowserWindow` is for things shown outside the app, such as
 the NVIDIA extension's always-on-top window over a running game
 (`nvidia-graphics/overlay-window.js`).
 
-## Suggested genres
+## Suggested genres, covers and descriptions
+
+### Genres
 
 Genres belong to the app: Steam genres from the scan, and genres the user sets
 with **✎ Edit genres** in a game's panel. An extension can add *suggested*
@@ -403,6 +441,42 @@ In the page, each game has `genreSuggestion`: `{ genres, source, notAGame,
 extensionId }` for the suggestion the app uses, or `null`. Use
 [`glm.registerGenreAction`](#windowglm-reference) to add a button (like "✦ Ask
 AI") to the genres row.
+
+### Covers, banners and descriptions
+
+`ctx.metadata.suggest(gameId, { source, cover?, hero?, description? })` works
+like genre suggestions: in memory only, per extension, removed when the
+extension turns off, kept across rescans, sent to the window in one batch per
+tick, and when several extensions suggest for the same game, the one whose id
+sorts first wins (its whole suggestion: fields it leaves out aren't taken from
+another extension).
+
+- `source`: required, non-empty (at most 100 characters). Shown as "(from
+  *source*)" after the description.
+- `cover`: the tile image (portrait, 2:3 like Steam's library art). `hero`: the
+  banner at the top of the game panel (wide). Each is either
+  - a `data:image/png|jpeg|gif|webp;base64,…` URL, or
+  - a full path to a `.png`, `.jpg`, `.gif` or `.webp` file inside
+    `ctx.dataPath` (or the extension's own folder). The file is read each time
+    the window shows it, so it must stay there.
+
+  At most **2 MB** each. Without a `hero`, the game panel shows the cover, as
+  it does for games that have no banner.
+- `description`: plain text, whitespace collapsed to single spaces, at most 500
+  characters. Shown in the game panel under the buttons.
+- At least one of `cover`, `hero` or `description` is required. Throws when the
+  suggestion isn't acceptable (bad data URL, file outside the allowed folders,
+  missing or too large, unknown image type).
+
+Which image is shown, first that exists: the cover the user picked with **◩
+Change cover** (it replaces both the tile and, for folder games, the banner),
+else the extension's suggestion, else the art the scan found (Steam library
+art, or an image in the game folder), else the exe's icon. The app has no
+description of its own, so a suggested one is always shown.
+
+In the page, each game has `metadataSuggestion`: `{ source, description, cover,
+hero, rev, extensionId }` (`cover` and `hero` are booleans: the image itself is
+only sent when a tile or panel shows it), or `null`.
 
 ## Page script and `window.glm`
 
@@ -475,6 +549,7 @@ styled like the app's own.
 
 | What | Where |
 | --- | --- |
+| Genre and metadata suggestions | Memory only: suggest them again in `activate()` |
 | Which extensions are on | App store key `extensions` (`{ "<id>": true }`) |
 | `ctx.storage` | App store key `ext:<id>` (an object of your keys) |
 | Files | `ctx.dataPath` = `%APPDATA%\game-library-manager\extension-data\<id>\` |

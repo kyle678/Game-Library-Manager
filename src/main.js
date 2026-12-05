@@ -12,6 +12,7 @@ const backup = require('./library-backup');
 const saveLocator = require('./save-locator');
 const accent = require('./accent-icon');
 const { ExtensionHost } = require('./extensions/host');
+const { createExtensionLibrary } = require('./extensions/library');
 
 // Project root is one level above src/. In an installed build this is inside
 // the read-only app.asar archive, so nothing may be written here.
@@ -776,7 +777,11 @@ function registerIPCHandlers() {
     if (!result.games || !extensions) return result;
     return {
       ...result,
-      games: result.games.map(g => ({ ...g, genreSuggestion: extensions.genreSuggestion(g.id) })),
+      games: result.games.map(g => ({
+        ...g,
+        genreSuggestion: extensions.genreSuggestion(g.id),
+        metadataSuggestion: extensions.metadataSuggestion(g.id),
+      })),
     };
   });
 
@@ -831,6 +836,11 @@ function registerIPCHandlers() {
   ipcMain.handle('load-cover-image', async (event, gameId, kind = 'cover') => {
     const game = getGame(gameId);
     if (!game) return { error: 'Game not found' };
+    // A cover or banner suggested by an extension (ctx.metadata) is used unless the user picked their own.
+    if (extensions && !game.customCover) {
+      const suggested = await extensions.metadataImage(game.id, kind);
+      if (suggested) return { dataUrl: suggested };
+    }
     const imagePath = kind === 'hero' ? game.heroImage : game.coverImage;
     if (!imagePath) return { error: 'No image' };
 
@@ -932,6 +942,7 @@ function registerIPCHandlers() {
     for (const key of ['favorites', 'recentlyPlayed', 'hiddenGames']) {
       if (key in lists) store.set(key, backup.cleanIdList(lists[key]));
     }
+    if ('favorites' in lists || 'hiddenGames' in lists) libraryChanged();
     return { success: true };
   });
 
@@ -1172,6 +1183,7 @@ function registerIPCHandlers() {
     if (!Array.isArray(collections)) return { success: false, error: 'Invalid collections' };
     const clean = cleanCollections(collections);
     store.set('collections', clean);
+    libraryChanged();
     return { success: true, collections: clean };
   });
 }
@@ -1563,6 +1575,30 @@ function savesForExtensions() {
   };
 }
 
+/**
+ * ctx.library (src/extensions/library.js). Changes made by an extension are sent
+ * to the page, which keeps its own copy; every change is passed to extensions
+ * as 'library-changed'.
+ */
+let extensionLibrary = null;
+function libraryForExtensions() {
+  extensionLibrary = createExtensionLibrary({
+    store,
+    getGame,
+    cleanIdList: backup.cleanIdList,
+    cleanCollections,
+    onChange(state, { fromPage }) {
+      if (!fromPage) sendToRenderer('library-changed', { favorites: state.favorites, hiddenGames: state.hidden, collections: state.collections });
+      if (extensions) extensions.emit('library-changed', state);
+    },
+  });
+  return extensionLibrary;
+}
+
+function libraryChanged() {
+  if (extensionLibrary) extensionLibrary.pageChanged();
+}
+
 function createExtensionHost() {
   extensions = new ExtensionHost({
     store,
@@ -1575,6 +1611,8 @@ function createExtensionHost() {
     ipcMain,
     steamGenres: Object.values(STEAM_GENRES),
     saves: savesForExtensions(),
+    library: libraryForExtensions(),
+    notify: (toast) => sendWhenReady('ext-notify', toast),
   });
 
   protocol.handle(EXT_SCHEME, async (request) => {
@@ -1631,7 +1669,20 @@ function createExtensionHost() {
 
   // The page can't reload itself (will-navigate blocks it), so an extension turned off reloads it from here.
   ipcMain.handle('ext-reload-window', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      rendererReady = false; // hold ctx.notify toasts until the reloaded page is there
+      mainWindow.webContents.reload();
+    }
+  });
+
+  ipcMain.handle('ext-open-folder', async () => {
+    try {
+      fs.mkdirSync(extensions.installedDir, { recursive: true });
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+    const error = await shell.openPath(extensions.installedDir);
+    return error ? { success: false, error } : { success: true };
   });
 
   ipcMain.handle('ext-invoke', async (event, id, channel, args) => {

@@ -25,6 +25,19 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('genre-suggestions', listener);
     return () => ipcRenderer.removeListener('genre-suggestions', listener);
   },
+  // Covers, banners and descriptions suggested by extensions (ctx.metadata): [{ id, suggestion | null }]
+  onMetadataSuggestions: (callback) => {
+    const listener = (event, payload) => callback(payload);
+    ipcRenderer.on('metadata-suggestions', listener);
+    return () => ipcRenderer.removeListener('metadata-suggestions', listener);
+  },
+  // An extension changed favorites, hidden games or collections (ctx.library):
+  // { favorites, hiddenGames, collections }
+  onLibraryChanged: (callback) => {
+    const listener = (event, payload) => callback(payload);
+    ipcRenderer.on('library-changed', listener);
+    return () => ipcRenderer.removeListener('library-changed', listener);
+  },
   // Events
   onGameSize: (callback) => {
     const listener = (event, payload) => callback(payload);
@@ -73,6 +86,13 @@ contextBridge.exposeInMainWorld('api', {
     install: () => ipcRenderer.invoke('ext-install'),
     remove: (id) => ipcRenderer.invoke('ext-remove', id),
     reloadWindow: () => ipcRenderer.invoke('ext-reload-window'),
+    openFolder: () => ipcRenderer.invoke('ext-open-folder'),
+    /** Toasts from ctx.notify: { id, message, type }. */
+    onNotify: (callback) => {
+      const listener = (event, toast) => callback(toast);
+      ipcRenderer.on('ext-notify', listener);
+      return () => ipcRenderer.removeListener('ext-notify', listener);
+    },
     /** Call a handler the extension registered with ctx.ipc.handle(channel, fn). */
     invoke: (id, channel, ...args) => ipcRenderer.invoke('ext-invoke', id, channel, args),
     /** Listen for ctx.ipc.send(channel, payload) from the extension. Returns an unsubscribe function. */

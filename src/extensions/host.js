@@ -18,9 +18,13 @@
  * Which extensions are on is saved in the store under 'extensions' (id -> boolean).
  * Each extension's own data is saved under 'ext:<id>'.
  *
- * Extensions can suggest genres for games (ctx.genres). The host keeps them in
- * memory only, per extension, and drops them when the extension is turned off;
- * the app shows them for games that have no Steam or hand-edited genres.
+ * Extensions can suggest genres (ctx.genres) and a cover, banner and description
+ * (ctx.metadata) for games. The host keeps them in memory only, per extension,
+ * and drops them when the extension is turned off; the app shows them only where
+ * the user hasn't set their own.
+ *
+ * Folders whose name starts with "_" or "." are skipped (extensions/_template is
+ * a starter for authors, not an extension).
  */
 const fs = require('fs');
 const path = require('path');
@@ -28,11 +32,16 @@ const { EventEmitter } = require('events');
 
 const API_VERSION = 1;
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const EVENTS = ['games-scanned', 'game-launched', 'playing-changed', 'session-ended', 'app-quit'];
+const EVENTS = ['games-scanned', 'game-launched', 'playing-changed', 'session-ended', 'library-changed', 'app-quit'];
 const DEACTIVATE_TIMEOUT_MS = 5000;
 const BEFORE_LAUNCH_TIMEOUT_MS = 10000;
 const AFTER_EXIT_TIMEOUT_MS = 2 * 60 * 1000;
 const MAX_SUGGESTED_GENRES = 20;
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+const MAX_DESCRIPTION = 500;
+const MAX_NOTIFY = 300;
+const NOTIFY_TYPES = ['info', 'success', 'error'];
+const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 
 const MIME_TYPES = {
   '.js': 'text/javascript',
@@ -78,6 +87,115 @@ function cleanSuggestion(input) {
   const source = typeof input.source === 'string' ? input.source.trim().slice(0, 100) : '';
   if (!source) throw new Error('"source" must be a non-empty string');
   return { genres, source, notAGame: input.notAGame === true };
+}
+
+/**
+ * Check an image an extension suggests: a data: URL, or a file inside one of
+ * `roots` (the extension's data folder or its own folder). At most MAX_IMAGE_BYTES.
+ * Returns { dataUrl } or { file, type }; throws when it isn't acceptable.
+ */
+function cleanImage(value, field, roots) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string' || !value) throw new Error(`"${field}" must be a data: URL or a file path`);
+  if (value.startsWith('data:')) {
+    if (value.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 40) throw new Error(`"${field}" is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB`);
+    if (!/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) {
+      throw new Error(`"${field}" must be a base64 PNG, JPEG, GIF or WebP data: URL`);
+    }
+    return { dataUrl: value };
+  }
+  const full = path.resolve(value);
+  if (!path.isAbsolute(value) || !roots.some(root => isInside(root, full))) {
+    throw new Error(`"${field}" must be a full path inside ctx.dataPath or the extension's folder`);
+  }
+  const type = IMAGE_TYPES[path.extname(full).toLowerCase()];
+  if (!type) throw new Error(`"${field}" must be a .png, .jpg, .gif or .webp file`);
+  let stat;
+  try { stat = fs.statSync(full); } catch { throw new Error(`"${field}" file not found: ${full}`); }
+  if (!stat.isFile()) throw new Error(`"${field}" is not a file: ${full}`);
+  if (stat.size > MAX_IMAGE_BYTES) throw new Error(`"${field}" is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB`);
+  return { file: full, type };
+}
+
+/** Clean a metadata suggestion (cover, hero, description) from an extension, or throw. */
+function cleanMetadata(input, roots) {
+  if (!input || typeof input !== 'object') throw new Error('suggest(gameId, { source, cover?, hero?, description? })');
+  const source = typeof input.source === 'string' ? input.source.trim().slice(0, 100) : '';
+  if (!source) throw new Error('"source" must be a non-empty string');
+  let description = null;
+  if (input.description !== undefined && input.description !== null) {
+    if (typeof input.description !== 'string') throw new Error('"description" must be a string');
+    description = input.description.replace(/\s+/g, ' ').trim().slice(0, MAX_DESCRIPTION) || null;
+  }
+  const cover = cleanImage(input.cover, 'cover', roots);
+  const hero = cleanImage(input.hero, 'hero', roots);
+  if (!cover && !hero && !description) throw new Error('Suggest at least one of "cover", "hero" or "description"');
+  return { source, cover, hero, description };
+}
+
+/**
+ * Suggestions for games from extensions, kept in memory per extension. The one
+ * shown for a game comes from the running extension whose id sorts first.
+ * Changes reach the page in one batch per tick on `channel`.
+ */
+class SuggestionStore {
+  /**
+   * @param {string} channel renderer channel for updates: [{ id, suggestion | null }]
+   * @param {(channel: string, payload: any) => void} send
+   * @param {(value: object, extId: string) => object} toPublic what the page sees of a suggestion
+   */
+  constructor(channel, send, toPublic) {
+    this.channel = channel;
+    this.send = send;
+    this.toPublic = toPublic;
+    this.byExtension = new Map(); // extension id -> Map(game id -> value)
+    this.changed = new Set();
+    this.flushTimer = null;
+  }
+
+  set(extId, gameId, value) {
+    let map = this.byExtension.get(extId);
+    if (!value) {
+      if (!map || !map.delete(gameId)) return;
+    } else {
+      if (!map) this.byExtension.set(extId, map = new Map());
+      map.set(gameId, value);
+    }
+    this._queue(gameId);
+  }
+
+  clear(extId) {
+    const map = this.byExtension.get(extId);
+    if (!map) return;
+    this.byExtension.delete(extId);
+    for (const gameId of map.keys()) this._queue(gameId);
+  }
+
+  /** The winning suggestion for a game: { extId, value }, or null. */
+  winner(gameId) {
+    for (const extId of [...this.byExtension.keys()].sort()) {
+      const value = this.byExtension.get(extId).get(gameId);
+      if (value) return { extId, value };
+    }
+    return null;
+  }
+
+  /** What the page sees of the winning suggestion, or null. */
+  publicFor(gameId) {
+    const win = this.winner(gameId);
+    return win ? this.toPublic(win.value, win.extId) : null;
+  }
+
+  _queue(gameId) {
+    this.changed.add(gameId);
+    if (this.flushTimer) return;
+    this.flushTimer = setImmediate(() => {
+      this.flushTimer = null;
+      const updates = [...this.changed].map(id => ({ id, suggestion: this.publicFor(id) }));
+      this.changed.clear();
+      this.send(this.channel, updates);
+    });
+  }
 }
 
 /** "key" or "key.path.inside" -> the value in the store, or undefined. */
@@ -163,8 +281,14 @@ class ExtensionHost {
    * @param {string[]} [opts.steamGenres] Steam's genre names (ctx.genres.steam)
    * @param {object} [opts.saves] the app's save backups (ctx.saves): { folders(gameId),
    *   backups(gameId), backUp(gameId, madeBy), deleteBackup(gameId, name, madeBy) }
+   * @param {object} [opts.library] favorites, hidden games and collections (ctx.library):
+   *   { state(), setListMember(list, gameId, on), addToCollection(collectionId, gameId),
+   *   removeFromCollection(collectionId, gameId), createCollection(name, gameIds) }.
+   *   It checks game ids against the scan and tells the page.
+   * @param {(toast: { id, message, type }) => void} [opts.notify] show a toast in the
+   *   page, held until it has loaded (ctx.notify)
    */
-  constructor({ store, bundledDir, installedDir, dataDir, getGames, getPlayingIds = () => [], sendToRenderer, ipcMain, steamGenres = [], saves = null }) {
+  constructor({ store, bundledDir, installedDir, dataDir, getGames, getPlayingIds = () => [], sendToRenderer, ipcMain, steamGenres = [], saves = null, library = null, notify = null }) {
     this.store = store;
     this.bundledDir = bundledDir;
     this.installedDir = installedDir;
@@ -175,14 +299,27 @@ class ExtensionHost {
     this.ipcMain = ipcMain;
     this.steamGenres = Object.freeze([...steamGenres]);
     this.saves = saves;
+    this.library = library;
+    this.notify = notify;
     this.events = new EventEmitter();
     this.events.setMaxListeners(0);
     this.known = new Map();   // id -> { id, dir, source, manifest?, error?, shadowsBundled }
     this.active = new Map();  // id -> { module, ctx, disposers: Function[], handlers: Map }
     this.activationErrors = new Map(); // id -> message from the last failed activation
-    this.suggestions = new Map(); // extension id -> Map(game id -> { genres, source, notAGame })
-    this.changedSuggestions = new Set(); // game ids whose suggestion changed since the last push
-    this.suggestionFlush = null;
+    const send = (channel, payload) => this.sendToRenderer(channel, payload);
+    // Genres: { genres, source, notAGame }
+    this.genreSuggestions = new SuggestionStore('genre-suggestions', send, (value, extId) => ({ ...value, extensionId: extId }));
+    // Cover, banner and description: { source, cover, hero, description, rev }. The page
+    // gets only whether there is an image; it asks for it with load-cover-image.
+    this.metadataSuggestions = new SuggestionStore('metadata-suggestions', send, (value, extId) => ({
+      source: value.source,
+      description: value.description,
+      cover: Boolean(value.cover),
+      hero: Boolean(value.hero),
+      rev: value.rev,
+      extensionId: extId,
+    }));
+    this.metadataRev = 0;
   }
 
   // ---------------------------------------------------------------
@@ -193,7 +330,9 @@ class ExtensionHost {
     const found = [];
     let names = [];
     try {
-      names = fs.readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name);
+      names = fs.readdirSync(dir, { withFileTypes: true })
+        .filter(d => d.isDirectory() && !/^[_.]/.test(d.name)) // _template etc. aren't extensions
+        .map(d => d.name);
     } catch {
       return found; // folder doesn't exist yet
     }
@@ -359,17 +498,74 @@ class ExtensionHost {
          */
         suggest(gameId, suggestion) {
           if (typeof gameId !== 'string' || !gameId) throw new Error('suggest(gameId, suggestion) needs a game id');
-          host._setSuggestion(id, gameId, cleanSuggestion(suggestion));
+          const clean = cleanSuggestion(suggestion);
+          if (host.active.has(id)) host.genreSuggestions.set(id, gameId, clean);
         },
         /** Remove this extension's suggestion for a game. */
         clear(gameId) {
-          if (typeof gameId === 'string') host._setSuggestion(id, gameId, null);
+          if (typeof gameId === 'string') host.genreSuggestions.set(id, gameId, null);
         },
         /** Remove all of this extension's suggestions. */
         clearAll() {
-          host._clearSuggestions(id);
+          host.genreSuggestions.clear(id);
         },
       }),
+      metadata: Object.freeze({
+        /**
+         * Suggest a cover, banner (hero) image and/or short description for a game.
+         * Images are a data: URL or a file inside ctx.dataPath (or the extension's
+         * folder), at most MAX_IMAGE_BYTES. Shown only where the user hasn't set
+         * their own, and only while this extension is on. Not saved.
+         */
+        suggest(gameId, suggestion) {
+          if (typeof gameId !== 'string' || !gameId) throw new Error('suggest(gameId, suggestion) needs a game id');
+          const clean = cleanMetadata(suggestion, [dataPath, ext.dir]);
+          if (host.active.has(id)) host.metadataSuggestions.set(id, gameId, { ...clean, rev: ++host.metadataRev });
+        },
+        clear(gameId) {
+          if (typeof gameId === 'string') host.metadataSuggestions.set(id, gameId, null);
+        },
+        clearAll() {
+          host.metadataSuggestions.clear(id);
+        },
+      }),
+      library: Object.freeze({
+        /** Ids of the user's favorite games (frozen array). */
+        favorites() {
+          return Object.freeze([...host._library('state').favorites]);
+        },
+        /** Ids of hidden games (frozen array). */
+        hidden() {
+          return Object.freeze([...host._library('state').hidden]);
+        },
+        /** The user's collections: frozen [{ id, name, gameIds }]. */
+        collections() {
+          return frozenCopy(host._library('state').collections);
+        },
+        setFavorite(gameId, on) {
+          return host._libraryWrite(id, 'setListMember', 'favorites', gameId, on === true);
+        },
+        setHidden(gameId, on) {
+          return host._libraryWrite(id, 'setListMember', 'hidden', gameId, on === true);
+        },
+        addToCollection(collectionId, gameId) {
+          return host._libraryWrite(id, 'addToCollection', collectionId, gameId);
+        },
+        removeFromCollection(collectionId, gameId) {
+          return host._libraryWrite(id, 'removeFromCollection', collectionId, gameId);
+        },
+        /** Make a new collection (name must be new), optionally with games in it. */
+        createCollection(name, gameIds = []) {
+          return host._libraryWrite(id, 'createCollection', name, gameIds);
+        },
+      }),
+      /** Show a toast in the app window ('info', 'success' or 'error'). Held until the page has loaded. */
+      notify(message, type = 'info') {
+        if (!host.active.has(id) || !host.notify) return;
+        const text = String(message === undefined || message === null ? '' : message).trim().slice(0, MAX_NOTIFY);
+        if (!text) return;
+        host.notify({ id, message: text, type: NOTIFY_TYPES.includes(type) ? type : 'info' });
+      },
       /** Subscribe to one of EVENTS. Returns an unsubscribe function. */
       on(event, listener) {
         if (!EVENTS.includes(event)) throw new Error(`Unknown event "${event}"`);
@@ -482,7 +678,8 @@ class ExtensionHost {
       const mod = require(path.join(ext.dir, ext.manifest.main));
       record.module = mod;
       record.ctx = this._createContext(ext, record);
-      record.disposers.push(() => this._clearSuggestions(id));
+      record.disposers.push(() => this.genreSuggestions.clear(id));
+      record.disposers.push(() => this.metadataSuggestions.clear(id));
       this.active.set(id, record);
       if (typeof mod.activate === 'function') await mod.activate(record.ctx);
       console.log(`Extension ${id} ${ext.manifest.version} activated (${ext.source})`);
@@ -546,47 +743,58 @@ class ExtensionHost {
   // Genre suggestions
   // ---------------------------------------------------------------
 
-  _setSuggestion(extId, gameId, suggestion) {
-    if (!this.active.has(extId)) return;
-    let map = this.suggestions.get(extId);
-    if (!suggestion) {
-      if (!map || !map.delete(gameId)) return;
-    } else {
-      if (!map) this.suggestions.set(extId, map = new Map());
-      map.set(gameId, suggestion);
-    }
-    this._queueSuggestionPush(gameId);
-  }
-
-  _clearSuggestions(extId) {
-    const map = this.suggestions.get(extId);
-    if (!map) return;
-    this.suggestions.delete(extId);
-    for (const gameId of map.keys()) this._queueSuggestionPush(gameId);
-  }
-
-  /** Changes are sent to the page in one batch, so restoring a whole cache is one message. */
-  _queueSuggestionPush(gameId) {
-    this.changedSuggestions.add(gameId);
-    if (this.suggestionFlush) return;
-    this.suggestionFlush = setImmediate(() => {
-      this.suggestionFlush = null;
-      const updates = [...this.changedSuggestions].map(id => ({ id, suggestion: this.genreSuggestion(id) }));
-      this.changedSuggestions.clear();
-      this.sendToRenderer('genre-suggestions', updates);
-    });
-  }
-
   /**
-   * The suggestion the app shows for a game: from the first running extension
+   * The genre suggestion the app shows for a game: from the first running extension
    * (by id) that has one, as { genres, source, notAGame, extensionId }, or null.
    */
   genreSuggestion(gameId) {
-    for (const extId of [...this.suggestions.keys()].sort()) {
-      const suggestion = this.suggestions.get(extId).get(gameId);
-      if (suggestion) return { ...suggestion, extensionId: extId };
+    return this.genreSuggestions.publicFor(gameId);
+  }
+
+  /**
+   * The metadata suggestion the page sees for a game: { source, description,
+   * cover, hero (booleans), rev, extensionId }, or null.
+   */
+  metadataSuggestion(gameId) {
+    return this.metadataSuggestions.publicFor(gameId);
+  }
+
+  /**
+   * The suggested image for a game as a data: URL, or null. kind is 'cover' or
+   * 'hero'. Files are read now and checked again against the size limit.
+   */
+  async metadataImage(gameId, kind) {
+    const win = this.metadataSuggestions.winner(gameId);
+    const image = win && win.value[kind === 'hero' ? 'hero' : 'cover'];
+    if (!image) return null;
+    if (image.dataUrl) return image.dataUrl;
+    try {
+      const buffer = await fs.promises.readFile(image.file);
+      if (buffer.length > MAX_IMAGE_BYTES) throw new Error('larger than the limit');
+      return `data:${image.type};base64,${buffer.toString('base64')}`;
+    } catch (err) {
+      console.error(`[ext:${win.extId}]`, `suggested ${kind} image ${image.file} can't be read:`, err.message);
+      return null;
     }
-    return null;
+  }
+
+  // ---------------------------------------------------------------
+  // Library (favorites, hidden games, collections)
+  // ---------------------------------------------------------------
+
+  _library(method, ...args) {
+    if (!this.library) throw new Error('The library is not available');
+    return this.library[method](...args);
+  }
+
+  /** A write from an extension: refused once it's off; the app checks ids and tells the page. */
+  _libraryWrite(extId, method, ...args) {
+    if (!this.active.has(extId)) return { success: false, error: 'Extension is not running' };
+    try {
+      return structuredClone(this._library(method, ...args));
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
   }
 
   // ---------------------------------------------------------------

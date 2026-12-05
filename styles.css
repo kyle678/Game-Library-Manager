@@ -878,6 +878,15 @@ body {
   color: var(--text-muted);
 }
 
+/* A description suggested by an extension (ctx.metadata) */
+.game-detail-description {
+  margin: -8px 0 20px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
 .genre-source {
   font-size: 11px;
   color: var(--text-muted);

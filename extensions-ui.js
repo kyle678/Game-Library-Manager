@@ -188,6 +188,11 @@ function glmOpenOverlay({ html = '', className = '', onClose } = {}) {
   return handle;
 }
 
+// Toasts from extensions' main scripts (ctx.notify). The main process holds them until the page has loaded.
+window.api.ext.onNotify(({ message, type }) => {
+  showNotification(String(message), ['info', 'success', 'error'].includes(type) ? type : 'info');
+});
+
 // Escape closes the top extension overlay only, not the Settings or game panel under it.
 window.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || extOverlayStack.length === 0) return;
