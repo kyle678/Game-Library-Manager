@@ -678,8 +678,8 @@ the name in the member list).
   (`\?\pipe\discord-ipc-0` … `-9`): the handshake, `SET_ACTIVITY` and ping/pong.
   No dependencies, no network and no Discord login. The activity is tied to the
   app's pid, and Discord drops it when the pipe closes.
-- `main.js`: settings (`settings`) and games kept off Discord (`hidden`) in
-  storage. Follows `playing-changed` and shows the most recently started game
+- `main.js`: settings (`settings`), games kept off Discord (`hidden`) and
+  per-game names to show instead of the app's (`names`) in storage. Follows `playing-changed` and shows the most recently started game
   that isn't hidden, with its start time from `game.playtime.playingSince`,
   Steam header art for Steam games and optionally the total playtime. Connects
   only while there's something to show, tries again every 15 seconds if Discord
@@ -687,7 +687,7 @@ the name in the member list).
   `deactivate()`, which clears the activity. If Discord rejects
   `status_display_type` it tries once without it.
 - `renderer.js`: the Settings section (application ID with setup steps, display
-  options, connection status, "↻ Connect") and a "Show on Discord" checkbox in
-  the game panel.
+  options, connection status, "↻ Connect") and, in the game panel, a "Show on
+  Discord" checkbox with a field for the name Discord shows for that game.
 - Shows: `playing-changed` with no launch hooks, a long-lived connection to
   another local program that is opened and closed on demand.

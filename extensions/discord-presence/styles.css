@@ -48,3 +48,23 @@
   font-size: 11px;
   color: var(--accent-green);
 }
+
+.dp-name-row {
+  margin-top: 6px;
+}
+
+.dp-name-row input {
+  width: 100%;
+  max-width: 320px;
+  padding: 5px 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.dp-name-row input:focus {
+  outline: none;
+  border-color: var(--accent);
+}

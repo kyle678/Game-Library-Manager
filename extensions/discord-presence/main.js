@@ -14,6 +14,7 @@
  * Saved in the extension's storage:
  *   'settings': { clientId, showElapsed, showCover, showPlaytime, nameInStatus }
  *   'hidden':   gameId -> true, for games never shown on Discord
+ *   'names':    gameId -> the name to show on Discord instead of the app's
  */
 const { shell } = require('electron');
 const { DiscordIpc } = require('./discord-ipc');
@@ -61,12 +62,20 @@ function hidden() {
   return isObject(saved) ? saved : {};
 }
 
+function names() {
+  const saved = ctx.storage.get('names', {});
+  return isObject(saved) ? saved : {};
+}
+
 function setStatus(next) {
   status = next;
   if (ctx) ctx.ipc.send('status', status);
 }
 
+/** The name Discord shows: this extension's per-game name, else the app's. */
 function displayName(game) {
+  const own = names()[game.id];
+  if (typeof own === 'string' && own.trim()) return own.trim();
   return game.customName || game.name || 'a game';
 }
 
@@ -217,7 +226,7 @@ async function apply() {
     }
   }
   shown = JSON.stringify(activity);
-  setStatus({ ...status, state: 'connected', game: displayName(game) });
+  setStatus({ ...status, state: 'connected', game: displayName(game), gameId: game.id });
 }
 
 /** Runs apply() one at a time, so connects and activity changes never overlap. */
@@ -278,6 +287,17 @@ function activate(context) {
     ctx.storage.set('hidden', all);
     update();
     return { success: true };
+  });
+  ctx.ipc.handle('names-get', () => names());
+  ctx.ipc.handle('name-set', (gameId, name) => {
+    if (typeof gameId !== 'string') return { success: false };
+    const clean = typeof name === 'string' ? name.trim().slice(0, 128) : '';
+    const all = names();
+    if (clean) all[gameId] = clean;
+    else delete all[gameId];
+    ctx.storage.set('names', all);
+    update();
+    return { success: true, name: clean };
   });
   ctx.ipc.handle('open-portal', () => shell.openExternal(PORTAL_URL));
   ctx.ipc.handle('retry', () => {

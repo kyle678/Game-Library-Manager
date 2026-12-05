@@ -12,13 +12,15 @@
   let settings = null;
   let status = { state: 'idle' };
   let hidden = new Set();
+  let names = {};  // gameId -> name shown on Discord instead of the app's
   let body = null; // the Settings section
 
   async function load() {
-    const [info, hiddenIds] = await Promise.all([call('get'), call('hidden-get')]);
+    const [info, hiddenIds, savedNames] = await Promise.all([call('get'), call('hidden-get'), call('names-get')]);
     settings = info.settings;
     status = info.status;
     hidden = new Set(hiddenIds);
+    names = savedNames || {};
   }
 
   // ===================================
@@ -128,19 +130,50 @@
   }
 
   // ===================================
-  // Game panel: "Show on Discord"
+  // Game panel: "Show on Discord" and the name to show
   // ===================================
+
+  function isLive(game) {
+    return !hidden.has(game.id) && status.state === 'connected' && status.gameId === game.id;
+  }
 
   function sectionHTML(game) {
     if (!settings || !settings.clientId) return '';
     const show = !hidden.has(game.id);
-    const live = show && status.state === 'connected' && status.game === glm.displayName(game);
-    return `
+    const toggle = `
       <label class="dp-toggle" title="Show this game as your Discord activity while it runs.">
         <input type="checkbox" data-dp-show${show ? ' checked' : ''}>
         <span>Show on Discord</span>
-        ${live ? '<span class="dp-live">● Showing now</span>' : ''}
+        ${isLive(game) ? '<span class="dp-live">● Showing now</span>' : ''}
       </label>`;
+    if (!show) return toggle;
+    return `
+      ${toggle}
+      <div class="dp-name-row">
+        <input type="text" data-dp-name maxlength="128" spellcheck="false"
+          value="${escapeHtml(names[game.id] || '')}"
+          placeholder="${escapeHtml(glm.displayName(game))}"
+          aria-label="Name shown on Discord"
+          title="The name Discord shows for this game. Leave it empty to use the game's name in the app.">
+      </div>`;
+  }
+
+  async function setName(game, input) {
+    const before = names[game.id] || '';
+    let result;
+    try {
+      result = await call('name-set', game.id, input.value);
+    } catch (err) {
+      result = { success: false };
+    }
+    if (!result.success) {
+      glm.notify('Could not save the Discord name', 'error');
+      input.value = before;
+      return;
+    }
+    if (result.name) names[game.id] = result.name;
+    else delete names[game.id];
+    input.value = result.name;
   }
 
   async function setShown(game, show) {
@@ -172,13 +205,18 @@
     render: sectionHTML,
     onChange(e, game) {
       if (e.target.matches('[data-dp-show]')) setShown(game, e.target.checked);
+      if (e.target.matches('[data-dp-name]')) setName(game, e.target);
     },
   });
 
   glm.on(EXT, 'status', (next) => {
+    const id = glm.currentGameId();
+    const game = id && glm.getGame(id);
+    const wasLive = game ? isLive(game) : false;
     status = next;
     updateStatusView();
-    glm.refreshGameDetail();
+    // Re-render only when "Showing now" changes, so typing in the name field isn't interrupted.
+    if (game && isLive(game) !== wasLive) glm.refreshGameDetail();
   });
 
   load()
