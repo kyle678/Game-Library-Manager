@@ -1407,6 +1407,15 @@ the stream window (see the Streaming notes below).*
     the picture, the window losing focus, the menu, the stream ending or the
     window closing puts the user's pointers back (the helper also does on
     exit, and on its next start if it was killed).
+  - No stand-in arrow from the host: when a game hides the pointer, the
+    screen capture (WebRTC's cursor monitor) draws Windows' standard arrow
+    in its place, pictured at the moment the pointer hides, so the client saw
+    an arrow the host's screen didn't (on top of the game's own pointer, or
+    in a game with none). During a game stream the host helper keeps the
+    standard arrow blank whenever it isn't the pointer actually shown, and
+    puts it back as soon as something shows it (a WinEvent hook on the
+    pointer, plus a check every 50 ms); the stream ending puts it back too,
+    as does the next game stream if the helper was killed.
   - While the client has control, the host's pointer is kept on the streamed
     display (`ClipCursor`, renewed before each mouse command since Windows
     drops it when the foreground window changes), so it can't slide onto

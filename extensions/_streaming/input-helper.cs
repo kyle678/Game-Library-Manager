@@ -20,7 +20,9 @@
 //   f <folder>                        the game's folder: from then on, input only while the
 //                                     game is in front, never keys that leave it, no absolute
 //                                     moves, the pointer kept inside the game's window and
-//                                     clicks only on the game's own windows (see WatchGame)
+//                                     clicks only on the game's own windows (see WatchGame);
+//                                     and the standard arrow blank while it isn't the pointer
+//                                     shown, so the capture can't draw it (see StartArrowGuard)
 // Writes "ready" once started, and "pad-error <text>" if controllers can't be
 // made (ViGEmBus missing).
 //
@@ -478,6 +480,7 @@ static class GlmStreamInput {
         if (gameDir == null && line.Length > 2) {
           gameDir = Path.GetFullPath(line.Substring(2)).TrimEnd('\\', '/').ToLowerInvariant() + "\\";
           new Thread(WatchGame) { IsBackground = true }.Start();
+          StartArrowGuard();
         }
         break;
       case "k": {
@@ -592,6 +595,76 @@ static class GlmStreamInput {
     cursorsBlank = false;
   }
 
+  // ---------- no stand-in arrow in a game stream (host) ----------
+  // When the pointer is hidden (as games do), the screen capture (WebRTC's
+  // cursor monitor) draws the standard arrow in its place, taking that arrow's
+  // picture at the moment the pointer hides. So the client saw a Windows arrow
+  // this PC's screen didn't show, on top of the game's own pointer or none.
+  // While a game streams, the standard arrow is kept blank whenever it isn't
+  // the pointer actually shown, and put back as soon as something shows it
+  // (a WinEvent hook on the pointer, and a check every 50 ms).
+  const uint OCR_NORMAL = 32512;
+  const uint EVENT_OBJECT_SHOW = 0x8002, EVENT_OBJECT_NAMECHANGE = 0x800C, WINEVENT_OUTOFCONTEXT = 0;
+  const int OBJID_CURSOR = -9;
+  [StructLayout(LayoutKind.Sequential)]
+  struct CURSORINFO { public int cbSize; public int flags; public IntPtr hCursor; public POINT pt; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public POINT pt; }
+  delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+  [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO info);
+  [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr inst, IntPtr name);
+  [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint pid, uint thread, uint flags);
+  [DllImport("user32.dll")] static extern bool PeekMessage(out MSG msg, IntPtr hwnd, uint min, uint max, uint remove);
+  [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref MSG msg);
+  [DllImport("user32.dll")] static extern uint MsgWaitForMultipleObjects(uint count, IntPtr[] handles, bool all, uint ms, uint wake);
+  static readonly object arrowLock = new object();
+  static WinEventProc arrowHook; // kept here so it isn't collected
+  static IntPtr standardArrow;
+  static bool arrowBlank, arrowGuardStopped;
+
+  static void StartArrowGuard() {
+    standardArrow = LoadCursor(IntPtr.Zero, new IntPtr(OCR_NORMAL)); // the same handle whether blank or not
+    if (standardArrow == IntPtr.Zero) return;
+    RestoreCursors(); // an earlier run may have been killed while the arrow was blank
+    new Thread(() => {
+      arrowHook = (hook, ev, hwnd, idObject, idChild, thread, time) => { if (idObject == OBJID_CURSOR) CheckArrow(); };
+      SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_NAMECHANGE, IntPtr.Zero, arrowHook, 0, 0, WINEVENT_OUTOFCONTEXT);
+      MSG msg;
+      while (!arrowGuardStopped) {
+        CheckArrow();
+        MsgWaitForMultipleObjects(0, null, false, 50, 0x04FF); // QS_ALLINPUT: the hook's events come as messages
+        while (PeekMessage(out msg, IntPtr.Zero, 0, 0, 1)) DispatchMessage(ref msg); // PM_REMOVE
+      }
+    }) { IsBackground = true }.Start();
+  }
+
+  static void CheckArrow() {
+    var info = new CURSORINFO { cbSize = Marshal.SizeOf(typeof(CURSORINFO)) };
+    if (!GetCursorInfo(ref info)) return;
+    bool arrowShown = (info.flags & 1) != 0 && info.hCursor == standardArrow; // CURSOR_SHOWING
+    lock (arrowLock) {
+      if (arrowGuardStopped || arrowShown != arrowBlank) return;
+      if (arrowShown) RestoreCursors();
+      else {
+        var and = new byte[32 * 4];
+        for (int i = 0; i < and.Length; i++) and[i] = 0xFF;
+        IntPtr blank = CreateCursor(IntPtr.Zero, 0, 0, 32, 32, and, new byte[32 * 4]);
+        if (blank == IntPtr.Zero) return;
+        SetSystemCursor(CopyIcon(blank), OCR_NORMAL); // takes ownership of the copy
+        DestroyCursor(blank);
+      }
+      arrowBlank = !arrowShown;
+    }
+  }
+
+  static void StopArrowGuard() {
+    lock (arrowLock) {
+      arrowGuardStopped = true;
+      if (arrowBlank) RestoreCursors();
+      arrowBlank = false;
+    }
+  }
+
   static int CursorMode() {
     RestoreCursors();
     Console.WriteLine("ready");
@@ -633,6 +706,7 @@ static class GlmStreamInput {
     } finally {
       ReleaseAll(); // the stream ended: never leave a key held down
       LetGo();
+      StopArrowGuard(); // the standard arrow back as it was
       for (int i = 0; i < 4; i++) Unplug(i);
       if (bus != IntPtr.Zero) CloseHandle(bus);
     }
