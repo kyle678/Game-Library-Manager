@@ -1,0 +1,10 @@
+/* My Extension. Prefix class names with something of your own (here "myext-"). */
+.myext-input {
+  width: 100%;
+  margin: 12px 0;
+  padding: 8px 10px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  font-size: 14px;
+}

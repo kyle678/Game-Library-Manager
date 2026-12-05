@@ -10,6 +10,9 @@ one. It is checked against the code in:
   collections).
 - `extensions-ui.js`: `window.glm` for page scripts, loading extension files into
   the page, and **Settings → Extensions**.
+- `contributions.js`: the registries behind sort options, filters, tile badges,
+  toolbar buttons and the game menu (shared by the app and extensions), the
+  guard every extension callback runs through, and the popup menu.
 - `src/main.js` (section "Extensions") and `src/preload.js` (`window.api.ext`):
   the IPC between them.
 
@@ -22,6 +25,8 @@ one. It is checked against the code in:
 5. [Main script and `ctx`](#main-script-and-ctx)
 6. [Suggested genres, covers and descriptions](#suggested-genres-covers-and-descriptions)
 7. [Page script and `window.glm`](#page-script-and-windowglm)
+   - [The library view: sort, filters, badges, toolbar, game menu](#the-library-view-sort-filters-badges-toolbar-game-menu)
+   - [When your callbacks fail](#when-your-callbacks-fail)
 8. [How extension files reach the page](#how-extension-files-reach-the-page)
 9. [Saved data](#saved-data)
 10. [Packaging (bundled extensions)](#packaging-bundled-extensions)
@@ -62,6 +67,9 @@ off and shows the error in Settings instead of breaking the app.
 
 - The folder name must equal the manifest's `id`; otherwise it shows in Settings
   with an error and can't be turned on.
+- Folders whose name starts with `_` or `.` are skipped. `extensions/_template/`
+  (the [starter template](#installing-testing-and-debugging)) is one; it isn't
+  packed into builds either.
 - If the same id exists in both places, the **installed** copy is used (Settings
   shows "Installed · replaces the bundled copy"). Removing the installed copy
   brings the bundled one back, turned off.
@@ -77,6 +85,8 @@ off and shows the error in Settings instead of breaking the app.
 and any error, and has:
 
 - a switch to turn each one on or off (takes effect right away);
+- **Open extensions folder**: opens the installed folder in Explorer (creating it
+  if needed), to drop an extension folder in or edit one in place;
 - **Install from folder…**: checks the folder's manifest, asks for
   confirmation, then copies the folder (without `.git` and `node_modules/.cache`)
   to the installed folder, replacing an installed copy with the same id. An
@@ -128,7 +138,9 @@ restarted after a library import:
    served.
 4. In the window: if the extension's page script or stylesheet was loaded, the
    window **reloads** (page code can't be taken out cleanly) and Settings opens
-   again at Extensions. Its page script simply isn't loaded after the reload.
+   again at Extensions. Its page script simply isn't loaded after the reload, so
+   everything it registered (Settings sections, sort options, filters, badges,
+   toolbar buttons, menu items) is gone.
 
 **Your `deactivate()` must stop everything `ctx` doesn't know about:** child
 processes, timers and intervals, sockets and servers, file watchers, pending
@@ -346,7 +358,7 @@ so) or `{ success: false, error }`. They never throw.
 | `ctx.library.setFavorite(gameId, on)` | Add (`on === true`) or remove a favorite. |
 | `ctx.library.setHidden(gameId, on)` | Hide or unhide a game. |
 | `ctx.library.addToCollection(collectionId, gameId)` / `removeFromCollection(collectionId, gameId)` | Change a collection's games. |
-| `ctx.library.createCollection(name, gameIds?)` | Make a collection (name trimmed, at most 60 characters, not already used, case ignored). Resolves to `{ success, collection }`. |
+| `ctx.library.createCollection(name, gameIds?)` | Make a collection (name trimmed, at most 60 characters, not already used, case ignored). Returns `{ success, collection }`. |
 
 There is no way to rename or delete the user's collections, or to change
 recently played: those stay the user's. Writes are refused (`"The library has
@@ -486,6 +498,19 @@ extension is turned on, or when the window loads with it on. Use only
 Wrap the script in `(() => { ... })()` to keep its variables private. There is
 no "page deactivate": when the extension is turned off the window reloads.
 
+**Checking for features.** `glm.apiVersion` stays `1` while the API only grows.
+Members added after the first version are listed below with the app version
+that added them; check with `glm.has(name)` before using one, so your extension
+still loads (with less) in an older app:
+
+```js
+if (glm.has && glm.has('registerTileBadge')) {
+  glm.registerTileBadge({ id: 'my-extension:note', render: game => notes[game.id] || '' });
+}
+```
+
+(`glm.has` itself is new in 1.2.0, hence `glm.has &&`.)
+
 ### `window.glm` reference
 
 | Member | Description |
@@ -505,10 +530,23 @@ no "page deactivate": when the extension is turned off the window reloads.
 | `glm.effectiveGenres(game)` | The genres the app shows for a game (hand-edited, else Steam, else suggested). |
 | `glm.invoke(id, channel, ...args)` | Calls `ctx.ipc.handle(channel)` in the main script; returns a promise. Same as `window.api.ext.invoke`. |
 | `glm.on(id, channel, cb)` | Listens for `ctx.ipc.send(channel, payload)`; returns an unsubscribe function. Same as `window.api.ext.on`. |
+| `glm.has(name)` | *1.2.0.* `true` if this app has `glm[name]`. |
+| `glm.registerSortOption({ id, label, compare })` | *1.2.0.* See [The library view](#the-library-view-sort-filters-badges-toolbar-game-menu). |
+| `glm.registerFilter({ id, label, type?, options?, allLabel?, title?, test })` | *1.2.0.* As above. |
+| `glm.registerTileBadge({ id, render })` | *1.2.0.* As above. |
+| `glm.registerToolbarButton({ id, title, icon, onClick, isActive? })` | *1.2.0.* As above. |
+| `glm.registerGameMenuItem({ id, label, when?, onClick })` | *1.2.0.* As above. |
+| `glm.onGamesChanged(cb)` | *1.2.0.* `cb()` after the games change: a scan, a name or genres edited, genre or metadata suggestions, play time, favorites, hidden games or collections (by the user or through `ctx.library`). Called once per batch of changes, a moment after them. Returns an unsubscribe function. |
+| `glm.refreshLibrary()` | *1.2.0.* Re-render the library (tiles and their badges, filter options, toolbar buttons) on the next frame. Call it after your data changes; many calls in a row cost one render. |
+| `glm.getCollections()` | *1.2.0.* The user's collections, frozen: `[{ id, name, gameIds }]`. To change them, use `ctx.library` in the main script. |
 
 The `game` passed to `render` and event callbacks is one of these frozen views.
-Errors thrown by your callbacks are logged to the window's console (mostly
-prefixed `[ext:<id>]`) and the rest of the page keeps working.
+Since 1.2.0 views also have `favorite` and `hidden` (booleans) and
+`metadataSuggestion` (see [Covers, banners and
+descriptions](#covers-banners-and-descriptions)). Errors thrown by your
+callbacks are logged to the window's console, prefixed `[ext:<id>]`, and the
+rest of the page keeps working; see [When your callbacks
+fail](#when-your-callbacks-fail).
 
 Inline handlers (`onclick="…"`) don't work (see below); attach listeners in
 `render(el)` for Settings sections, or use the `onClick` / `onChange` / `onInput`
@@ -523,6 +561,105 @@ such as `--accent`, `--text-primary`, `--text-secondary`, `--text-muted`,
 `--bg-primary`, `--bg-tertiary`, `--border-color`. Settings sections get the
 classes `setting-group ext-settings-section`; text inputs and selects inside are
 styled like the app's own.
+
+### The library view: sort, filters, badges, toolbar, game menu
+
+*App version 1.2.0 and later.* These add to the main library view. The app's
+own sort options, its Genre and Folder filters and its own game menu items are
+registered the same way (in `renderer.js`, owner `app`), so extensions' entries
+sit beside them and behave the same.
+
+**Ids.** Every id here is `"<your extension id>:<name>"`, e.g.
+`"my-extension:rating"` (the name: letters, digits, `_`, `.` and `-`, at most 64
+characters). Registering throws if the id has another form, names an
+extension that isn't running, or is already used. Each `register…` returns an
+unregister function.
+
+**Games.** Callbacks get frozen game views, as `glm.getGame` returns (with
+`displayName`, `favorite`, `hidden`, `genreSuggestion`, `metadataSuggestion`).
+Within one render the same view is reused for a game, so sort, filter and badge
+callbacks don't pay for a copy each call.
+
+| Method | What it adds |
+| --- | --- |
+| `registerSortOption({ id, label, compare(a, b) })` | An entry in the sort menu (the **⇅** button) and **Settings → Sort Order**, after the app's own. `compare` returns a number like `Array.prototype.sort`'s; ties are sorted by name. `label` at most 40 characters. The choice is saved; if your extension is off (or its option isn't registered yet while the page loads), games sort by name until it is. The **Recently Played** view always sorts by recency. |
+| `registerFilter({ id, label, type: 'select', options, allLabel?, title?, test(game, value) })` | A drop-down in the filter bar, after Genre and Folder. `options` is an array of `{ value, label }` (or plain strings), or a function `(games) => array` that runs each time the filter bar refreshes, with the games that aren't hidden (for counts like "Action (12)"). At most 200 options; values are non-empty strings and `'all'` is reserved for the first option, labelled `allLabel` (default "All"). `test(game, value)` runs for the chosen value and returns `true` to keep the game. A value that's no longer offered goes back to "All". |
+| `registerFilter({ id, label, type: 'toggle', title?, test(game, true) })` | An on/off button in the filter bar. While it's on, `test(game, true)` must return `true` to keep a game. |
+| `registerTileBadge({ id, render(game) })` | A small label on grid tiles (over the top-left of the cover) and list rows (after the name). `render` returns text, `{ text, title?, tone? }`, or nothing (`''`, `null`, `undefined`, `false`) for no badge. **Text only**: it's escaped, and cut to 24 characters. `tone` is `'accent'` (default), `'info'`, `'success'`, `'warning'`, `'danger'` or `'muted'`; `title` is the tooltip. A tile shows at most 4 badges, in registration order. |
+| `registerToolbarButton({ id, title, icon, onClick(event), isActive?() })` | A button in the header, before the grid/list buttons. `icon` is short text (a symbol or emoji; the first 4 characters are shown), `title` its tooltip. If `isActive` is given, the button shows pressed while it returns `true`; it's checked after each click and on `glm.refreshLibrary()`. |
+| `registerGameMenuItem({ id, label, when?(game), onClick(game) })` | An item in the menu that opens when a tile or list row is right-clicked, after the app's items (Launch, Show details, Add to / Remove from favorites, Open folder, Hide / Unhide) and a separator. `label` is a string or `(game) => string` (at most 60 characters shown); the item is left out when `when(game)` returns something falsy. |
+
+Filters are combined: a game is shown only if it passes every filter that's on,
+the search and the current view. **✕ Clear filters** turns all of them off,
+extensions' included.
+
+```js
+(() => {
+  const glm = window.glm;
+  const ratings = new Map(); // game id -> 1..5, loaded from your main script
+
+  glm.registerTileBadge({
+    id: 'my-ratings:stars',
+    render: game => (ratings.has(game.id) ? { text: '★'.repeat(ratings.get(game.id)), tone: 'warning' } : ''),
+  });
+  glm.registerSortOption({
+    id: 'my-ratings:best',
+    label: 'Best Rated',
+    compare: (a, b) => (ratings.get(b.id) || 0) - (ratings.get(a.id) || 0),
+  });
+  glm.registerFilter({
+    id: 'my-ratings:min',
+    label: 'Rating',
+    allLabel: 'Any rating',
+    options: [{ value: '4', label: '4★ and up' }, { value: '5', label: '5★ only' }],
+    test: (game, value) => (ratings.get(game.id) || 0) >= Number(value),
+  });
+  glm.registerGameMenuItem({
+    id: 'my-ratings:rate',
+    label: game => (ratings.has(game.id) ? 'Change rating…' : 'Rate…'),
+    onClick: game => openRatingOverlay(game), // e.g. with glm.openOverlay
+  });
+
+  glm.invoke('my-ratings', 'get-all').then((saved) => {
+    for (const [id, stars] of Object.entries(saved)) ratings.set(id, stars);
+    glm.refreshLibrary(); // badges, sort and filter now see the data
+  });
+})();
+```
+
+**Performance.** `render`, `compare` and `test` run for every game on every
+render of the library: when it opens, after a scan, on every search keystroke,
+filter or sort change. Keep them to a lookup in data you already have (a `Map`
+by game id); never call `glm.invoke`, read the DOM or format dates there. Load
+data up front or in `onGamesChanged`, then call `glm.refreshLibrary()`. Measured
+with 500 games, three badges, an extension sort and three extension filters, a
+full re-render took about 55 ms against about 42 ms for the app alone.
+
+### When your callbacks fail
+
+Every callback you give the app runs through a guard (`callContribution` in
+`contributions.js`), so a bug in an extension costs its own contribution, not
+the library:
+
+- An exception, or a return value of the wrong kind (a `compare` that doesn't
+  return a finite number, a `test` that doesn't return `true` / `false`, a
+  `render` that returns a number or an array, options that aren't an array, a
+  label function that returns an empty string), is logged to the window's
+  console as `[ext:<id>] <kind> "<id>" <callback> failed: …` and that
+  contribution is skipped: the badge isn't drawn, the filter keeps every game,
+  the menu item is left out. A sort whose `compare` fails falls back to sorting
+  by name for that render.
+- It's logged once per render, not once per game.
+- A sort option, filter, badge, toolbar `isActive` or menu item `when` /
+  `label` that fails in **3 separate renders** (or menu openings) is switched
+  off until the window reloads, and the console says so (`… turned off until
+  the window reloads`). A switched-off sort or filter disappears from its menu
+  and stops applying.
+- `onClick` callbacks (toolbar buttons, menu items) are logged when they throw
+  or their promise rejects, but stay on: each click is the user asking again.
+- Mistakes at registration time (a bad id, a missing function, `options` that
+  isn't an array) throw from `register…` right away, so you see them while
+  developing.
 
 ## How extension files reach the page
 
@@ -687,10 +824,19 @@ also opens DevTools). Run it from a terminal: main-process output, including
 `ctx.log` (`[ext:<id>] …`) and the host's own lines (`Extension <id> 1.0.0
 activated (bundled)`, activation errors with stack traces), is printed there.
 
+**Start from the template.** `extensions/_template/` in the repo is a small
+working extension: a Settings section, a tile badge showing a note, and a
+right-click menu item that edits the note in an overlay, saved by the main
+script in `ctx.storage`. Copy the folder, name the copy after your id (e.g.
+`my-ratings`), and change `"id"` and `"name"` in its `manifest.json` (and the
+`EXT` constant in `renderer.js`). Folders starting with `_` are never loaded,
+so the template itself doesn't show up in Settings.
+
 **Install your extension.** Either:
 
-- put the folder in `%APPDATA%\game-library-manager\extensions\<id>\` and open
-  Settings → Extensions; or
+- put the folder in `%APPDATA%\game-library-manager\extensions\<id>\` (**Open
+  extensions folder** in Settings → Extensions opens it) and open Settings →
+  Extensions; or
 - use **Install from folder…** in Settings, which copies the folder. Install
   again after each change, or work directly in the installed folder.
 
@@ -800,9 +946,12 @@ since the newest backup, and keeps the newest few automatic backups per game.
   own older backups with `ctx.saves.deleteBackup`. A generation counter stops
   work still running when the extension is turned off.
 - `renderer.js`: the Settings section and, in the game panel, a "Back up saves
-  after playing" checkbox with what happened last time; toasts sent from main.
-- Shows: `ctx.onAfterExit`, `ctx.saves`, why the tray quit waits for after-exit
-  work.
+  after playing" checkbox with what happened last time. The same switch is in
+  the right-click menu on a game's tile (`glm.registerGameMenuItem`, only when
+  `glm.has` says the app has it). Toasts come from `main.js` through
+  `ctx.notify`.
+- Shows: `ctx.onAfterExit`, `ctx.saves`, `ctx.notify`, a game menu item behind
+  a feature check, why the tray quit waits for after-exit work.
 
 ### `discord-presence/`: Discord Rich Presence
 

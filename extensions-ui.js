@@ -286,7 +286,7 @@ function extensionsOnGamesChanged() {
   }, 0);
 }
 
-// Names glm.has() knows. The ones after registerGenreAction were added in app version 1.2.0.
+// Names glm.has() knows. The ones from 'has' on were added in app version 1.2.0.
 const GLM_FEATURES = new Set([
   'registerSettingsSection', 'registerGameDetailSection', 'registerGenreAction', 'refreshGameDetail',
   'onGameDetailOpen', 'openOverlay', 'notify', 'escapeHtml', 'getGame', 'getGames', 'currentGameId',

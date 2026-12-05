@@ -1,0 +1,10 @@
+{
+  "id": "my-extension",
+  "name": "My Extension",
+  "version": "0.1.0",
+  "description": "A starting point: a Settings section, a tile badge and a right-click menu item.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}
