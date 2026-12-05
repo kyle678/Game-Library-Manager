@@ -252,6 +252,7 @@ throws or rejects is logged and doesn't affect others.
 | `'games-scanned'` | Array of games (as `ctx.games.list()`) | After every scan: the first one at startup and every rescan. An extension turned on later should also read `ctx.games.list()` in `activate`. |
 | `'game-launched'` | The game, plus `launchedWith` (the exe path or `'steam'`) | After a game starts from the app or a desktop shortcut. This copy has no `customName` / `customGenres`. |
 | `'playing-changed'` | `{ playing }`: the ids now running, as `ctx.games.playing()` | When a tracked game starts running or exits (only when the set of ids changes). An extension turned on later should also read `ctx.games.playing()` in `activate`. |
+| `'session-ended'` | The game, plus the [after-exit fields](#after-a-game-closes) (`outcome` is always `'played'`) | After a play session long enough to count (30 seconds or more) was added to the game's play time. `game.playtime` already includes it. |
 | `'app-quit'` | none | Just before extensions are turned off on quit. |
 
 **IPC with the page script.** Channels are private to the extension: another
@@ -278,6 +279,53 @@ must be in place when the game's process starts (the NVIDIA extension writes the
 game's driver profile here); keep it quick, since the user is waiting. It isn't
 called for games started outside the app, and `'game-launched'` still follows
 once the game has started.
+
+**After a game closes**
+
+| Member | Description |
+| --- | --- |
+| `ctx.onAfterExit(handler)` | Run `handler(game)` once a game started from the app (or a desktop shortcut) is over, and returns an unsubscribe function. The pair of `onBeforeLaunch`: use it to undo per-launch setup or to act on what the game left behind. |
+
+`game` is a frozen copy (with `customName` / `customGenres`, and `playtime`
+already updated) plus:
+
+- `launchedWith`: the exe path or `'steam'`.
+- `outcome`:
+  - `'played'`: the game ran and the session counted towards play time
+    (`'session-ended'` was emitted too);
+  - `'short'`: it ran, but for less than 30 seconds, too short to count. A
+    short run is taken for a launcher handing over to the game, so the app
+    keeps waiting for the game until 10 minutes after the launch: this outcome
+    arrives then, not when the game closes;
+  - `'not-started'`: no process from the game's folder appeared within 10
+    minutes;
+  - `'launch-failed'`: starting it failed after the before-launch handlers ran.
+- `session`: `{ start, end, durationMs }` (milliseconds) when the game ran,
+  else `null`. `end` is the last time it was seen running, up to 30 seconds
+  before it actually closed.
+- `appWasClosed`: `true` when the game was last seen in an earlier run of the
+  app, i.e. it closed while the app was closed. The handler then runs shortly
+  after the app starts again.
+
+All extensions' handlers run at the same time. Nobody waits for them, but if
+the window was closed while the game ran (the app sits in the tray), the app
+waits for them, at most **2 minutes** together, before it quits. A handler
+that throws or rejects is logged. Games found running again after the app
+restarts get one handler call when they close; a game launched twice while
+it's already running gets one.
+
+**Save backups**: the app's own save backups (a game's **Saves** section),
+for extensions. Every method checks the game id against the last scan.
+
+| Member | Description |
+| --- | --- |
+| `ctx.saves.folders(gameId)` | Promise of `{ manual, folders: [{ path, source, exists }] }`: the folder the user chose (`manual: true`) or the ones found automatically. `null` for an unknown game. |
+| `ctx.saves.backups(gameId)` | Promise of the game's backups, newest first: `[{ name, createdAt, bytes, kind, madeBy }]`. `kind` is `'manual'`, `'before-restore'` or `'auto'` (made by an extension, whose id is `madeBy`). `createdAt` is an ISO date string. |
+| `ctx.saves.backUp(gameId)` | Back up the save folders now, marked as made by your extension. Never shows a dialog: saves over 1 GB are refused (`tooLarge: true`). Resolves to `{ success, name, path, bytes }` or `{ success: false, error, busy? }`; `busy` means a backup or restore of that game is already running. The open game panel refreshes by itself. |
+| `ctx.saves.deleteBackup(gameId, name)` | Delete a backup **your extension made**; any other backup is refused. Resolves to `{ success, error? }`. |
+
+Backups go to the folder chosen in Settings, as `<game>\<date> auto\`, and the
+user can restore them like any other ("made automatically by an extension").
 
 **Genres**: see [Suggested genres](#suggested-genres).
 
@@ -663,6 +711,23 @@ overrides only work in games that have DLSS built in.
 - Shows: `ctx.onBeforeLaunch`, `playing-changed`, `globalShortcut` and a
   `BrowserWindow` from the main script, a native helper compiled from
   `ctx.dataPath`.
+
+### `save-backup-on-exit/`: Back Up Saves After Playing
+
+When a game started from the app closes, backs up its saves if a file changed
+since the newest backup, and keeps the newest few automatic backups per game.
+
+- `main.js`: settings (`settings`: how many to keep, only folders the user
+  chose, toasts), games turned off (`skipped`) and the last result per game
+  (`last`) in storage. Uses `ctx.onAfterExit` (outcomes `'played'` and
+  `'short'` only), compares the newest file time in the save folders with the
+  newest backup's `createdAt`, backs up with `ctx.saves.backUp` and deletes its
+  own older backups with `ctx.saves.deleteBackup`. A generation counter stops
+  work still running when the extension is turned off.
+- `renderer.js`: the Settings section and, in the game panel, a "Back up saves
+  after playing" checkbox with what happened last time; toasts sent from main.
+- Shows: `ctx.onAfterExit`, `ctx.saves`, why the tray quit waits for after-exit
+  work.
 
 ### `discord-presence/`: Discord Rich Presence
 

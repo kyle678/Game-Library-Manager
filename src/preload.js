@@ -56,6 +56,11 @@ contextBridge.exposeInMainWorld('api', {
   saveBackupDirReset: () => ipcRenderer.invoke('save-backup-dir-reset'),
   collectionsGet: () => ipcRenderer.invoke('collections-get'),
   collectionsSave: (collections) => ipcRenderer.invoke('collections-save', collections),
+  onSavesChanged: (callback) => {
+    const listener = (event, payload) => callback(payload);
+    ipcRenderer.on('saves-changed', listener);
+    return () => ipcRenderer.removeListener('saves-changed', listener);
+  },
   onPlaytime: (callback) => {
     const listener = (event, payload) => callback(payload);
     ipcRenderer.on('playtime', listener);

@@ -100,14 +100,19 @@ class PlaytimeTracker {
    * @param {import('electron-store')} store
    * @param {(update: object) => void} onUpdate called with a game's stats whenever they change
    * @param {object} [timing] overrides for POLL_MS etc. (used by tests)
+   * @param {(ended: object) => void} [onEnded] called once a tracked launch is over:
+   *   { id, outcome: 'played' | 'short' | 'not-started', session: { start, end, durationMs } | null, appWasClosed }.
+   *   'played' sessions were added to the play time; 'short' ones were too short to count.
+   *   appWasClosed: the game was last seen in an earlier run of the app (it exited while the app was closed).
    */
-  constructor(store, onUpdate, timing = {}) {
+  constructor(store, onUpdate, timing = {}, onEnded = () => {}) {
     this.store = store;
     this.onUpdate = onUpdate;
+    this.onEnded = onEnded;
     this.pollMs = timing.pollMs || POLL_MS;
     this.startTimeoutMs = timing.startTimeoutMs || START_TIMEOUT_MS;
     this.minSessionMs = timing.minSessionMs ?? MIN_SESSION_MS;
-    this.sessions = new Map(); // gameId -> { dir, launchedAt, start, lastSeen, misses }
+    this.sessions = new Map(); // gameId -> { dir, launchedAt, start, lastSeen, misses, resumed }
     this.timer = null;
     this.polling = false;
 
@@ -117,6 +122,7 @@ class PlaytimeTracker {
       if (!s || typeof s.dir !== 'string' || typeof s.start !== 'number') continue;
       this.sessions.set(gameId, {
         dir: s.dir, launchedAt: s.start, start: s.start, lastSeen: s.lastSeen || s.start, misses: MISSES_TO_END - 1,
+        resumed: true, // cleared the first time the game is seen running in this run
       });
     }
     if (this.sessions.size > 0) this._schedule(0);
@@ -139,7 +145,7 @@ class PlaytimeTracker {
     const existing = this.sessions.get(game.id);
     if (existing && existing.start) return; // already being played; keep that session
     this.sessions.set(game.id, {
-      dir: normalizeDir(game.path), launchedAt: Date.now(), start: null, lastSeen: null, misses: 0,
+      dir: normalizeDir(game.path), launchedAt: Date.now(), start: null, lastSeen: null, misses: 0, resumed: false,
     });
     this._schedule(Math.min(5000, this.pollMs)); // first check soon so "Playing" shows quickly
   }
@@ -188,12 +194,17 @@ class PlaytimeTracker {
             if (wasIdle) s.start = now;
             s.lastSeen = now;
             s.misses = 0;
+            s.resumed = false;
             if (wasIdle) this.onUpdate({ id: gameId, ...this.stats(gameId) });
           } else if (s.start) {
             if (++s.misses >= MISSES_TO_END) this._finish(gameId, s);
           } else if (now - s.launchedAt > this.startTimeoutMs) {
             this.sessions.delete(gameId); // never started (cancelled, failed, or closed instantly)
             console.log(`Play time: ${gameId} never started, not tracking`);
+            // It may have run briefly before: then it did start, just not for long enough to count.
+            this._ended(s.briefRun
+              ? { id: gameId, outcome: 'short', session: s.briefRun, appWasClosed: false }
+              : { id: gameId, outcome: 'not-started', session: null, appWasClosed: false });
             this.onUpdate({ id: gameId, ...this.stats(gameId) });
           }
         }
@@ -210,6 +221,7 @@ class PlaytimeTracker {
     if (duration < this.minSessionMs && Date.now() - s.launchedAt < this.startTimeoutMs) {
       // Probably a launcher stub that handed off to another launcher (EA app,
       // Ubisoft Connect...) which hasn't started the game yet: keep waiting.
+      s.briefRun = { start: s.start, end: s.lastSeen, durationMs: duration };
       s.start = null;
       s.lastSeen = null;
       s.misses = 0;
@@ -228,7 +240,23 @@ class PlaytimeTracker {
       this.store.set('playtime', all);
       console.log(`Play time: ${gameId} +${Math.round(duration / 60000)} min`);
     }
+    // onEnded goes first, so the app knows end-of-launch work is pending before
+    // onUpdate tells it nothing is tracked any more (and it might quit).
+    this._ended({
+      id: gameId,
+      outcome: duration >= this.minSessionMs ? 'played' : 'short',
+      session: { start: s.start, end: s.lastSeen, durationMs: duration },
+      appWasClosed: Boolean(s.resumed),
+    });
     this.onUpdate({ id: gameId, ...this.stats(gameId) });
+  }
+
+  _ended(info) {
+    try {
+      this.onEnded(info);
+    } catch (err) {
+      console.error('Play time: end-of-session handler failed:', err);
+    }
   }
 }
 

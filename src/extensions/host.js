@@ -28,9 +28,10 @@ const { EventEmitter } = require('events');
 
 const API_VERSION = 1;
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const EVENTS = ['games-scanned', 'game-launched', 'playing-changed', 'app-quit'];
+const EVENTS = ['games-scanned', 'game-launched', 'playing-changed', 'session-ended', 'app-quit'];
 const DEACTIVATE_TIMEOUT_MS = 5000;
 const BEFORE_LAUNCH_TIMEOUT_MS = 10000;
+const AFTER_EXIT_TIMEOUT_MS = 2 * 60 * 1000;
 const MAX_SUGGESTED_GENRES = 20;
 
 const MIME_TYPES = {
@@ -160,8 +161,10 @@ class ExtensionHost {
    * @param {(channel: string, payload: any) => void} opts.sendToRenderer
    * @param {import('electron').IpcMain} opts.ipcMain
    * @param {string[]} [opts.steamGenres] Steam's genre names (ctx.genres.steam)
+   * @param {object} [opts.saves] the app's save backups (ctx.saves): { folders(gameId),
+   *   backups(gameId), backUp(gameId, madeBy), deleteBackup(gameId, name, madeBy) }
    */
-  constructor({ store, bundledDir, installedDir, dataDir, getGames, getPlayingIds = () => [], sendToRenderer, ipcMain, steamGenres = [] }) {
+  constructor({ store, bundledDir, installedDir, dataDir, getGames, getPlayingIds = () => [], sendToRenderer, ipcMain, steamGenres = [], saves = null }) {
     this.store = store;
     this.bundledDir = bundledDir;
     this.installedDir = installedDir;
@@ -171,6 +174,7 @@ class ExtensionHost {
     this.sendToRenderer = sendToRenderer;
     this.ipcMain = ipcMain;
     this.steamGenres = Object.freeze([...steamGenres]);
+    this.saves = saves;
     this.events = new EventEmitter();
     this.events.setMaxListeners(0);
     this.known = new Map();   // id -> { id, dir, source, manifest?, error?, shadowsBundled }
@@ -366,7 +370,7 @@ class ExtensionHost {
           host._clearSuggestions(id);
         },
       }),
-      /** Subscribe to 'games-scanned' | 'game-launched' | 'playing-changed' | 'app-quit'. Returns an unsubscribe function. */
+      /** Subscribe to one of EVENTS. Returns an unsubscribe function. */
       on(event, listener) {
         if (!EVENTS.includes(event)) throw new Error(`Unknown event "${event}"`);
         if (typeof listener !== 'function') throw new Error('listener must be a function');
@@ -409,6 +413,42 @@ class ExtensionHost {
         track(off);
         return off;
       },
+      /**
+       * Run handler(game) once a game started from the app is over: it exited,
+       * never started, or failed to launch. `game` has `launchedWith`, `outcome`,
+       * `session` and `appWasClosed` (see runAfterExit). Handlers run at once and
+       * the app waits for them (at most AFTER_EXIT_TIMEOUT_MS) before it quits
+       * from the tray. Errors are logged. Returns an unsubscribe function.
+       */
+      onAfterExit(handler) {
+        if (typeof handler !== 'function') throw new Error('onAfterExit(handler) needs a function');
+        record.afterExit.add(handler);
+        const off = () => record.afterExit.delete(handler);
+        track(off);
+        return off;
+      },
+      saves: Object.freeze({
+        /** The game's save folders: { manual, folders: [{ path, source, exists }] }, or null for an unknown game. */
+        folders(gameId) {
+          return host._saves('folders', gameId);
+        },
+        /** The game's save backups, newest first: [{ name, createdAt, bytes, kind, madeBy }], or null. */
+        backups(gameId) {
+          return host._saves('backups', gameId);
+        },
+        /**
+         * Back up the game's saves now, marked as made by this extension. Never asks
+         * the user anything: saves over 1 GB are refused. Resolves to
+         * { success, name?, path?, bytes?, error?, busy? }.
+         */
+        backUp(gameId) {
+          return host._saves('backUp', gameId, id);
+        },
+        /** Delete a backup this extension made (others' and the user's are refused). */
+        deleteBackup(gameId, name) {
+          return host._saves('deleteBackup', gameId, name, id);
+        },
+      }),
       /** Run fn when the extension is turned off (after deactivate()). */
       onDispose(fn) {
         if (typeof fn === 'function') track(fn);
@@ -435,7 +475,7 @@ class ExtensionHost {
     if (!ext.manifest) return { success: false, error: ext.error || 'Invalid extension' };
     this.activationErrors.delete(id);
 
-    const record = { module: null, ctx: null, disposers: [], handlers: new Map(), beforeLaunch: new Set() };
+    const record = { module: null, ctx: null, disposers: [], handlers: new Map(), beforeLaunch: new Set(), afterExit: new Set() };
     try {
       this._migrateLegacyKeys(ext);
       this._clearRequireCache(ext.dir);
@@ -642,6 +682,39 @@ class ExtensionHost {
     ]);
     clearTimeout(timer);
     if (timedOut) console.warn(`Before-launch handlers took over ${BEFORE_LAUNCH_TIMEOUT_MS / 1000}s; starting the game anyway`);
+  }
+
+  /**
+   * Run every running extension's onAfterExit handlers for `game`, which has
+   * launchedWith, outcome ('played' | 'short' | 'not-started' | 'launch-failed'),
+   * session ({ start, end, durationMs } or null) and appWasClosed. Waits at most
+   * AFTER_EXIT_TIMEOUT_MS. Never throws.
+   */
+  async runAfterExit(game) {
+    const calls = [];
+    for (const [id, record] of this.active) {
+      for (const handler of record.afterExit) {
+        const payload = frozenCopy(game);
+        calls.push(Promise.resolve()
+          .then(() => handler(payload))
+          .catch(err => console.error(`[ext:${id}]`, 'after-exit handler failed:', err)));
+      }
+    }
+    if (calls.length === 0) return;
+    let timer;
+    const timedOut = await Promise.race([
+      Promise.all(calls).then(() => false),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(true), AFTER_EXIT_TIMEOUT_MS); }),
+    ]);
+    clearTimeout(timer);
+    if (timedOut) console.warn(`After-exit handlers took over ${AFTER_EXIT_TIMEOUT_MS / 1000}s; not waiting any longer`);
+  }
+
+  /** ctx.saves calls, passed to the app (which checks the game id). */
+  async _saves(method, ...args) {
+    if (!this.saves) throw new Error('Save backups are not available');
+    if (typeof args[0] !== 'string' || !args[0]) throw new Error(`saves.${method} needs a game id`);
+    return structuredClone(await this.saves[method](...args));
   }
 
   /** Renderer -> extension main. */

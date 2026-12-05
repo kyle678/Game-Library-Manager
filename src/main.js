@@ -506,6 +506,8 @@ function readBackupInfo(game, name) {
       createdAt: typeof info.createdAt === 'string' ? info.createdAt : null,
       bytes: typeof info.bytes === 'number' ? info.bytes : null,
       beforeRestore: info.kind === 'before-restore',
+      // Set on backups an extension made (e.g. after a game was played)
+      madeBy: typeof info.madeBy === 'string' && info.madeBy ? info.madeBy : null,
       folders,
     };
   } catch {
@@ -591,14 +593,19 @@ function backupTimestamp(date = new Date()) {
 /**
  * Copies a game's save folders into <backup dir>\<game>\<timestamp>\<folder name>.
  * `beforeRestore` marks the automatic backup made before a restore (no size prompt).
+ * `madeBy` (an extension id) marks a backup an extension made: it never asks
+ * anything, and saves over LARGE_SAVE_BYTES are refused instead.
  */
-async function backUpSaves(game, { beforeRestore = false } = {}) {
+async function backUpSaves(game, { beforeRestore = false, madeBy = null } = {}) {
   const { folders } = await saveFoldersFor(game);
   const sources = folders.filter(f => f.exists).map(f => f.path);
   if (sources.length === 0) return { success: false, error: 'No save folder found. Choose the folder first.' };
 
   let total = 0;
   for (const src of sources) total += await saveLocator.folderSize(src, LARGE_SAVE_BYTES * 20);
+  if (total > LARGE_SAVE_BYTES && madeBy) {
+    return { success: false, tooLarge: true, error: `The saves are ${(total / 1024 ** 3).toFixed(1)} GB; back them up by hand.` };
+  }
   if (total > LARGE_SAVE_BYTES && !beforeRestore) {
     const { response } = await dialog.showMessageBox(mainWindow, {
       type: 'question',
@@ -612,7 +619,9 @@ async function backUpSaves(game, { beforeRestore = false } = {}) {
     if (response !== 0) return { success: false, canceled: true };
   }
 
-  const dest = path.join(gameSaveBackupDir(game), backupTimestamp() + (beforeRestore ? ' before restore' : ''));
+  const base = path.join(gameSaveBackupDir(game), backupTimestamp() + (beforeRestore ? ' before restore' : madeBy ? ' auto' : ''));
+  let dest = base;
+  for (let i = 2; fs.existsSync(dest); i++) dest = `${base} (${i})`;
   try {
     await fs.promises.mkdir(dest, { recursive: true });
     const used = new Set();
@@ -627,6 +636,7 @@ async function backUpSaves(game, { beforeRestore = false } = {}) {
     await fs.promises.writeFile(path.join(dest, 'backup-info.json'), JSON.stringify({
       game: game.name, gameFolder: game.path, createdAt: new Date().toISOString(), bytes: total, folders: copied,
       ...(beforeRestore ? { kind: 'before-restore' } : {}),
+      ...(madeBy ? { kind: 'auto', madeBy } : {}),
     }, null, 2));
     return { success: true, path: dest, bytes: total };
   } catch (err) {
@@ -752,6 +762,9 @@ async function launchGame(game, exePath = null) {
     rememberLaunchTarget(game, target);
     playtime.track(game);
     if (extensions) extensions.emit('game-launched', { ...game, launchedWith: target });
+  } else {
+    // Before-launch handlers ran; let extensions undo what they set up.
+    afterExit({ id: game.id, outcome: 'launch-failed', session: null, appWasClosed: false }, target);
   }
   return { ...result, launchTarget: game.launchTarget };
 }
@@ -1101,7 +1114,7 @@ function registerIPCHandlers() {
     const game = getGame(gameId);
     if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
     const backups = listSaveBackups(game).map(name => readBackupInfo(game, name)).filter(Boolean)
-      .map(({ name, createdAt, bytes, beforeRestore }) => ({ name, createdAt, bytes, beforeRestore }));
+      .map(({ name, createdAt, bytes, beforeRestore, madeBy }) => ({ name, createdAt, bytes, beforeRestore, automatic: Boolean(madeBy) }));
     return { success: true, backups };
   });
 
@@ -1235,6 +1248,36 @@ function hideTray() {
 }
 
 let lastPlayingKey = '';
+let afterExitRunning = 0; // after-exit handlers still working (the tray waits for them before quitting)
+
+/**
+ * A launch from the app is over (from the play time tracker, or a failed launch):
+ * tell extensions with 'session-ended' (played sessions only) and their
+ * onAfterExit handlers.
+ */
+async function afterExit(ended, launchedWith = null) {
+  if (!extensions) return;
+  afterExitRunning++;
+  try {
+    await extensionsStarted;
+    const game = gamesForExtensions().find(g => g.id === ended.id);
+    if (!game) return; // not in the current scan (e.g. removed while it ran)
+    const info = {
+      ...game,
+      launchedWith: launchedWith || game.launchTarget || null,
+      outcome: ended.outcome,
+      session: ended.session,
+      appWasClosed: ended.appWasClosed,
+    };
+    if (ended.outcome === 'played') extensions.emit('session-ended', info);
+    if (!quitting) await extensions.runAfterExit(info);
+  } catch (err) {
+    console.error('After-exit handling failed:', err);
+  } finally {
+    afterExitRunning--;
+    if (playtime) onTrackingChanged();
+  }
+}
 
 /** Tell extensions when the set of games being played changes. */
 function notifyPlayingChanged() {
@@ -1249,7 +1292,7 @@ function notifyPlayingChanged() {
 /** Called whenever play time changes: quit once nothing is left to track from the tray. */
 function onTrackingChanged() {
   updateTrayTooltip();
-  if (hiddenToTray && !playtime.isTracking()) {
+  if (hiddenToTray && !playtime.isTracking() && afterExitRunning === 0) {
     quitting = true;
     app.quit();
   }
@@ -1472,6 +1515,54 @@ function extensionIds() {
   return [...extensions.discover().keys()];
 }
 
+/** ctx.saves: the app's save backups, for extensions. Every call checks the game id against the scan. */
+function savesForExtensions() {
+  const backupList = (game) => listSaveBackups(game).map(name => readBackupInfo(game, name)).filter(Boolean)
+    .map(({ name, createdAt, bytes, beforeRestore, madeBy }) => ({
+      name, createdAt, bytes, kind: beforeRestore ? 'before-restore' : madeBy ? 'auto' : 'manual', madeBy,
+    }));
+  const savesChanged = (game) => sendToRenderer('saves-changed', { gameId: game.id });
+  return {
+    async folders(gameId) {
+      const game = getGame(gameId);
+      if (!game) return null;
+      return saveFoldersFor(game);
+    },
+    async backups(gameId) {
+      const game = getGame(gameId);
+      return game ? backupList(game) : null;
+    },
+    async backUp(gameId, madeBy) {
+      const game = getGame(gameId);
+      if (!game) return { success: false, error: 'Game not found' };
+      if (savesBackingUp.has(game.id)) return { success: false, busy: true, error: 'A backup or restore of this game is already running' };
+      savesBackingUp.add(game.id);
+      try {
+        const result = await backUpSaves(game, { madeBy });
+        return result.success ? { ...result, name: path.basename(result.path) } : result;
+      } finally {
+        savesBackingUp.delete(game.id);
+        savesChanged(game);
+      }
+    },
+    async deleteBackup(gameId, name, madeBy) {
+      const game = getGame(gameId);
+      if (!game) return { success: false, error: 'Game not found' };
+      if (typeof name !== 'string' || !listSaveBackups(game).includes(name)) return { success: false, error: 'Backup not found' };
+      const info = readBackupInfo(game, name);
+      if (!info || info.madeBy !== madeBy) return { success: false, error: 'Only backups this extension made can be deleted' };
+      if (savesBackingUp.has(game.id)) return { success: false, busy: true, error: 'A backup or restore of this game is running' };
+      try {
+        await fs.promises.rm(path.join(gameSaveBackupDir(game), name), { recursive: true, force: true });
+      } catch (err) {
+        return { success: false, error: `Could not delete the backup: ${err.message}` };
+      }
+      savesChanged(game);
+      return { success: true };
+    },
+  };
+}
+
 function createExtensionHost() {
   extensions = new ExtensionHost({
     store,
@@ -1483,6 +1574,7 @@ function createExtensionHost() {
     sendToRenderer,
     ipcMain,
     steamGenres: Object.values(STEAM_GENRES),
+    saves: savesForExtensions(),
   });
 
   protocol.handle(EXT_SCHEME, async (request) => {
@@ -1586,7 +1678,7 @@ if (!app.requestSingleInstanceLock()) {
       sendToRenderer('playtime', update);
       onTrackingChanged();
       notifyPlayingChanged();
-    });
+    }, {}, (ended) => afterExit(ended));
     registerIPCHandlers();
     registerAccentHandlers();
     createExtensionHost();

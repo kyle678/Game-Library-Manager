@@ -193,6 +193,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  // An extension made or deleted a save backup: refresh the open panel's saves.
+  window.api.onSavesChanged(({ gameId }) => {
+    if (modalGameId === gameId) refreshModalSaves(gameId);
+  });
+
   window.api.onPlaytime((update) => {
     const game = allGames.find(g => g.id === update.id);
     if (!game) return;
@@ -1373,7 +1378,7 @@ function restoreListHTML(info) {
   const rows = info.restoreList.map(b => `
     <div class="restore-row">
       <span class="restore-date">${escapeHtml(backupDateLabel(b.name))}</span>
-      <span class="restore-meta">${b.bytes != null ? escapeHtml(formatSize(b.bytes) || '0 B') : ''}${b.beforeRestore ? ' · made automatically before a restore' : ''}</span>
+      <span class="restore-meta">${b.bytes != null ? escapeHtml(formatSize(b.bytes) || '0 B') : ''}${b.beforeRestore ? ' · made automatically before a restore' : b.automatic ? ' · made automatically by an extension' : ''}</span>
       <button class="link-btn" data-action="restore-save" data-name="${escapeHtml(b.name)}"${info.backingUp ? ' disabled' : ''}>↩ Restore this</button>
     </div>`).join('');
   return `
@@ -1432,6 +1437,19 @@ async function backUpSaves(game, button) {
     return;
   }
   showNotification(`Backed up ${displayName(game)} saves (${formatSize(result.bytes) || '0 B'})`, 'success');
+}
+
+async function refreshModalSaves(gameId) {
+  const game = allGames.find(g => g.id === gameId);
+  if (!game) return;
+  try {
+    const info = await window.api.savesGet(game.id);
+    if (!info.success) return;
+    const wasOpen = modalSaves && modalSaves.gameId === game.id && modalSaves.restoreList;
+    showSaves(game, { ...info, restoreList: wasOpen ? await loadRestoreList(game) : null });
+  } catch (err) {
+    console.error('Error refreshing saves:', err);
+  }
 }
 
 async function loadRestoreList(game) {

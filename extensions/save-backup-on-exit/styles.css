@@ -1,0 +1,54 @@
+/* Back Up Saves After Playing: the Settings section and the game panel checkbox */
+
+.sbe-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sbe-keep-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.sbe-keep-row input {
+  width: 64px;
+}
+
+.sbe-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sbe-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.sbe-toggle input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.sbe-toggle:hover span {
+  color: var(--text-primary);
+}
+
+.sbe-last {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.sbe-last.error {
+  color: var(--accent-red, #e5484d);
+}

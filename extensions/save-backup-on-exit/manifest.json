@@ -1,0 +1,10 @@
+{
+  "id": "save-backup-on-exit",
+  "name": "Back Up Saves After Playing",
+  "version": "1.0.0",
+  "description": "Backs up a game's saves when you close it, if they changed, and keeps the newest few. Works for games started from the app that have a save folder.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}
