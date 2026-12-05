@@ -75,7 +75,6 @@
     const since = status ? sinceText(statuses.get(game.id).at) : '';
     return `
       <div class="bls-section">
-        <span class="bls-label">Status</span>
         <div class="bls-buttons" role="group" aria-label="Backlog status">${buttonsHTML(status ? status.id : NONE)}</div>
         ${since ? `<span class="bls-since">since ${escapeHtml(since)}</span>` : ''}
       </div>`;
@@ -153,7 +152,14 @@
 
   glm.registerSettingsSection({ id: EXT, title: 'Backlog Status', render: renderSettings, onOpen: () => load().catch(() => {}) });
 
-  glm.registerGameDetailSection({ id: EXT, render: sectionHTML, onClick: onSectionClick, includeUninstalled: true });
+  glm.registerGameDetailSection({
+    id: EXT,
+    title: 'Status',
+    summary: (game) => { const status = statusOf(game); return status ? status.label : 'None'; },
+    render: sectionHTML,
+    onClick: onSectionClick,
+    includeUninstalled: true,
+  });
 
   if (has('registerTileBadge')) {
     glm.registerTileBadge({

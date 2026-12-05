@@ -1,6 +1,6 @@
 // ===================================
 // Controller extension, page side: the Settings section, the per-game
-// "Use controller as keyboard & mouse" checkbox under the Launch button, and
+// "Use controller as keyboard & mouse" checkbox in the game panel, and
 // the layout editor. Uses only window.glm (see extensions/README.md).
 // ===================================
 (() => {
@@ -67,7 +67,7 @@
     if (!status.running) {
       return status.mappedGames > 0
         ? 'Starting…'
-        : 'Ready. Tick "Use controller as keyboard & mouse" on a game, under its Launch button, to use it there.';
+        : 'Ready. Tick "Use controller as keyboard & mouse" in a game’s Controller section to use it there.';
     }
     const device = {
       'ds4-usb': 'PS4 controller connected (USB).',
@@ -111,7 +111,7 @@
       <div class="backup-row">
         <button class="secondary-btn" id="controllerEditDefault" type="button">✎ Edit default layout</button>
       </div>
-      <p class="setting-hint">Off for every game until you tick "Use controller as keyboard &amp; mouse" under its Launch button, so games with their own controller support aren't affected. Ticked games use this layout unless you give them their own, and only while the game is the window in front.</p>`;
+      <p class="setting-hint">Off for every game until you tick "Use controller as keyboard &amp; mouse" in its Controller section, so games with their own controller support aren't affected. Ticked games use this layout unless you give them their own, and only while the game is the window in front.</p>`;
     el.querySelector('#controllerEnabled').addEventListener('change', (e) => setControllerEnabled(e.target.checked));
     el.querySelector('#controllerEditDefault').addEventListener('click', editDefaultLayout);
     if (padInfo) el.querySelector('#controllerEnabled').checked = padInfo.enabled;
@@ -460,6 +460,11 @@
 
   glm.registerGameDetailSection({
     id: 'controller',
+    title: 'Controller',
+    summary: (game) => {
+      const setting = padGameSettings.get(game.id);
+      return setting && setting.enabled ? 'On' : 'Off';
+    },
     render: controllerSectionHTML,
     onChange(e, game) {
       if (!padInfo) return;

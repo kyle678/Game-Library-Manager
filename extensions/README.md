@@ -553,8 +553,8 @@ if (glm.has && glm.has('registerTileBadge')) {
 | Member | Description |
 | --- | --- |
 | `glm.apiVersion` | `1` |
-| `glm.registerSettingsSection({ id, title, render(el), onOpen?(el) })` | Adds a group to Settings, after **Game Folders** and above **Accent Color**, titled `title`. `render(el)` fills `el` once, when registered. `onOpen(el)` runs each time Settings opens, and right away if Settings is already open. Returns an unregister function. Ids must be unique per page. |
-| `glm.registerGameDetailSection({ id, render(game), onClick?, onChange?, onInput?, includeUninstalled? })` | Adds a section to the game panel, in the slot under the Launch button. `render(game)` returns an HTML string (`''` for nothing) and runs every time the panel renders. `onClick(event, game)`, `onChange(…)` and `onInput(…)` receive those events from inside the section. Shown for games that [aren't installed](#games-that-arent-installed) only with `includeUninstalled: true` (*1.3.0*). Returns an unregister function. |
+| `glm.registerSettingsSection({ id, title, render(el), onOpen?(el) })` | Adds your settings to your extension's row on **Settings → Extensions**, folded under a **Settings** toggle the user expands (*1.4.0*; earlier versions listed them loose in Settings). `title` defaults to your extension's name and is only shown when you register more than one section. `render(el)` fills `el` once, when registered. `onOpen(el)` runs each time Settings opens, and right away if Settings is already open. Returns an unregister function. Ids must be unique per page. |
+| `glm.registerGameDetailSection({ id, title?, summary?(game), render(game), onClick?, onChange?, onInput?, includeUninstalled? })` | Adds a collapsible section to the game panel, between **Saves** and **Launch options** (*1.4.0*: collapsible, closed until the user opens it; which sections are open is remembered). `title` (at most 40 characters, default: your extension's name) heads it; `summary(game)` returns a short text (at most 60 characters) shown on the header, so a closed section still says something, e.g. `'On'` or the current status. `render(game)` returns an HTML string (`''` for no section) and runs every time the panel renders. `onClick(event, game)`, `onChange(…)` and `onInput(…)` receive those events from inside the section. Shown for games that [aren't installed](#games-that-arent-installed) only with `includeUninstalled: true` (*1.3.0*). Returns an unregister function. |
 | `glm.registerGenreAction({ id, render(game), onClick?, includeUninstalled? })` | Adds a button (or any HTML) to the genres row of the game panel, after **✎ Edit genres**. `render(game)` returns an HTML string (`''` for nothing) and runs every time the row renders. `onClick(event, game)` receives clicks inside it. The row isn't re-rendered while the user is editing genres. `includeUninstalled` as above. Returns an unregister function. |
 | `glm.refreshGameDetail()` | Re-render the open game panel's extension sections and genre-row buttons, e.g. after async data arrives or your state changes. |
 | `glm.onGameDetailOpen(cb, options?)` | `cb(game)` whenever an installed game's panel opens; any game's with `{ includeUninstalled: true }` (*1.3.0*). Returns an unsubscribe function. |
@@ -619,7 +619,7 @@ callbacks don't pay for a copy each call.
 
 | Method | What it adds |
 | --- | --- |
-| `registerSortOption({ id, label, compare(a, b) })` | An entry in the sort menu (the **⇅** button) and **Settings → Sort Order**, after the app's own. `compare` returns a number like `Array.prototype.sort`'s; ties are sorted by name. `label` at most 40 characters. The choice is saved; if your extension is off (or its option isn't registered yet while the page loads), games sort by name until it is. The **Recently Played** view always sorts by recency. |
+| `registerSortOption({ id, label, compare(a, b) })` | An entry in the sort menu (the **⇅** button) and **Settings → General → Default Sort**, after the app's own. `compare` returns a number like `Array.prototype.sort`'s; ties are sorted by name. `label` at most 40 characters. The choice is saved; if your extension is off (or its option isn't registered yet while the page loads), games sort by name until it is. The **Recently Played** view always sorts by recency. |
 | `registerFilter({ id, label, type: 'select', options, allLabel?, title?, test(game, value) })` | A drop-down in the filter bar, after Genre and Folder. `options` is an array of `{ value, label }` (or plain strings), or a function `(games) => array` that runs each time the filter bar refreshes, with the games that aren't hidden (for counts like "Action (12)"). At most 200 options; values are non-empty strings and `'all'` is reserved for the first option, labelled `allLabel` (default "All"). `test(game, value)` runs for the chosen value and returns `true` to keep the game. A value that's no longer offered goes back to "All". |
 | `registerFilter({ id, label, type: 'toggle', title?, test(game, true) })` | An on/off button in the filter bar. While it's on, `test(game, true)` must return `true` to keep a game. |
 | `registerTileBadge({ id, render(game) })` | A small label on grid tiles (over the top-left of the cover) and list rows (after the name). `render` returns text, `{ text, title?, tone? }`, or nothing (`''`, `null`, `undefined`, `false`) for no badge. **Text only**: it's escaped, and cut to 24 characters. `tone` is `'accent'` (default), `'info'`, `'success'`, `'warning'`, `'danger'` or `'muted'`; `title` is the tooltip. A tile shows at most 4 badges, in registration order. |
@@ -745,7 +745,7 @@ old `aiGenreCache` key becomes `ctx.storage.get('aiGenreCache')`. The old keys
 are left in place so an older app version still finds them, and are never read
 again. Combine with `enableIfLegacy` if the feature had an on/off setting.
 
-**Library export and import** (Settings → Library Data):
+**Library export and import** (Settings → Library & Data):
 
 - Export includes what the app remembers of every game (`knownGames`, so
   uninstalled games survive an import; a backup made before 1.3.0 leaves the
@@ -836,7 +836,7 @@ function deactivate() {
 module.exports = { activate, deactivate };
 ```
 
-`folder-size/renderer.js`, which shows it under the Launch button:
+`folder-size/renderer.js`, which shows it as a collapsible "Folder size" section in the game panel:
 
 ```js
 (() => {
@@ -845,6 +845,8 @@ module.exports = { activate, deactivate };
 
   glm.registerGameDetailSection({
     id: 'folder-size',
+    title: 'Folder size',
+    summary: (game) => sizes.get(game.id) || '',
     render: (game) => sizes.has(game.id)
       ? `<p class="setting-hint">Folder: ${glm.escapeHtml(sizes.get(game.id))}</p>`
       : '',
@@ -1154,7 +1156,9 @@ off in the game's panel.
     processes, Steam and this app are refused. Only the saved list is closed,
     only for games with performance mode on, never the game's own exe, and the
     launch waits at most 5 seconds for it.
-- `renderer.js`: a checkbox in the game panel (stored as `skipped` game ids),
+- `renderer.js`: a checkbox in the game panel, off for every game until the
+  user ticks it (stored as `enabled` game ids; 1.1 stored the opposite,
+  `skipped`, and turned it on for every game),
   and a Settings section with the current plan, **Switch back now** while
   switched, the plan picker, how to add Ultimate Performance when the PC
   doesn't show it, and the program list, which is saved only after a

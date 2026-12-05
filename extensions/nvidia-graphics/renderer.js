@@ -1,7 +1,7 @@
 // ===================================
 // NVIDIA Frame Generation & Upscaling extension, page side: the Settings
-// section (GPU status, overlay shortcut) and the per-game section under the
-// Launch button. Uses only window.glm (see extensions/README.md).
+// section (GPU status, overlay shortcut) and the per-game section in the
+// game panel. Uses only window.glm (see extensions/README.md).
 // ===================================
 (() => {
   const EXT = 'nvidia-graphics';
@@ -75,7 +75,7 @@
         <button class="secondary-btn field-btn" id="nvgShortcutReset" type="button">Default</button>
       </div>
       <p class="setting-hint" id="nvgShortcutStatus"></p>
-      <p class="setting-hint">Choose frame generation and upscaling per game, under its Launch button. They're saved in the NVIDIA driver profile for the game's exe (the one NVIDIA Profile Inspector and the NVIDIA App use), never in the global profile, and the driver reads them when the game starts. Unticking a game puts its profile back as it was. Turning this extension off puts every game's profile back; your choices are kept and written again when you turn it back on. Quitting the launcher leaves them in place.</p>
+      <p class="setting-hint">Choose frame generation and upscaling per game, in its NVIDIA graphics section. They're saved in the NVIDIA driver profile for the game's exe (the one NVIDIA Profile Inspector and the NVIDIA App use), never in the global profile, and the driver reads them when the game starts. Unticking a game puts its profile back as it was. Turning this extension off puts every game's profile back; your choices are kept and written again when you turn it back on. Quitting the launcher leaves them in place.</p>
       <p class="setting-hint">The DLSS overrides only work in games that have DLSS built in; 3x and higher frame generation needs an RTX 50 series GPU. NVIDIA Smooth Motion (frame generation for games without DLSS) isn't here: this driver doesn't accept the per-game setting for it from other programs, so turn it on in the NVIDIA App.</p>
       <p class="setting-hint">The overlay opens over windowed and borderless games. Games in exclusive full screen may hide it or minimize when it opens.</p>`;
     el.querySelector('#nvgOverlay').addEventListener('change', (e) => saveSettings({ overlay: e.target.checked }));
@@ -249,6 +249,11 @@
 
   glm.registerGameDetailSection({
     id: EXT,
+    title: 'NVIDIA graphics',
+    summary: (game) => {
+      const state = gameStates.get(game.id);
+      return state ? (state.setting.enabled ? 'On' : 'Off') : '';
+    },
     render: sectionHTML,
     onChange(event, game) {
       const t = event.target;

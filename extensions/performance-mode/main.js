@@ -13,7 +13,8 @@
 //
 // Storage:
 //   settings: { target: 'auto' | <plan guid>, programs: ['name.exe', ...] }
-//   skipped:  [game ids with performance mode off]
+//   enabled:  [game ids with performance mode on] (off for every game until turned on;
+//             1.1 kept the opposite list, 'skipped', which is no longer read)
 //   state:    { previous: { guid, name }, switchedTo, games: { id: { at, seen } } }
 //             only while this extension has the plan switched.
 // ===================================
@@ -72,13 +73,13 @@ function checkPrograms(names) {
   return { valid, invalid };
 }
 
-function skippedSet() {
-  const list = ctx.storage.get('skipped', []);
+function enabledSet() {
+  const list = ctx.storage.get('enabled', []);
   return new Set(Array.isArray(list) ? list.filter(id => typeof id === 'string') : []);
 }
 
 function isOn(gameId) {
-  return !skippedSet().has(gameId);
+  return enabledSet().has(gameId);
 }
 
 // -----------------------------------------------------------------
@@ -240,7 +241,7 @@ async function info() {
     target,
     hasUltimate: plans.some(p => p.guid === powercfg.ULTIMATE),
     switched: state ? { previous: state.previous, games: Object.keys(state.games) } : null,
-    skipped: [...skippedSet()],
+    enabled: [...enabledSet()],
     error,
   };
 }
@@ -263,8 +264,8 @@ function activate(context) {
 
   ctx.on('playing-changed', () => { serial(() => prune()).catch(() => {}); });
   ctx.on('game-removed', ({ id }) => {
-    const skipped = skippedSet();
-    if (skipped.delete(id)) ctx.storage.set('skipped', [...skipped]);
+    const enabled = enabledSet();
+    if (enabled.delete(id)) ctx.storage.set('enabled', [...enabled]);
   });
   pruneTimer = setInterval(() => { serial(() => prune()).catch(() => {}); }, PRUNE_EVERY_MS);
   if (pruneTimer.unref) pruneTimer.unref();
@@ -286,11 +287,11 @@ function activate(context) {
   });
   ctx.ipc.handle('set-game', (gameId, on) => {
     if (typeof gameId !== 'string' || !gameId) throw new Error('Needs a game id');
-    const skipped = skippedSet();
-    if (on) skipped.delete(gameId);
-    else skipped.add(gameId);
-    ctx.storage.set('skipped', [...skipped]);
-    return [...skipped];
+    const enabled = enabledSet();
+    if (on) enabled.add(gameId);
+    else enabled.delete(gameId);
+    ctx.storage.set('enabled', [...enabled]);
+    return [...enabled];
   });
   ctx.ipc.handle('restore-now', () => serial(async () => {
     const state = readState();

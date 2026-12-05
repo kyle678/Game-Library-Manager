@@ -137,19 +137,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('modalClose').addEventListener('click', closeModal);
   modalContent.addEventListener('click', handleModalAction);
 
-  document.getElementById('settingsBtn').addEventListener('click', openSettings);
+  document.getElementById('settingsBtn').addEventListener('click', () => openSettings());
   setupAccentSwatches();
   document.getElementById('settingsClose').addEventListener('click', closeSettings);
   settingsOverlay.addEventListener('click', (e) => {
     if (e.target === settingsOverlay) closeSettings();
   });
-  document.getElementById('saveSettings').addEventListener('click', saveSettings);
+  setupSettingsPages();
   document.getElementById('addFolderBtn').addEventListener('click', addFolder);
   document.getElementById('exportLibraryBtn').addEventListener('click', exportLibrary);
   document.getElementById('importLibraryBtn').addEventListener('click', importLibrary);
   document.getElementById('saveBackupDirBtn').addEventListener('click', chooseSaveBackupDir);
   document.getElementById('saveBackupDirReset').addEventListener('click', resetSaveBackupDir);
   setupCollections();
+  setupPanelSections();
   document.getElementById('folderList').addEventListener('click', (e) => {
     const btn = e.target.closest('.remove-folder-btn');
     if (btn) removeFolder(configFolders[Number(btn.dataset.index)]);
@@ -157,7 +158,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.getElementById('scanBtn').addEventListener('click', () => scanGames(true));
   document.getElementById('scanBtnEmpty').addEventListener('click', () => {
-    if (lastScan.noFolders) openSettings();
+    if (lastScan.noFolders) openSettings('library');
     else if (allGames.length > 0 && filtersActive()) clearFilters();
     else scanGames(true);
   });
@@ -347,12 +348,11 @@ function applyLibraryState(state) {
 /** Update the open game panel's favorite / hide buttons and collections in place. */
 function applyLibraryButtons(game) {
   const fav = modalContent.querySelector('.game-detail-actions [data-action="favorite"]');
-  if (fav) fav.textContent = favorites.has(game.id) ? '★ Favorited' : '☆ Add to Favorites';
-  const hide = modalContent.querySelector('.game-detail-actions [data-action="toggle-hidden"]');
-  if (hide) {
-    const hidden = hiddenGames.has(game.id);
-    hide.textContent = hidden ? '● Unhide' : '◌ Hide';
-    hide.title = hidden ? 'Show this game in your library again' : 'Keep this game out of your library views (it stays installed)';
+  if (fav) fav.textContent = favoriteLabel(game);
+  const status = modalContent.querySelector('.game-detail-status');
+  if (status) {
+    const text = status.textContent.replace(/ · Hidden$/, '');
+    status.textContent = hiddenGames.has(game.id) ? `${text} · Hidden` : text;
   }
   refreshModalCollections();
   refreshModalGenres(game); // the "Hide it" link
@@ -430,22 +430,45 @@ async function loadConfigFolders() {
   }
 }
 
-async function saveSettings() {
-  const defaultView = document.getElementById('defaultView').value;
-  const sortOrder = document.getElementById('sortOrder').value;
-  persistSettings({ defaultView, sortOrder });
+// Settings has pages (General, Library & Data, Extensions); the last one shown
+// is shown again the next time Settings opens.
+const SETTINGS_PAGES = ['general', 'library', 'extensions'];
+let settingsPage = 'general';
 
-  currentView = defaultView;
-  currentSort = sortOrder;
-  updateViewButtons();
-  updateSortLabel();
-  renderGames();
-
-  closeSettings();
-  showNotification('Settings saved!', 'success');
+function showSettingsPage(page) {
+  settingsPage = SETTINGS_PAGES.includes(page) ? page : 'general';
+  for (const tab of document.querySelectorAll('[data-settings-tab]')) {
+    const on = tab.dataset.settingsTab === settingsPage;
+    tab.classList.toggle('active', on);
+    tab.setAttribute('aria-selected', String(on));
+  }
+  for (const el of document.querySelectorAll('[data-settings-page]')) {
+    el.hidden = el.dataset.settingsPage !== settingsPage;
+  }
+  const content = document.querySelector('.settings-modal .settings-content');
+  if (content) content.scrollTop = 0;
 }
 
-function openSettings() {
+function setupSettingsPages() {
+  document.querySelector('.settings-nav').addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-settings-tab]');
+    if (tab) showSettingsPage(tab.dataset.settingsTab);
+  });
+  // These apply as soon as they change (there's no Save button).
+  document.getElementById('defaultView').addEventListener('change', (e) => {
+    persistSettings({ defaultView: e.target.value });
+  });
+  document.getElementById('sortOrder').addEventListener('change', (e) => {
+    currentSort = e.target.value;
+    persistSettings({ sortOrder: currentSort });
+    updateSortLabel();
+    renderGames();
+  });
+  showSettingsPage(settingsPage);
+}
+
+function openSettings(page = settingsPage) {
+  showSettingsPage(page);
   const settings = readJSON('gameLibrarySettings', {});
   document.getElementById('defaultView').value = VIEWS.includes(settings.defaultView) ? settings.defaultView : 'all';
   fillSelect(document.getElementById('sortOrder'), sortOptions.list().map(o => [o.id, o.label]), effectiveSortKey());
@@ -1174,15 +1197,67 @@ function loadModalHeader(game) {
   });
 }
 
-function renderGameDetail(game) {
-  if (!isInstalled(game)) {
-    renderUninstalledGameDetail(game);
-    return;
-  }
-  const name = displayName(game);
-  const isFav = favorites.has(game.id);
-  const isSteam = game.source === 'steam';
+// ===================================
+// Game panel layout: a fixed top (cover, actions, stats, genres, collections)
+// and collapsible sections below it (saves, extensions, launch options,
+// details). Which sections are open is remembered across games and restarts.
+// ===================================
 
+const PANEL_SECTIONS_KEY = 'gamePanelSections';
+let panelSectionState = readJSON(PANEL_SECTIONS_KEY, {});
+if (!panelSectionState || typeof panelSectionState !== 'object' || Array.isArray(panelSectionState)) panelSectionState = {};
+
+function isPanelSectionOpen(key) {
+  return panelSectionState[key] === true; // closed until the user opens it
+}
+
+/**
+ * A collapsible section of the game panel. `key` identifies it for the
+ * remembered open/closed state; `meta` is a short text shown on its header
+ * (so a closed section still says something); `bodyAttrs` go on the body.
+ */
+function panelSectionHTML({ key, title, meta = '', body, bodyClass = '', bodyAttrs = '', metaId = '' }) {
+  return `
+    <details class="panel-section" data-panel-section="${escapeHtml(key)}"${isPanelSectionOpen(key) ? ' open' : ''}>
+      <summary class="panel-section-header">
+        <span class="panel-section-title">${escapeHtml(title)}</span>
+        <span class="panel-section-meta"${metaId ? ` id="${metaId}"` : ''}>${escapeHtml(meta)}</span>
+      </summary>
+      <div class="panel-section-body${bodyClass ? ` ${bodyClass}` : ''}"${bodyAttrs}>${body}</div>
+    </details>`;
+}
+
+function setupPanelSections() {
+  // 'toggle' doesn't bubble, so listen in the capture phase.
+  modalContent.addEventListener('toggle', (e) => {
+    const section = e.target.closest && e.target.closest('details.panel-section');
+    if (!section || section !== e.target) return;
+    panelSectionState[section.dataset.panelSection] = section.open;
+    localStorage.setItem(PANEL_SECTIONS_KEY, JSON.stringify(panelSectionState));
+  }, true);
+}
+
+function favoriteLabel(game) {
+  return favorites.has(game.id) ? '★ Favorited' : '☆ Favorite';
+}
+
+/** "More" menu of the game panel: the less used actions. */
+function showPanelMoreMenu(game, button) {
+  const installed = isInstalled(game);
+  const hidden = hiddenGames.has(game.id);
+  const items = [
+    installed && game.launchTarget ? { label: 'Create desktop shortcut', onSelect: () => createDesktopShortcut(game) } : null,
+    { label: hidden ? 'Unhide' : 'Hide from library views', onSelect: () => { toggleHidden(game); if (modalGameId === game.id) applyLibraryButtons(game); } },
+    { label: 'Change cover…', onSelect: () => chooseCover(game) },
+    game.customCover ? { label: 'Reset cover', onSelect: () => resetCover(game) } : null,
+    installed && game.hasUninstaller ? { label: 'Uninstall…', separatorBefore: true, onSelect: () => runUninstaller(game) } : null,
+    !installed ? { label: 'Remove from library…', separatorBefore: true, onSelect: () => forgetGame(game) } : null,
+  ].filter(Boolean);
+  showPopupMenu({ items, anchor: button, label: `${displayName(game)}: more actions`, className: 'panel-more-menu' });
+}
+
+function launchOptionsSectionHTML(game) {
+  const isSteam = game.source === 'steam';
   const defaultBadge = '<span class="exe-default-badge">Launch button</span>';
   const launchOptions = [
     ...(isSteam ? [`
@@ -1198,13 +1273,50 @@ function renderGameDetail(game) {
           ${game.launchTarget === exe ? defaultBadge : ''}
         </div>`),
   ];
+  if (launchOptions.length < 2) return '';
+  return panelSectionHTML({
+    key: 'launch-options',
+    title: 'Launch options',
+    meta: `${launchOptions.length} options`,
+    bodyClass: 'game-detail-exe-list',
+    body: `<p class="exe-list-title">The one you use becomes the Launch button.</p>${launchOptions.join('')}`,
+  });
+}
 
-  const exeListHTML = launchOptions.length > 1 ? `
-    <div class="game-detail-exe-list">
-      <div class="exe-list-title">Launch options — the one you use becomes the Launch button</div>
-      ${launchOptions.join('')}
-    </div>` : '';
+function detailsSectionHTML(game, extraRows = '') {
+  const installed = isInstalled(game);
+  const rows = [
+    ['Folder', game.path],
+    ['Library', game.libraryLabel || game.library || ''],
+    ['Source', game.source === 'steam' ? `Steam${game.appid ? ` (app ${game.appid})` : ''}` : 'Game folder'],
+    installed ? ['Executables', String(game.executables.length)] : null,
+  ].filter(r => r && r[1]);
+  return panelSectionHTML({
+    key: 'details',
+    title: 'Details',
+    body: `
+      <dl class="detail-rows">
+        ${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd title="${escapeHtml(v)}">${escapeHtml(v)}</dd>`).join('')}
+      </dl>${extraRows}`,
+  });
+}
 
+function statsHTML(cards) {
+  return `<div class="game-detail-stats">${cards.map(([value, label, cls]) => `
+        <div class="stat-card">
+          <div class="stat-value${cls ? ` ${cls}` : ''}">${escapeHtml(value)}</div>
+          <div class="stat-label">${escapeHtml(label)}</div>
+        </div>`).join('')}
+      </div>`;
+}
+
+function renderGameDetail(game) {
+  if (!isInstalled(game)) {
+    renderUninstalledGameDetail(game);
+    return;
+  }
+  const name = displayName(game);
+  const isSteam = game.source === 'steam';
   const canLaunch = Boolean(game.launchTarget);
   const launchLabel = game.launchTarget === 'steam'
     ? 'Play via Steam'
@@ -1213,58 +1325,46 @@ function renderGameDetail(game) {
   modalContent.innerHTML = `
     <div class="game-detail-header">
       <div class="placeholder-bg"><span>▦</span></div>
-      <div class="cover-controls">
-        <button class="cover-btn" data-action="change-cover" title="Use your own image as this game's cover">◩ Change cover</button>
-        ${game.customCover ? '<button class="cover-btn" data-action="reset-cover" title="Go back to the cover the app found">↺ Reset</button>' : ''}
-      </div>
       <div class="game-detail-overlay">
         <h2 class="game-detail-title">${escapeHtml(name)}</h2>
-        <span class="game-detail-status">✓ Installed${isSteam ? ' · Steam' : ''}</span>
+        <span class="game-detail-status">✓ Installed${isSteam ? ' · Steam' : ''}${hiddenGames.has(game.id) ? ' · Hidden' : ''}</span>
       </div>
     </div>
 
     <div class="game-detail-body">
       <div class="game-detail-actions">
         ${canLaunch ? `<button class="action-btn launch" data-action="launch">▶ ${launchLabel}</button>` : ''}
+        <button class="action-btn secondary" data-action="favorite">${favoriteLabel(game)}</button>
         <button class="action-btn secondary" data-action="open-folder">↗ Open Folder</button>
-        ${canLaunch ? '<button class="action-btn secondary" data-action="create-shortcut" title="Put a shortcut on your desktop that launches this game through Game Library Manager, so play time is tracked">⧉ Desktop Shortcut</button>' : ''}
-        <button class="action-btn secondary" data-action="favorite">${isFav ? '★ Favorited' : '☆ Add to Favorites'}</button>
-        <button class="action-btn secondary" data-action="toggle-hidden" title="${hiddenGames.has(game.id) ? 'Show this game in your library again' : 'Keep this game out of your library views (it stays installed)'}">${hiddenGames.has(game.id) ? '● Unhide' : '◌ Hide'}</button>
-        ${game.hasUninstaller ? `<button class="action-btn danger" data-action="uninstall">✕ Uninstall</button>` : ''}
+        <button class="action-btn secondary icon-only" data-action="more" title="More actions" aria-label="More actions">⋯</button>
       </div>
+
+      ${statsHTML([
+        [game.folderSize ? formatSize(game.folderSize) : '—', 'Size', 'game-detail-size'],
+        [playtimeLabel(game) || '\u2014', 'Play Time', 'game-detail-playtime'],
+        [lastPlayedLabel(game), 'Last Played', 'game-detail-lastplayed'],
+      ])}
 
       ${descriptionHTML(game)}
-
-      <div class="game-detail-ext" id="modalExtensions">${extensionDetailSlotHTML(game)}</div>
-
-      <div class="game-detail-stats">
-        <div class="stat-card">
-          <div class="stat-value game-detail-size">${game.folderSize ? formatSize(game.folderSize) : '—'}</div>
-          <div class="stat-label">Size on Disk</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">${game.executables.length}</div>
-          <div class="stat-label">Executables</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value game-detail-playtime">${escapeHtml(playtimeLabel(game) || '\u2014')}</div>
-          <div class="stat-label">Play Time</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value game-detail-lastplayed">${escapeHtml(lastPlayedLabel(game))}</div>
-          <div class="stat-label">Last Played</div>
-        </div>
-      </div>
 
       <div class="game-detail-genres" id="modalGenres">${genresRowHTML(game)}</div>
 
       <div class="game-detail-collections" id="modalCollections">${collectionsRowHTML(game)}</div>
 
-      <div class="game-detail-saves" id="modalSaves">${savesHTML(game)}</div>
-
-      <div class="game-detail-path" title="${escapeHtml(game.path)}">${escapeHtml(game.path)}</div>
-
-      ${exeListHTML}
+      <div class="panel-sections">
+        ${panelSectionHTML({
+          key: 'saves',
+          title: 'Saves',
+          meta: savesMetaText(game),
+          metaId: 'modalSavesMeta',
+          bodyClass: 'game-detail-saves',
+          bodyAttrs: ' id="modalSaves"',
+          body: savesHTML(game),
+        })}
+        <div class="game-detail-ext" id="modalExtensions">${extensionDetailSlotHTML(game)}</div>
+        ${launchOptionsSectionHTML(game)}
+        ${detailsSectionHTML(game)}
+      </div>
     </div>
   `;
 }
@@ -1281,7 +1381,6 @@ function uninstalledLabel(game) {
  */
 function renderUninstalledGameDetail(game) {
   const name = displayName(game);
-  const isFav = favorites.has(game.id);
   const isSteam = game.source === 'steam';
   const offline = game.missingReason === 'library-offline';
   const lastSeen = game.lastSeen ? new Date(game.lastSeen).toLocaleDateString() : null;
@@ -1292,54 +1391,37 @@ function renderUninstalledGameDetail(game) {
   modalContent.innerHTML = `
     <div class="game-detail-header is-uninstalled">
       <div class="placeholder-bg"><span>▦</span></div>
-      <div class="cover-controls">
-        <button class="cover-btn" data-action="change-cover" title="Use your own image as this game's cover">◩ Change cover</button>
-        ${game.customCover ? '<button class="cover-btn" data-action="reset-cover" title="Go back to the cover the app found">↺ Reset</button>' : ''}
-      </div>
       <div class="game-detail-overlay">
         <h2 class="game-detail-title">${escapeHtml(name)}</h2>
-        <span class="game-detail-status not-installed">${offline ? '○ Library offline' : '○ Not installed'}${isSteam ? ' · Steam' : ''}</span>
+        <span class="game-detail-status not-installed">${offline ? '○ Library offline' : '○ Not installed'}${isSteam ? ' · Steam' : ''}${hiddenGames.has(game.id) ? ' · Hidden' : ''}</span>
       </div>
     </div>
 
     <div class="game-detail-body">
       <div class="game-detail-actions">
         ${isSteam && game.appid && !offline ? '<button class="action-btn launch" data-action="steam-install" title="Open Steam\'s install dialog for this game">⤓ Install via Steam</button>' : ''}
-        <button class="action-btn secondary" data-action="favorite">${isFav ? '★ Favorited' : '☆ Add to Favorites'}</button>
-        <button class="action-btn secondary" data-action="toggle-hidden" title="${hiddenGames.has(game.id) ? 'Show this game in your library again' : 'Keep this game out of your library views'}">${hiddenGames.has(game.id) ? '● Unhide' : '◌ Hide'}</button>
-        <button class="action-btn danger" data-action="forget-game" title="Delete this game and its play time, collections and edits from the library">✕ Remove from Library</button>
+        <button class="action-btn secondary" data-action="favorite">${favoriteLabel(game)}</button>
+        <button class="action-btn secondary icon-only" data-action="more" title="More actions" aria-label="More actions">⋯</button>
       </div>
 
       <p class="setting-hint uninstalled-note">${escapeHtml(note)}</p>
 
+      ${statsHTML([
+        [game.folderSize ? formatSize(game.folderSize) : '—', 'Last Size', 'game-detail-size'],
+        [playtimeLabel(game) || '\u2014', 'Play Time', 'game-detail-playtime'],
+        [lastPlayedLabel(game), 'Last Played', 'game-detail-lastplayed'],
+      ])}
+
       ${descriptionHTML(game)}
-
-      <div class="game-detail-ext" id="modalExtensions">${extensionDetailSlotHTML(game)}</div>
-
-      <div class="game-detail-stats">
-        <div class="stat-card">
-          <div class="stat-value game-detail-size">${game.folderSize ? formatSize(game.folderSize) : '—'}</div>
-          <div class="stat-label">Last Known Size</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">${escapeHtml(lastSeen || '—')}</div>
-          <div class="stat-label">Last Seen Installed</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value game-detail-playtime">${escapeHtml(playtimeLabel(game) || '\u2014')}</div>
-          <div class="stat-label">Play Time</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value game-detail-lastplayed">${escapeHtml(lastPlayedLabel(game))}</div>
-          <div class="stat-label">Last Played</div>
-        </div>
-      </div>
 
       <div class="game-detail-genres" id="modalGenres">${genresRowHTML(game)}</div>
 
       <div class="game-detail-collections" id="modalCollections">${collectionsRowHTML(game)}</div>
 
-      <div class="game-detail-path" title="${escapeHtml(game.path)}">${escapeHtml(game.path)}</div>
+      <div class="panel-sections">
+        <div class="game-detail-ext" id="modalExtensions">${extensionDetailSlotHTML(game)}</div>
+        ${detailsSectionHTML(game, lastSeen ? `<p class="setting-hint">Last seen installed on ${escapeHtml(lastSeen)}.</p>` : '')}
+      </div>
     </div>
   `;
 }
@@ -1416,9 +1498,12 @@ function handleModalAction(e) {
     case 'create-shortcut':
       createDesktopShortcut(game);
       break;
+    case 'more':
+      showPanelMoreMenu(game, target);
+      break;
     case 'favorite': {
       const nowFav = toggleFavorite(game.id);
-      target.textContent = nowFav ? '★ Favorited' : '☆ Add to Favorites';
+      target.textContent = favoriteLabel(game);
       showNotification(nowFav ? `Added ${displayName(game)} to favorites` : `Removed ${displayName(game)} from favorites`,
         nowFav ? 'success' : 'info');
       renderGames();
@@ -1661,12 +1746,7 @@ function backupDateLabel(folderName) {
 
 function savesHTML(game) {
   const info = modalSaves && modalSaves.gameId === game.id ? modalSaves : null;
-  const label = '<span class="saves-label">Saves</span>';
-  if (!info) return `<div class="saves-header">${label}<span class="saves-meta">Looking for save files…</span></div>`;
-
-  const backupMeta = info.backupCount > 0
-    ? `Last backup ${escapeHtml(backupDateLabel(info.lastBackup))}${info.backupCount > 1 ? ` · ${info.backupCount} backups` : ''}`
-    : 'Not backed up yet';
+  if (!info) return '<p class="saves-hint">Looking for save files…</p>';
   const rows = info.folders.map((f, i) => `
     <div class="save-folder${f.exists ? '' : ' missing'}">
       <span class="save-source">${escapeHtml(f.source)}</span>
@@ -1688,11 +1768,22 @@ function savesHTML(game) {
   ].join('');
 
   return `
-    <div class="saves-header">${label}<span class="saves-meta">${canBackUp || info.backupCount > 0 ? backupMeta : ''}</span></div>
     ${rows}
     ${hint}
     <div class="saves-actions">${actions}</div>
     ${info.restoreList ? restoreListHTML(info) : ''}`;
+}
+
+/** Short status for the Saves section header, readable while it's closed. */
+function savesMetaText(game) {
+  const info = modalSaves && modalSaves.gameId === game.id ? modalSaves : null;
+  if (!info) return 'Looking…';
+  if (info.backingUp) return 'Backing up…';
+  if (info.backupCount > 0) {
+    return `Last backup ${backupDateLabel(info.lastBackup)}${info.backupCount > 1 ? ` · ${info.backupCount} backups` : ''}`;
+  }
+  if (info.folders.some(f => f.exists)) return 'Not backed up yet';
+  return info.folders.length > 0 ? 'Folder not found' : 'No save folder found';
 }
 
 function restoreListHTML(info) {
@@ -1716,6 +1807,8 @@ function showSaves(game, info) {
   if (modalGameId !== game.id) return;
   const el = document.getElementById('modalSaves');
   if (el) el.innerHTML = savesHTML(game);
+  const meta = document.getElementById('modalSavesMeta');
+  if (meta) meta.textContent = savesMetaText(game);
 }
 
 async function loadModalSaves(game) {

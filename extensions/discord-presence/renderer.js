@@ -73,7 +73,7 @@
             <input type="checkbox" data-dp-option="${key}">
             <span>${escapeHtml(label)}</span>
           </label>`).join('')}
-        <p class="setting-hint">Uses the Discord desktop app on this PC. Turn it off for a single game in its panel, under the Launch button.</p>
+        <p class="setting-hint">Uses the Discord desktop app on this PC. Turn it off for a single game in its panel, under Discord.</p>
       </div>`;
     el.querySelector('#dpClientId').addEventListener('change', () => save({ clientId: el.querySelector('#dpClientId').value }));
     el.querySelector('#dpRetry').addEventListener('click', retry);
@@ -176,7 +176,7 @@
   function sectionHTML(game) {
     if (!settings || !settings.clientId) return '';
     if (settings.globalEnabled && settings.globalText && settings.globalDuringGames === 'message') {
-      return `<p class="setting-hint dp-global-note">Discord shows your message "${escapeHtml(settings.globalText)}" for every game. Change it in Settings → Discord Rich Presence.</p>`;
+      return `<p class="setting-hint dp-global-note">Discord shows your message "${escapeHtml(settings.globalText)}" for every game. Change it in Settings → Extensions → Discord Rich Presence.</p>`;
     }
     const show = !hidden.has(game.id);
     const toggle = `
@@ -241,6 +241,8 @@
 
   glm.registerGameDetailSection({
     id: EXT,
+    title: 'Discord',
+    summary: game => (hidden.has(game.id) ? 'Hidden' : (isLive(game) ? 'Showing now' : 'Shown')),
     render: sectionHTML,
     onChange(e, game) {
       if (e.target.matches('[data-dp-show]')) setShown(game, e.target.checked);

@@ -11,13 +11,13 @@
   const ULTIMATE = 'e9a42b02-d5df-448d-aa00-03f14749eb61';
 
   let info = null; // from main.js 'get'
-  let skipped = new Set();
+  let enabled = new Set(); // games with performance mode on (off until turned on)
   let settingsEl = null;
   let programsEdited = false; // typed into and not saved yet: don't overwrite it
 
   function apply(next) {
     info = next;
-    skipped = new Set(next.skipped || []);
+    enabled = new Set(next.enabled || []);
     fillSettings();
     glm.refreshGameDetail();
   }
@@ -36,7 +36,7 @@
 
   function sectionHTML(game) {
     if (!info) return '';
-    const on = !skipped.has(game.id);
+    const on = enabled.has(game.id);
     const plan = info.target ? info.target.name : null;
     const what = plan ? `switch to ${escapeHtml(plan)} while it runs` : 'no high-performance plan on this PC';
     const programs = info.settings.programs.length;
@@ -51,7 +51,7 @@
     const box = e.target.closest('[data-pm-game]');
     if (!box) return;
     try {
-      skipped = new Set(await call('set-game', game.id, box.checked));
+      enabled = new Set(await call('set-game', game.id, box.checked));
     } catch (err) {
       glm.notify('Could not save the setting', 'error');
     }
@@ -89,7 +89,7 @@
       </div>
       <p class="setting-hint">
         Switches the Windows power plan when a game starts from this app and switches back once the last one
-        is closed. Turn it off for a game in that game's panel. Listed programs are asked to close, like
+        is closed. It's off for every game until you turn it on in that game's panel, under Performance mode. Listed programs are asked to close, like
         clicking their ✕; nothing else is ever closed.
       </p>`;
     el.querySelector('#pmTarget').addEventListener('change', async (e) => {
@@ -189,7 +189,7 @@
       overlay.close();
       try {
         info = await call('set-programs', valid);
-        skipped = new Set(info.skipped || []);
+        enabled = new Set(info.enabled || []);
         programsEdited = false;
         fillSettings();
         glm.refreshGameDetail();
@@ -207,7 +207,13 @@
   // ===================================
 
   glm.registerSettingsSection({ id: EXT, title: 'Performance Mode', render: renderSettings, onOpen: load });
-  glm.registerGameDetailSection({ id: EXT, render: sectionHTML, onChange: onSectionChange });
+  glm.registerGameDetailSection({
+    id: EXT,
+    title: 'Performance mode',
+    summary: game => (enabled.has(game.id) ? 'On' : 'Off'),
+    render: sectionHTML,
+    onChange: onSectionChange,
+  });
 
   // The plan was switched or switched back in main.js.
   glm.on(EXT, 'changed', load);

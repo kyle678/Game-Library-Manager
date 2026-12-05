@@ -114,71 +114,93 @@
   <!-- Settings Modal -->
   <div class="modal-overlay" id="settingsOverlay" style="display: none;">
     <div class="modal settings-modal">
-      <button class="modal-close" id="settingsClose">×</button>
-      
-      <div class="settings-content">
-        <h2>Settings</h2>
-        
-        <div class="setting-group">
-          <label>Game Folders</label>
-          <div id="folderList" class="folder-list"></div>
-          <button class="secondary-btn add-folder-btn" id="addFolderBtn">+ Add Folder</button>
-        </div>
-        
-        <!-- Settings groups added by extensions (window.glm.registerSettingsSection) -->
-        <div id="extSettingsSections"></div>
+      <button class="modal-close" id="settingsClose" title="Close (Esc)">×</button>
 
-        <div class="setting-group">
-          <label>Accent Color</label>
-          <div class="accent-swatches" id="accentSwatches" role="radiogroup" aria-label="Accent color"></div>
-          <p class="setting-hint">Colors the app and its icon on your Desktop, Start menu and taskbar shortcuts. Changes apply right away.</p>
-        </div>
+      <div class="settings-layout">
+        <nav class="settings-nav" role="tablist" aria-label="Settings pages">
+          <h2>Settings</h2>
+          <button class="settings-tab" type="button" role="tab" data-settings-tab="general">General</button>
+          <button class="settings-tab" type="button" role="tab" data-settings-tab="library">Library &amp; Data</button>
+          <button class="settings-tab" type="button" role="tab" data-settings-tab="extensions">Extensions <span class="settings-tab-count" id="extTabCount"></span></button>
+        </nav>
 
-        <div class="setting-group">
-          <label>Default View</label>
-          <select id="defaultView">
-            <option value="all">All Games</option>
-            <option value="favorites">Favorites</option>
-            <option value="recent">Recently Played</option>
-          </select>
-        </div>
-        
-        <div class="setting-group">
-          <label>Sort Order</label>
-          <!-- Filled from the sort options (the app's and extensions') when Settings opens -->
-          <select id="sortOrder"></select>
-        </div>
-        
-        <div class="setting-group">
-          <label>Save Backups</label>
-          <div class="backup-dir-row">
-            <span class="backup-dir-path" id="saveBackupDir"></span>
-            <button class="secondary-btn field-btn" id="saveBackupDirBtn" type="button">Change</button>
-            <button class="secondary-btn field-btn" id="saveBackupDirReset" type="button" style="display: none;">Use default</button>
-          </div>
-          <p class="setting-hint">Where "Back Up Saves" copies a game's save files. Each backup is a dated folder per game.</p>
-        </div>
+        <div class="settings-content">
+          <section class="settings-page" data-settings-page="general" role="tabpanel">
+            <h3 class="settings-page-title">General</h3>
 
-        <div class="setting-group">
-          <label>Library Data</label>
-          <div class="backup-row">
-            <button class="secondary-btn" id="exportLibraryBtn" type="button">↑ Export</button>
-            <button class="secondary-btn" id="importLibraryBtn" type="button">↓ Import</button>
-          </div>
-          <p class="setting-hint">Saves your folders, favorites, collections, play time, hidden games and edits to one file, so you can restore them after a reinstall or on another PC. Importing replaces your current data.</p>
-        </div>
+            <div class="setting-group">
+              <label>Accent Color</label>
+              <div class="accent-swatches" id="accentSwatches" role="radiogroup" aria-label="Accent color"></div>
+              <p class="setting-hint">Colors the app and its icon on your Desktop, Start menu and taskbar shortcuts. Changes apply right away.</p>
+            </div>
 
-        <div class="setting-group" id="extensionsGroup">
-          <label>Extensions</label>
-          <div id="extensionList" class="ext-list"></div>
-          <div class="backup-row">
-            <button class="secondary-btn" id="extInstallBtn" type="button">+ Install from folder…</button>
-            <button class="secondary-btn" id="extOpenFolderBtn" type="button" title="Open the folder installed extensions are kept in">Open extensions folder</button>
-          </div>
-          <p class="setting-hint">Extensions add optional features. They run with the same access to your PC as this app, so only install ones you trust.</p>
-        </div>
+            <div class="setting-row-pair">
+              <div class="setting-group">
+                <label for="defaultView">Start On</label>
+                <select id="defaultView">
+                  <option value="all">All Games</option>
+                  <option value="favorites">Favorites</option>
+                  <option value="recent">Recently Played</option>
+                </select>
+              </div>
 
-        <button class="primary-btn save-btn" id="saveSettings">Save Settings</button>
+              <div class="setting-group">
+                <label for="sortOrder">Default Sort</label>
+                <!-- Filled from the sort options (the app's and extensions') when Settings opens -->
+                <select id="sortOrder"></select>
+              </div>
+            </div>
+            <p class="setting-hint">Saved as soon as you change them.</p>
+          </section>
+
+          <section class="settings-page" data-settings-page="library" role="tabpanel">
+            <h3 class="settings-page-title">Library &amp; Data</h3>
+
+            <div class="setting-group">
+              <label>Game Folders</label>
+              <div id="folderList" class="folder-list"></div>
+              <button class="secondary-btn add-folder-btn" id="addFolderBtn">+ Add Folder</button>
+            </div>
+
+            <div class="setting-group">
+              <label>Save Backups</label>
+              <div class="backup-dir-row">
+                <span class="backup-dir-path" id="saveBackupDir"></span>
+                <button class="secondary-btn field-btn" id="saveBackupDirBtn" type="button">Change</button>
+                <button class="secondary-btn field-btn" id="saveBackupDirReset" type="button" style="display: none;">Use default</button>
+              </div>
+              <p class="setting-hint">Where "Back Up Saves" copies a game's save files. Each backup is a dated folder per game.</p>
+            </div>
+
+            <div class="setting-group">
+              <label>Library Data</label>
+              <div class="backup-row">
+                <button class="secondary-btn" id="exportLibraryBtn" type="button">↑ Export</button>
+                <button class="secondary-btn" id="importLibraryBtn" type="button">↓ Import</button>
+              </div>
+              <p class="setting-hint">Saves your folders, favorites, collections, play time, hidden games and edits to one file, so you can restore them after a reinstall or on another PC. Importing replaces your current data.</p>
+            </div>
+          </section>
+
+          <section class="settings-page" data-settings-page="extensions" role="tabpanel">
+            <h3 class="settings-page-title">Extensions</h3>
+
+            <div class="setting-group" id="extensionsGroup">
+              <p class="setting-hint ext-intro">Extensions add optional features. They run with the same access to your PC as this app, so only install ones you trust. Expand an extension's <b>Settings</b> to change how it works.</p>
+              <div class="backup-row ext-actions">
+                <button class="secondary-btn" id="extInstallBtn" type="button">+ Install from folder…</button>
+                <button class="secondary-btn" id="extOpenFolderBtn" type="button" title="Open the folder installed extensions are kept in">Open extensions folder</button>
+              </div>
+              <div id="extensionList" class="ext-list"></div>
+            </div>
+
+            <!-- Settings sections whose extension can't be told (window.glm.registerSettingsSection) -->
+            <div class="setting-group" id="extOtherSettings" hidden>
+              <label>More Extension Settings</label>
+              <div id="extSettingsSections"></div>
+            </div>
+          </section>
+        </div>
       </div>
     </div>
   </div>

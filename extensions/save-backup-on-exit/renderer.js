@@ -125,6 +125,8 @@
 
   glm.registerGameDetailSection({
     id: EXT,
+    title: 'Auto backup',
+    summary: game => (skipped.has(game.id) ? 'Off' : 'On'),
     render: sectionHTML,
     onChange(e, game) {
       if (e.target.matches('[data-sbe-on]')) setOn(game, e.target.checked);

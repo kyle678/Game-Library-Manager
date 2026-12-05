@@ -1,8 +1,8 @@
 {
   "id": "performance-mode",
   "name": "Performance Mode",
-  "version": "1.0.0",
-  "description": "Switches Windows to a high-performance power plan while you play a game from the app, and back when you're done. Can also close programs you list before a game starts. Off for any game you choose.",
+  "version": "1.2.0",
+  "description": "Switches Windows to a high-performance power plan while you play a game from the app, and back when you're done. Can also close programs you list before a game starts. Off for every game until you turn it on in its panel.",
   "apiVersion": 1,
   "main": "main.js",
   "renderer": "renderer.js",

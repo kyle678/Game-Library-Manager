@@ -106,7 +106,7 @@
   function sectionHTML(game) {
     if (!settings) return '';
     if (!texts.has(game.id)) {
-      return '<div class="notes-section"><span class="notes-label">Notes</span><p class="setting-hint">Loading…</p></div>';
+      return '<div class="notes-section"><p class="setting-hint">Loading…</p></div>';
     }
     keepFocus(game.id);
     const text = texts.get(game.id);
@@ -114,10 +114,9 @@
     return `
       <div class="notes-section">
         <div class="notes-head">
-          <label class="notes-label" for="notesText">Notes</label>
           <span class="notes-status" data-notes-status>${escapeHtml(statusText(game.id))}</span>
         </div>
-        <textarea id="notesText" class="notes-text" data-notes-text maxlength="${maxChars}" spellcheck="true"
+        <textarea id="notesText" class="notes-text" data-notes-text aria-label="Notes"  maxlength="${maxChars}" spellcheck="true"
           placeholder="Where you left off, codes, mods, settings that worked…"
           rows="${Math.min(14, Math.max(4, text.split('\n').length + 1))}">
 ${escapeHtml(text)}</textarea>
@@ -182,6 +181,12 @@ ${escapeHtml(text)}</textarea>
 
   glm.registerGameDetailSection({
     id: EXT,
+    title: 'Notes',
+    summary: (game) => {
+      if (!texts.has(game.id)) return ''; // not loaded yet
+      const text = texts.get(game.id).trim();
+      return text ? text.split(/\r?\n/)[0] : 'No notes';
+    },
     render: sectionHTML,
     includeUninstalled: true,
     onInput(e, game) {

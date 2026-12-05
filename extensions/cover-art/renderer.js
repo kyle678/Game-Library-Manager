@@ -270,7 +270,13 @@
   // ===================================
 
   glm.registerSettingsSection({ id: EXT, title: 'Cover Art (SteamGridDB)', render: renderSettings, onOpen: load });
-  glm.registerGameDetailSection({ id: EXT, render: sectionHTML, onClick: onSectionClick });
+  glm.registerGameDetailSection({
+    id: EXT,
+    title: 'Cover art',
+    summary: game => (status && status.covers[game.id] ? 'From SteamGridDB' : ''),
+    render: sectionHTML,
+    onClick: onSectionClick,
+  });
 
   if (has('registerGameMenuItem')) {
     glm.registerGameMenuItem({

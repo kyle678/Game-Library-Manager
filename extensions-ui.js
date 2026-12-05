@@ -22,19 +22,40 @@ function extLog(id, ...args) {
   console.error(`[ext:${id}]`, ...args);
 }
 
+/**
+ * Which extension a Settings or game panel section belongs to: the extension
+ * whose page script is running right now (registration at script start), else
+ * the extension whose id the section id is or starts with ("<id>", "<id>:x", "<id>-x").
+ */
+function extOwnerOf(sectionId) {
+  const running = document.currentScript && document.currentScript.dataset.extension;
+  if (running) return running;
+  let best = null;
+  for (const ext of extList) {
+    const id = ext.id;
+    if (sectionId === id || sectionId.startsWith(`${id}:`) || sectionId.startsWith(`${id}-`)) {
+      if (!best || id.length > best.length) best = id;
+    }
+  }
+  return best;
+}
+
+function extName(extId) {
+  const ext = extList.find(e => e.id === extId);
+  return ext ? ext.name : null;
+}
+
 // ===================================
 // Settings sections
 // ===================================
 
 function mountExtSettingsSection(section) {
-  const container = document.getElementById('extSettingsSections');
-  if (!container) return;
   const el = document.createElement('div');
   el.className = 'setting-group ext-settings-section';
   el.dataset.extSection = section.id;
-  el.innerHTML = `<label>${escapeHtml(section.title)}</label><div class="ext-settings-body"></div>`;
-  container.appendChild(el);
+  el.innerHTML = `<label class="ext-settings-title">${escapeHtml(section.title)}</label><div class="ext-settings-body"></div>`;
   section.el = el;
+  placeExtSettingsSections();
   section.body = el.querySelector('.ext-settings-body');
   try {
     section.render(section.body);
@@ -53,6 +74,33 @@ function openExtSettingsSection(section) {
   }
 }
 
+/**
+ * Put every Settings section in its extension's row on the Extensions page
+ * (rows are re-rendered often; the section elements are moved, not rebuilt,
+ * so what's typed in them stays). Sections whose extension isn't known go
+ * under "More extension settings".
+ */
+function placeExtSettingsSections() {
+  const other = document.getElementById('extSettingsSections');
+  const counts = new Map();
+  for (const section of extSettingsSections.values()) counts.set(section.owner, (counts.get(section.owner) || 0) + 1);
+  for (const section of extSettingsSections.values()) {
+    const mount = section.owner
+      ? document.querySelector(`.ext-row[data-ext-id="${CSS.escape(section.owner)}"] .ext-settings-mount`)
+      : null;
+    // A single section sits under its extension's name already; more than one keep their titles.
+    section.el.classList.toggle('untitled', Boolean(mount) && counts.get(section.owner) === 1);
+    const target = mount || other;
+    if (target && section.el.parentNode !== target) target.appendChild(section.el);
+  }
+  for (const row of document.querySelectorAll('.ext-row')) {
+    const has = Boolean(row.querySelector('.ext-settings-mount > *'));
+    row.querySelector('.ext-settings')?.toggleAttribute('hidden', !has);
+  }
+  const otherGroup = document.getElementById('extOtherSettings');
+  if (otherGroup) otherGroup.hidden = !other || other.children.length === 0;
+}
+
 /** Called by openSettings() in renderer.js. */
 function extensionsOnSettingsOpen() {
   for (const section of extSettingsSections.values()) openExtSettingsSection(section);
@@ -65,13 +113,31 @@ function extensionsOnSettingsOpen() {
 // ===================================
 
 function extDetailSectionHTML(section, game) {
+  let html;
   try {
-    const html = section.render(game);
-    return html ? `<div class="ext-detail-section" data-ext-section="${escapeHtml(section.id)}">${html}</div>` : '';
+    html = section.render(game);
   } catch (err) {
     extLog(section.id, 'game detail section failed to render:', err);
     return '';
   }
+  if (!html) return '';
+  let meta = '';
+  if (typeof section.summary === 'function') {
+    try {
+      const value = section.summary(game);
+      if (typeof value === 'string') meta = value.trim().slice(0, 60);
+    } catch (err) {
+      extLog(section.id, 'game detail section summary failed:', err);
+    }
+  }
+  return panelSectionHTML({
+    key: `ext:${section.id}`,
+    title: section.title,
+    meta,
+    bodyClass: 'ext-detail-section',
+    bodyAttrs: ` data-ext-section="${escapeHtml(section.id)}"`,
+    body: html,
+  });
 }
 
 /**
@@ -319,8 +385,9 @@ window.glm = Object.freeze({
   apiVersion: GLM_API_VERSION,
 
   /**
-   * Add a group to Settings.
-   * @param {{ id: string, title: string, render: (el: HTMLElement) => void, onOpen?: (el: HTMLElement) => void }} section
+   * Add a settings section, shown in the extension's own row on Settings →
+   * Extensions (under "Settings"). title defaults to the extension's name.
+   * @param {{ id: string, title?: string, render: (el: HTMLElement) => void, onOpen?: (el: HTMLElement) => void }} section
    * @returns {() => void} unregister
    */
   registerSettingsSection(section) {
@@ -328,7 +395,8 @@ window.glm = Object.freeze({
       throw new Error('registerSettingsSection needs { id, title, render }');
     }
     if (extSettingsSections.has(section.id)) throw new Error(`Settings section "${section.id}" already exists`);
-    const entry = { ...section, title: section.title || section.id };
+    const owner = extOwnerOf(section.id);
+    const entry = { ...section, owner, title: section.title || extName(owner) || section.id };
     extSettingsSections.set(entry.id, entry);
     mountExtSettingsSection(entry);
     if (settingsOverlay.style.display !== 'none') openExtSettingsSection(entry);
@@ -336,9 +404,11 @@ window.glm = Object.freeze({
   },
 
   /**
-   * Add a section to the game detail panel, under the Launch button. render(game)
-   * returns HTML ('' for nothing) and runs every time the panel renders. Events
-   * inside the section go to onClick / onChange / onInput (event, game).
+   * Add a collapsible section to the game detail panel. render(game) returns its
+   * HTML ('' for no section) and runs every time the panel renders. title (default:
+   * the extension's name) heads it; summary(game) returns a short text shown on the
+   * header, so a closed section still says something. Events inside the section go
+   * to onClick / onChange / onInput (event, game).
    * @returns {() => void} unregister
    */
   registerGameDetailSection(section) {
@@ -346,7 +416,11 @@ window.glm = Object.freeze({
       throw new Error('registerGameDetailSection needs { id, render }');
     }
     if (extDetailSections.has(section.id)) throw new Error(`Game detail section "${section.id}" already exists`);
-    extDetailSections.set(section.id, { ...section, includeUninstalled: section.includeUninstalled === true });
+    const owner = extOwnerOf(section.id);
+    const title = typeof section.title === 'string' && section.title.trim()
+      ? section.title.trim().slice(0, 40)
+      : (extName(owner) || section.id);
+    extDetailSections.set(section.id, { ...section, owner, title, includeUninstalled: section.includeUninstalled === true });
     refreshExtensionDetailSlot();
     return glmUnregister(extDetailSections, section.id);
   },
@@ -605,15 +679,49 @@ function extensionRowHTML(ext) {
         <input type="checkbox" data-ext-toggle${ext.enabled ? ' checked' : ''} aria-label="${escapeHtml(ext.name)}">
         <span class="ext-switch-track"></span>
       </label>
+      <details class="ext-settings" hidden${extOpenSettings.has(ext.id) ? ' open' : ''}>
+        <summary>Settings</summary>
+        <div class="ext-settings-mount"></div>
+      </details>
     </div>`;
+}
+
+// Which extensions' settings are expanded on the Extensions page (remembered).
+const EXT_OPEN_SETTINGS_KEY = 'extSettingsOpen';
+const extOpenSettings = new Set((() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(EXT_OPEN_SETTINGS_KEY) || '[]');
+    return Array.isArray(saved) ? saved.filter(id => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+})());
+
+function setupExtensionSettingsToggles() {
+  document.getElementById('extensionList')?.addEventListener('toggle', (e) => {
+    if (!e.target.matches || !e.target.matches('details.ext-settings')) return;
+    const id = e.target.closest('.ext-row')?.dataset.extId;
+    if (!id) return;
+    if (e.target.open) extOpenSettings.add(id);
+    else extOpenSettings.delete(id);
+    localStorage.setItem(EXT_OPEN_SETTINGS_KEY, JSON.stringify([...extOpenSettings]));
+  }, true);
 }
 
 function renderExtensionList() {
   const box = document.getElementById('extensionList');
   if (!box) return;
+  // Keep the settings sections (they're moved into the new rows below, not rebuilt).
+  for (const section of extSettingsSections.values()) section.el?.remove();
   box.innerHTML = extList.length
     ? extList.map(extensionRowHTML).join('')
     : '<p class="setting-hint">No extensions found.</p>';
+  placeExtSettingsSections();
+  const count = document.getElementById('extTabCount');
+  if (count) {
+    const on = extList.filter(e => e.enabled).length;
+    count.textContent = on > 0 ? String(on) : '';
+  }
 }
 
 async function refreshExtensionList() {
@@ -729,6 +837,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   setupExtensionDetailEvents();
   setupExtensionGenreActionEvents();
   setupExtensionSettings();
+  setupExtensionSettingsToggles();
 
   await refreshExtensionList();
   for (const ext of extList) loadExtensionAssets(ext);
@@ -739,7 +848,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     sessionStorage.removeItem(EXT_REOPEN_KEY);
   } catch { /* ignore */ }
   if (reopen) {
-    openSettings();
-    document.getElementById('extensionsGroup').scrollIntoView({ block: 'start' });
+    openSettings('extensions');
   }
 });
