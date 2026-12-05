@@ -1,0 +1,187 @@
+// ===================================
+// Discord Rich Presence, page side: the Settings section and the
+// "Show on Discord" checkbox in a game's panel. The presence itself is set by
+// main.js. Uses only window.glm (see extensions/README.md).
+// ===================================
+(() => {
+  const EXT = 'discord-presence';
+  const glm = window.glm;
+  const { escapeHtml } = glm;
+  const call = (channel, ...args) => glm.invoke(EXT, channel, ...args);
+
+  let settings = null;
+  let status = { state: 'idle' };
+  let hidden = new Set();
+  let body = null; // the Settings section
+
+  async function load() {
+    const [info, hiddenIds] = await Promise.all([call('get'), call('hidden-get')]);
+    settings = info.settings;
+    status = info.status;
+    hidden = new Set(hiddenIds);
+  }
+
+  // ===================================
+  // Settings
+  // ===================================
+
+  const OPTIONS = [
+    ['nameInStatus', 'Show the game\'s name in the member list ("Playing <game>")'],
+    ['showElapsed', 'Show how long you\'ve been playing'],
+    ['showCover', 'Show cover art (Steam games)'],
+    ['showPlaytime', 'Show your total playtime for the game'],
+  ];
+
+  function renderSettingsSection(el) {
+    body = el;
+    el.innerHTML = `
+      <div class="dp-fields">
+        <div class="dp-id-row">
+          <input type="text" id="dpClientId" spellcheck="false" inputmode="numeric"
+            placeholder="Discord application ID" aria-label="Discord application ID">
+          <button class="secondary-btn field-btn" id="dpRetry" type="button">↻ Connect</button>
+        </div>
+        <p class="setting-hint" id="dpStatus"></p>
+        <details id="dpHelp">
+          <summary class="setting-hint">How to get an application ID</summary>
+          <ol class="setting-hint dp-steps">
+            <li><button class="link-btn" id="dpPortal" type="button">Open the Discord Developer Portal</button> and sign in.</li>
+            <li>Click <b>New Application</b>. Its name is what your profile says you're playing, so call it something like <code>a game</code> or <code>Game Library Manager</code>.</li>
+            <li>Copy the <b>Application ID</b> from its General Information page and paste it above.</li>
+          </ol>
+        </details>
+        ${OPTIONS.map(([key, label]) => `
+          <label class="toggle-row">
+            <input type="checkbox" data-dp-option="${key}">
+            <span>${escapeHtml(label)}</span>
+          </label>`).join('')}
+        <p class="setting-hint">Uses the Discord desktop app on this PC. Turn it off for a single game in its panel, under the Launch button.</p>
+      </div>`;
+    el.querySelector('#dpClientId').addEventListener('change', () => save({ clientId: el.querySelector('#dpClientId').value }));
+    el.querySelector('#dpRetry').addEventListener('click', retry);
+    el.querySelector('#dpPortal').addEventListener('click', () => call('open-portal'));
+    el.querySelectorAll('[data-dp-option]').forEach((box) => {
+      box.addEventListener('change', () => save({ [box.dataset.dpOption]: box.checked }));
+    });
+  }
+
+  async function fillSettings() {
+    if (!body) return;
+    try {
+      await load();
+    } catch (err) {
+      console.error('Error loading Discord settings:', err);
+      return;
+    }
+    body.querySelector('#dpClientId').value = settings.clientId;
+    body.querySelectorAll('[data-dp-option]').forEach((box) => { box.checked = settings[box.dataset.dpOption]; });
+    body.querySelector('#dpHelp').open = !settings.clientId;
+    updateStatusView();
+  }
+
+  function statusText() {
+    switch (status.state) {
+      case 'setup': return ['', 'Paste an application ID to turn it on.'];
+      case 'connecting': return ['', 'Connecting to Discord...'];
+      case 'connected': {
+        const who = status.user ? ` as ${status.user}` : '';
+        return ['ok', status.game ? `Showing ${status.game} on Discord${who}` : `Connected to Discord${who}`];
+      }
+      case 'error': return ['error', status.error || 'Couldn\'t reach Discord'];
+      default: return ['', 'Ready. Your game shows on Discord while it runs.'];
+    }
+  }
+
+  function updateStatusView() {
+    if (!body) return;
+    const [kind, text] = statusText();
+    const el = body.querySelector('#dpStatus');
+    el.className = `setting-hint${kind ? ` ${kind}` : ''}`;
+    el.textContent = text;
+  }
+
+  async function save(patch) {
+    let result;
+    try {
+      result = await call('save', patch);
+    } catch (err) {
+      result = { success: false, error: err.message };
+    }
+    if (!result.success) {
+      glm.notify(result.error || 'Could not save Discord settings', 'error');
+      fillSettings(); // put the form back to what's saved
+      return;
+    }
+    const hadId = settings && settings.clientId;
+    settings = result.settings;
+    if ('clientId' in patch && !hadId && settings.clientId) glm.notify('Discord Rich Presence is set up', 'success');
+    glm.refreshGameDetail();
+  }
+
+  async function retry() {
+    try {
+      status = await call('retry');
+      updateStatusView();
+    } catch (err) {
+      console.error('Discord retry failed:', err);
+    }
+  }
+
+  // ===================================
+  // Game panel: "Show on Discord"
+  // ===================================
+
+  function sectionHTML(game) {
+    if (!settings || !settings.clientId) return '';
+    const show = !hidden.has(game.id);
+    const live = show && status.state === 'connected' && status.game === glm.displayName(game);
+    return `
+      <label class="dp-toggle" title="Show this game as your Discord activity while it runs.">
+        <input type="checkbox" data-dp-show${show ? ' checked' : ''}>
+        <span>Show on Discord</span>
+        ${live ? '<span class="dp-live">● Showing now</span>' : ''}
+      </label>`;
+  }
+
+  async function setShown(game, show) {
+    if (show) hidden.delete(game.id);
+    else hidden.add(game.id);
+    try {
+      await call('hidden-set', game.id, !show);
+    } catch (err) {
+      glm.notify('Could not save the Discord setting', 'error');
+      if (show) hidden.add(game.id);
+      else hidden.delete(game.id);
+    }
+    glm.refreshGameDetail();
+  }
+
+  // ===================================
+  // Registration
+  // ===================================
+
+  glm.registerSettingsSection({
+    id: EXT,
+    title: 'Discord Rich Presence',
+    render: renderSettingsSection,
+    onOpen: fillSettings,
+  });
+
+  glm.registerGameDetailSection({
+    id: EXT,
+    render: sectionHTML,
+    onChange(e, game) {
+      if (e.target.matches('[data-dp-show]')) setShown(game, e.target.checked);
+    },
+  });
+
+  glm.on(EXT, 'status', (next) => {
+    status = next;
+    updateStatusView();
+    glm.refreshGameDetail();
+  });
+
+  load()
+    .then(() => glm.refreshGameDetail())
+    .catch(err => console.error('Error loading Discord settings:', err));
+})();

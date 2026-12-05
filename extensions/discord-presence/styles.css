@@ -1,0 +1,50 @@
+/* Discord Rich Presence: the Settings section and the game panel checkbox */
+
+.dp-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dp-id-row {
+  display: flex;
+  gap: 8px;
+}
+
+.dp-id-row input {
+  flex: 1;
+}
+
+.dp-steps {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.dp-steps code {
+  user-select: all;
+}
+
+.dp-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.dp-toggle input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.dp-toggle:hover span:not(.dp-live) {
+  color: var(--text-primary);
+}
+
+.dp-live {
+  font-size: 11px;
+  color: var(--accent-green);
+}

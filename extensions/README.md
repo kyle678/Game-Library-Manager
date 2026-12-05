@@ -663,3 +663,31 @@ overrides only work in games that have DLSS built in.
 - Shows: `ctx.onBeforeLaunch`, `playing-changed`, `globalShortcut` and a
   `BrowserWindow` from the main script, a native helper compiled from
   `ctx.dataPath`.
+
+### `discord-presence/`: Discord Rich Presence
+
+Shows the game you're playing as your Discord activity, for every game started
+from the app (Steam or not), through the Discord desktop app on the same PC.
+Discord needs an application ID for every activity, so the user makes a free
+application in the Discord Developer Portal and pastes its ID in Settings; the
+application's name is what Discord shows as the activity, the game's name is
+the line under it (and, on Discord builds that support `status_display_type`,
+the name in the member list).
+
+- `discord-ipc.js`: a small client for Discord's local pipe
+  (`\?\pipe\discord-ipc-0` … `-9`): the handshake, `SET_ACTIVITY` and ping/pong.
+  No dependencies, no network and no Discord login. The activity is tied to the
+  app's pid, and Discord drops it when the pipe closes.
+- `main.js`: settings (`settings`) and games kept off Discord (`hidden`) in
+  storage. Follows `playing-changed` and shows the most recently started game
+  that isn't hidden, with its start time from `game.playtime.playingSince`,
+  Steam header art for Steam games and optionally the total playtime. Connects
+  only while there's something to show, tries again every 15 seconds if Discord
+  isn't running, and closes the pipe when nothing is playing and in
+  `deactivate()`, which clears the activity. If Discord rejects
+  `status_display_type` it tries once without it.
+- `renderer.js`: the Settings section (application ID with setup steps, display
+  options, connection status, "↻ Connect") and a "Show on Discord" checkbox in
+  the game panel.
+- Shows: `playing-changed` with no launch hooks, a long-lived connection to
+  another local program that is opened and closed on demand.

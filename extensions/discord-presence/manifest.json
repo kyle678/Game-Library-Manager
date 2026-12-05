@@ -1,0 +1,10 @@
+{
+  "id": "discord-presence",
+  "name": "Discord Rich Presence",
+  "version": "1.0.0",
+  "description": "Shows the game you're playing on your Discord profile, with how long you've been playing and its Steam cover art. Works for every game started from the app, Steam or not. Needs the Discord desktop app.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}
