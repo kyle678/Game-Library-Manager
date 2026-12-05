@@ -57,6 +57,8 @@
         <button class="search-clear" id="searchClearBtn" type="button" title="Clear search" aria-label="Clear search" hidden>×</button>
       </div>
       <div class="view-controls">
+        <!-- Buttons added by extensions (window.glm.registerToolbarButton) -->
+        <div class="toolbar-ext" id="toolbarExtensions"></div>
         <button class="view-btn active" data-layout="grid" title="Grid View">▦</button>
         <button class="view-btn" data-layout="list" title="List View">☰</button>
         <button class="sort-btn" id="sortBtn" title="Change sort order">⇅ <span id="sortLabel">Name (A-Z)</span></button>
@@ -65,14 +67,8 @@
 
     <!-- Filters -->
     <div class="filter-bar">
-      <div class="filter-group">
-        <label for="genreFilter">Genre</label>
-        <select id="genreFilter"><option value="all">All genres</option></select>
-      </div>
-      <div class="filter-group">
-        <label for="folderFilter">Folder</label>
-        <select id="folderFilter"><option value="all">All folders</option></select>
-      </div>
+      <!-- Genre, folder and extensions' filters (libraryFilters in renderer.js) -->
+      <div class="filter-groups" id="filterGroups"></div>
       <button class="clear-filters-btn" id="clearFilters" style="display: none;">✕ Clear filters</button>
       <span class="result-count" id="resultCount"></span>
       <span class="total-size" id="totalSize"></span>
@@ -149,14 +145,8 @@
         
         <div class="setting-group">
           <label>Sort Order</label>
-          <select id="sortOrder">
-            <option value="name-asc">Name (A-Z)</option>
-            <option value="name-desc">Name (Z-A)</option>
-            <option value="size-desc">Size (Largest First)</option>
-            <option value="size-asc">Size (Smallest First)</option>
-            <option value="playtime">Most Played</option>
-            <option value="recent">Recently Played</option>
-          </select>
+          <!-- Filled from the sort options (the app's and extensions') when Settings opens -->
+          <select id="sortOrder"></select>
         </div>
         
         <div class="setting-group">
@@ -183,6 +173,7 @@
           <div id="extensionList" class="ext-list"></div>
           <div class="backup-row">
             <button class="secondary-btn" id="extInstallBtn" type="button">+ Install from folder…</button>
+            <button class="secondary-btn" id="extOpenFolderBtn" type="button" title="Open the folder installed extensions are kept in">Open extensions folder</button>
           </div>
           <p class="setting-hint">Extensions add optional features. They run with the same access to your PC as this app, so only install ones you trust.</p>
         </div>
@@ -195,6 +186,7 @@
   <!-- Notification -->
   <div class="notification" id="notification"></div>
 
+  <script src="contributions.js"></script>
   <script src="renderer.js"></script>
   <script src="extensions-ui.js"></script>
 </body>

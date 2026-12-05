@@ -1952,3 +1952,143 @@ body {
 .ext-switch input:disabled + .ext-switch-track {
   opacity: 0.5;
 }
+
+/* ===================================
+   Library contributions (contributions.js): filters, toolbar buttons,
+   tile badges and the popup menus, shared by the app and extensions
+   =================================== */
+
+.filter-groups {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.filter-toggle {
+  padding: 5px 10px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.filter-toggle:hover {
+  color: var(--text-primary);
+}
+
+.filter-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.toolbar-ext {
+  display: flex;
+  gap: 8px;
+}
+
+.toolbar-ext:empty {
+  display: none;
+}
+
+.toolbar-ext-btn {
+  min-width: 34px;
+}
+
+/* Badges sit over the top-left of the cover in the grid, after the name in the list. */
+.game-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.games-grid .game-badges {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  right: 6px;
+  max-height: 44px;
+  overflow: hidden;
+  z-index: 1;
+}
+
+.games-list .game-badges {
+  margin-left: 12px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.game-badge {
+  max-width: 100%;
+  padding: 2px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: auto;
+  background: rgba(12, 13, 15, 0.85);
+  border: 1px solid var(--badge-color, var(--accent));
+  color: var(--badge-color, var(--accent));
+}
+
+.game-badge.tone-info { --badge-color: var(--accent-blue); }
+.game-badge.tone-success { --badge-color: var(--accent-green); }
+.game-badge.tone-warning { --badge-color: var(--accent-orange); }
+.game-badge.tone-danger { --badge-color: var(--accent-red); }
+.game-badge.tone-muted { --badge-color: var(--text-secondary); }
+
+.popup-menu {
+  position: fixed;
+  z-index: 400;
+  min-width: 180px;
+  max-width: 320px;
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
+  padding: 4px 0;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-md);
+}
+
+.popup-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 14px 7px 8px;
+  background: none;
+  border: none;
+  color: var(--text-primary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.popup-menu-item:hover,
+.popup-menu-item:focus {
+  background: var(--bg-hover);
+  outline: none;
+}
+
+.popup-menu-item:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.popup-menu-check {
+  width: 14px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.popup-menu-separator {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border-color);
+}

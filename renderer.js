@@ -2,15 +2,7 @@
 // Game Library Manager - Frontend Logic
 // ===================================
 
-const SORT_OPTIONS = [
-  ['name-asc', 'Name (A-Z)'],
-  ['name-desc', 'Name (Z-A)'],
-  ['size-desc', 'Size (Largest)'],
-  ['size-asc', 'Size (Smallest)'],
-  ['playtime', 'Most Played'],
-  ['recent', 'Recently Played'],
-];
-const SORT_LABELS = Object.fromEntries(SORT_OPTIONS);
+const DEFAULT_SORT = 'name-asc';
 const VIEWS = ['all', 'favorites', 'recent'];
 const IMAGE_CONCURRENCY = 6;
 const TILE_MIN = 140;
@@ -22,9 +14,7 @@ const HIDDEN_VIEW = 'hidden';
 let allGames = [];
 let currentView = 'all';
 let currentLayout = 'grid';
-let currentSort = 'name-asc';
-let genreFilter = 'all';
-let folderFilter = 'all';
+let currentSort = DEFAULT_SORT; // a sort option id; may name an extension's option that isn't registered (yet)
 let tileSize = TILE_DEFAULT;
 let favorites = new Set();   // game ids (folder paths)
 let hiddenGames = new Set(); // game ids left out of every view except Hidden
@@ -47,6 +37,17 @@ let shownGames = []; // games that passed the current view, filters and search
 const coverQueue = [];
 const queuedCovers = new Set();
 let activeCoverLoads = 0;
+
+// Parts of the library view the app and extensions both add to (contributions.js).
+// The app's own entries are registered below with owner 'app'; extensions add
+// theirs through window.glm (extensions-ui.js).
+const sortOptions = new ContributionRegistry('sort option');    // { id, label, compare(a, b) }
+const libraryFilters = new ContributionRegistry('filter');      // { id, label, type, options(games), test(game, value) }
+const tileBadges = new ContributionRegistry('tile badge');      // { id, render(game) }
+const toolbarButtons = new ContributionRegistry('toolbar button'); // { id, title, icon, onClick(event), isActive?() }
+const gameMenuItems = new ContributionRegistry('game menu item');  // { id, label, when?(game), onClick(game) }
+const filterValues = new Map(); // filter id -> its current value ('all' / false when off)
+const MAX_BADGES_PER_TILE = 4;
 
 // DOM Elements
 const gamesContainer = document.getElementById('gamesContainer');
@@ -113,14 +114,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
-  document.getElementById('genreFilter').addEventListener('change', (e) => {
-    genreFilter = e.target.value;
-    renderGames();
-  });
-  document.getElementById('folderFilter').addEventListener('change', (e) => {
-    folderFilter = e.target.value;
-    renderGames();
-  });
+  setupFilterBar();
   document.getElementById('clearFilters').addEventListener('click', clearFilters);
 
   const tileSlider = document.getElementById('tileSize');
@@ -131,7 +125,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   tileSlider.addEventListener('change', () => persistSettings({ tileSize }));
 
-  document.getElementById('sortBtn').addEventListener('click', cycleSortOrder);
+  document.getElementById('sortBtn').addEventListener('click', openSortMenu);
+  sortOptions.onChange(() => {
+    updateSortLabel();
+    if (!sortOptions.get(currentSort) || sortOptions.get(currentSort).owner !== 'app') scheduleLibraryRefresh();
+  });
+  setupToolbarButtons();
+  setupGameContextMenu();
+  tileBadges.onChange(scheduleLibraryRefresh);
 
   document.getElementById('modalClose').addEventListener('click', closeModal);
   modalContent.addEventListener('click', handleModalAction);
@@ -186,7 +187,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       changed = true;
       if (modalGameId === game.id) refreshModalGenres(game);
     }
-    if (changed) scheduleGenreRefresh();
+    if (changed) {
+      scheduleGenreRefresh();
+      extensionsOnGamesChanged();
+    }
   });
 
   // Covers, banners and descriptions suggested by extensions (ctx.metadata).
@@ -205,6 +209,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       if (modalGameId === id) rerenderModal(game);
     }
+    extensionsOnGamesChanged();
   });
 
   // An extension changed favorites, hidden games or collections (ctx.library).
@@ -240,6 +245,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
     updatePlaytimeDisplay(game);
     if (currentSort === 'playtime') renderGames();
+    extensionsOnGamesChanged();
   });
   setInterval(refreshPlayingTimers, 30000);
 
@@ -265,7 +271,9 @@ function readJSON(key, fallback) {
 function loadSettings() {
   const settings = readJSON('gameLibrarySettings', {});
   currentView = VIEWS.includes(settings.defaultView) ? settings.defaultView : 'all';
-  currentSort = SORT_LABELS[settings.sortOrder] ? settings.sortOrder : 'name-asc';
+  // Kept even when no such option is registered yet: an extension's sort option
+  // registers after its script loads. Until then (or if it's off) games sort by name.
+  currentSort = typeof settings.sortOrder === 'string' && settings.sortOrder ? settings.sortOrder : DEFAULT_SORT;
   const savedTile = Number(settings.tileSize);
   tileSize = Number.isFinite(savedTile) && settings.tileSize != null
     ? Math.min(TILE_MAX, Math.max(TILE_MIN, savedTile))
@@ -332,7 +340,12 @@ function applyLibraryState(state) {
   populateFilters();
   renderGames();
   const game = modalGameId && allGames.find(g => g.id === modalGameId);
-  if (!game) return;
+  if (game) applyLibraryButtons(game);
+  extensionsOnGamesChanged();
+}
+
+/** Update the open game panel's favorite / hide buttons and collections in place. */
+function applyLibraryButtons(game) {
   const fav = modalContent.querySelector('.game-detail-actions [data-action="favorite"]');
   if (fav) fav.textContent = favorites.has(game.id) ? '★ Favorited' : '☆ Add to Favorites';
   const hide = modalContent.querySelector('.game-detail-actions [data-action="toggle-hidden"]');
@@ -435,7 +448,7 @@ async function saveSettings() {
 function openSettings() {
   const settings = readJSON('gameLibrarySettings', {});
   document.getElementById('defaultView').value = VIEWS.includes(settings.defaultView) ? settings.defaultView : 'all';
-  document.getElementById('sortOrder').value = currentSort;
+  fillSelect(document.getElementById('sortOrder'), sortOptions.list().map(o => [o.id, o.label]), effectiveSortKey());
   renderFolderList();
   loadAccentSwatches();
   loadSaveBackupDir();
@@ -640,8 +653,10 @@ async function scanGames(force = false) {
     showNotification('Error scanning games', 'error');
   } finally {
     scanning = false;
+    libraryLoaded = true;
     hideLoading();
     renderGames();
+    extensionsOnGamesChanged();
   }
 }
 
@@ -703,6 +718,7 @@ function toggleHidden(game) {
   persistHidden();
   populateFilters();
   renderGames();
+  extensionsOnGamesChanged();
   showNotification(nowHidden
     ? `Hid ${displayName(game)}. Find it under Hidden in the sidebar.`
     : `${displayName(game)} is back in your library`, 'info');
@@ -724,14 +740,17 @@ function renderGames() {
     filtered = filtered.filter(g => ids.has(g.id));
   }
 
-  if (genreFilter === UNCATEGORIZED) {
-    filtered = filtered.filter(g => effectiveGenres(g).length === 0);
-  } else if (genreFilter !== 'all') {
-    filtered = filtered.filter(g => effectiveGenres(g).includes(genreFilter));
-  }
-
-  if (folderFilter !== 'all') {
-    filtered = filtered.filter(g => g.library === folderFilter);
+  // The genre and folder filters, then extensions' filters (same registry).
+  for (const filter of libraryFilters.list()) {
+    const value = filterValues.get(filter.id);
+    if (!isFilterOn(filter, value)) continue;
+    let broken = false; // a test that fails is skipped for the rest of this render
+    filtered = filtered.filter((game) => {
+      if (broken) return true;
+      const result = callContribution(filter, 'test', filter.test, [game, value], v => typeof v === 'boolean');
+      if (!result.ok) broken = true;
+      return result.ok ? result.value : true;
+    });
   }
 
   if (searchTerm) {
@@ -763,8 +782,9 @@ function renderGames() {
 
   const container = document.createElement('div');
   container.className = currentLayout === 'grid' ? 'games-grid' : 'games-list';
+  const badges = tileBadges.list();
   for (const game of filtered) {
-    container.appendChild(createGameCard(game));
+    container.appendChild(createGameCard(game, badges));
   }
   gamesContainer.appendChild(container);
 
@@ -814,7 +834,35 @@ function showEmptyState(searchTerm) {
   emptyState.style.display = 'flex';
 }
 
-function createGameCard(game) {
+const BADGE_TONES = ['accent', 'info', 'success', 'warning', 'danger', 'muted'];
+
+/**
+ * The badges on a tile or list row, from tileBadges. render(game) returns text,
+ * { text, title?, tone? }, or nothing. Text only (escaped here), short, at most
+ * MAX_BADGES_PER_TILE per tile; a badge whose render fails is left out.
+ */
+function badgesHTML(game, badges) {
+  let html = '';
+  let shown = 0;
+  for (const badge of badges) {
+    if (shown >= MAX_BADGES_PER_TILE) break;
+    const result = callContribution(badge, 'render', badge.render, [game], (v) =>
+      v === null || v === undefined || v === '' || v === false || typeof v === 'string' ||
+      (typeof v === 'object' && typeof v.text === 'string'));
+    if (!result.ok || !result.value) continue;
+    const value = typeof result.value === 'string' ? { text: result.value } : result.value;
+    let text = value.text.trim();
+    if (!text) continue;
+    if (text.length > 24) text = `${text.slice(0, 23)}…`;
+    const tone = BADGE_TONES.includes(value.tone) ? value.tone : 'accent';
+    const title = typeof value.title === 'string' ? value.title.slice(0, 200) : text;
+    html += `<span class="game-badge tone-${tone}" data-badge="${escapeHtml(badge.id)}" title="${escapeHtml(title)}">${escapeHtml(text)}</span>`;
+    shown++;
+  }
+  return html ? `<div class="game-badges">${html}</div>` : '';
+}
+
+function createGameCard(game, badges = tileBadges.list()) {
   const card = document.createElement('div');
   card.className = 'game-card';
   card.dataset.id = game.id;
@@ -834,6 +882,7 @@ function createGameCard(game) {
     <div class="game-cover">${coverPlaceholderHTML(name)}</div>
     <div class="game-info">
       <div class="game-name" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
+      ${badgesHTML(game, badges)}
       <div class="game-meta">
         <span class="game-size">${sizeStr}</span>
         <span class="game-playtime">${escapeHtml(playtimeLabel(game))}</span>
@@ -973,51 +1022,78 @@ async function loadHero(game) {
 // Sorting
 // ===================================
 
-function sortGames(games, sortKey) {
-  const sorted = [...games];
-  const byName = (a, b) => displayName(a).localeCompare(displayName(b), undefined, { sensitivity: 'base' });
-
-  switch (sortKey) {
-    case 'name-desc':
-      sorted.sort((a, b) => byName(b, a));
-      break;
-    case 'size-desc':
-      sorted.sort((a, b) => (b.folderSize || 0) - (a.folderSize || 0) || byName(a, b));
-      break;
-    case 'size-asc':
-      sorted.sort((a, b) => (a.folderSize || 0) - (b.folderSize || 0) || byName(a, b));
-      break;
-    case 'playtime':
-      sorted.sort((a, b) => ((b.playtime && b.playtime.totalMs) || 0) - ((a.playtime && a.playtime.totalMs) || 0) || byName(a, b));
-      break;
-    case 'recent':
-      sorted.sort((a, b) => {
-        const aIdx = recentlyPlayed.indexOf(a.id);
-        const bIdx = recentlyPlayed.indexOf(b.id);
-        if (aIdx === -1 && bIdx === -1) return byName(a, b);
-        if (aIdx === -1) return 1;
-        if (bIdx === -1) return -1;
-        return aIdx - bIdx;
-      });
-      break;
-    case 'name-asc':
-    default:
-      sorted.sort(byName);
-  }
-
-  return sorted;
+function compareByName(a, b) {
+  return displayName(a).localeCompare(displayName(b), undefined, { sensitivity: 'base' });
 }
 
-function cycleSortOrder() {
-  const keys = SORT_OPTIONS.map(([key]) => key);
-  currentSort = keys[(keys.indexOf(currentSort) + 1) % keys.length];
+// The app's own sort options. Extensions add theirs with glm.registerSortOption;
+// all of them show in the sort menu and in Settings → Sort Order.
+for (const [id, label, compare] of [
+  ['name-asc', 'Name (A-Z)', compareByName],
+  ['name-desc', 'Name (Z-A)', (a, b) => compareByName(b, a)],
+  ['size-desc', 'Size (Largest)', (a, b) => (b.folderSize || 0) - (a.folderSize || 0)],
+  ['size-asc', 'Size (Smallest)', (a, b) => (a.folderSize || 0) - (b.folderSize || 0)],
+  ['playtime', 'Most Played', (a, b) => ((b.playtime && b.playtime.totalMs) || 0) - ((a.playtime && a.playtime.totalMs) || 0)],
+  ['recent', 'Recently Played', (a, b) => {
+    const aIdx = recentlyPlayed.indexOf(a.id);
+    const bIdx = recentlyPlayed.indexOf(b.id);
+    if (aIdx === -1 && bIdx === -1) return 0;
+    if (aIdx === -1) return 1;
+    if (bIdx === -1) return -1;
+    return aIdx - bIdx;
+  }],
+]) {
+  sortOptions.add({ id, owner: 'app', label, compare });
+}
+
+/** The sort option in use: the chosen one if it's registered and working, else by name. */
+function effectiveSortKey(sortKey = currentSort) {
+  return sortOptions.get(sortKey) ? sortKey : DEFAULT_SORT;
+}
+
+/**
+ * Sort with a registered option; ties go by name. A compare that throws or
+ * returns something other than a finite number stops that sort, which falls
+ * back to by name (and after a few such failures the option is switched off).
+ */
+function sortGames(games, sortKey) {
+  const option = sortOptions.get(effectiveSortKey(sortKey));
+  const isNumber = v => typeof v === 'number' && Number.isFinite(v);
+  let failed = false;
+  const sorted = [...games].sort((a, b) => {
+    if (failed) return 0;
+    const result = callContribution(option, 'compare', option.compare, [a, b], isNumber);
+    if (!result.ok) {
+      failed = true;
+      return 0;
+    }
+    return result.value || compareByName(a, b);
+  });
+  return failed ? [...games].sort(compareByName) : sorted;
+}
+
+function setSortOrder(sortKey) {
+  currentSort = sortKey;
   persistSettings({ sortOrder: currentSort });
   updateSortLabel();
   renderGames();
 }
 
+function openSortMenu() {
+  const button = document.getElementById('sortBtn');
+  const current = effectiveSortKey();
+  const items = sortOptions.list().map((option, i, all) => ({
+    label: option.label,
+    checked: option.id === current,
+    separatorBefore: option.owner !== 'app' && all[i - 1] && all[i - 1].owner === 'app',
+    onSelect: () => setSortOrder(option.id),
+  }));
+  showPopupMenu({ items, anchor: button, label: 'Sort by', className: 'sort-menu' });
+}
+
 function updateSortLabel() {
-  document.getElementById('sortLabel').textContent = SORT_LABELS[currentSort];
+  const option = sortOptions.get(effectiveSortKey());
+  document.getElementById('sortLabel').textContent = option ? option.label : '';
 }
 
 function updateViewButtons() {
@@ -1322,6 +1398,7 @@ function toggleFavorite(gameId) {
   if (nowFav) favorites.add(gameId);
   else favorites.delete(gameId);
   persistFavorites();
+  extensionsOnGamesChanged();
   return nowFav;
 }
 
@@ -1667,7 +1744,7 @@ function scheduleGenreRefresh() {
   clearTimeout(genreRefreshTimer);
   genreRefreshTimer = setTimeout(() => {
     populateFilters();
-    if (genreFilter !== 'all') renderGames();
+    if (filtersActive()) renderGames();
   }, 250);
 }
 
@@ -1677,23 +1754,79 @@ function refreshModalGenres(game) {
   if (row && !row.querySelector('.genre-input')) row.innerHTML = genresRowHTML(game);
 }
 
+// The app's own filters. Extensions add theirs with glm.registerFilter; all of
+// them are in the filter bar and are combined (a game must pass every one that's on).
+// options(games) gets the games that aren't hidden and returns [[value, label, title?]],
+// with 'all' (no filter) first. A 'toggle' filter is on (true) or off.
+libraryFilters.add({
+  id: 'genre',
+  owner: 'app',
+  label: 'Genre',
+  type: 'select',
+  elementId: 'genreFilter',
+  options(games) {
+    const genreCounts = new Map();
+    let uncategorized = 0;
+    for (const game of games) {
+      const genres = effectiveGenres(game);
+      if (genres.length === 0) uncategorized++;
+      for (const g of genres) genreCounts.set(g, (genreCounts.get(g) || 0) + 1);
+    }
+    const options = [['all', `All genres (${games.length})`]];
+    for (const g of [...genreCounts.keys()].sort(compareText)) options.push([g, `${g} (${genreCounts.get(g)})`]);
+    if (uncategorized > 0) options.push([UNCATEGORIZED, `Uncategorized (${uncategorized})`]);
+    return options;
+  },
+  test: (game, value) => (value === UNCATEGORIZED
+    ? effectiveGenres(game).length === 0
+    : effectiveGenres(game).includes(value)),
+});
+
+libraryFilters.add({
+  id: 'folder',
+  owner: 'app',
+  label: 'Folder',
+  type: 'select',
+  elementId: 'folderFilter',
+  options(games) {
+    const folders = new Map();
+    for (const game of games) {
+      const entry = folders.get(game.library) || { label: game.libraryLabel, count: 0 };
+      entry.count++;
+      folders.set(game.library, entry);
+    }
+    const options = [['all', `All folders (${games.length})`]];
+    for (const [folder, { label, count }] of [...folders].sort((a, b) => compareText(a[1].label, b[1].label))) {
+      options.push([folder, `${label} (${count})`, folder]);
+    }
+    return options;
+  },
+  test: (game, value) => game.library === value,
+});
+
+function compareText(a, b) {
+  return a.localeCompare(b, undefined, { sensitivity: 'base' });
+}
+
+function isFilterOn(filter, value) {
+  return filter.type === 'toggle' ? value === true : value !== undefined && value !== 'all';
+}
+
 function filtersActive() {
-  return genreFilter !== 'all' || folderFilter !== 'all';
+  return libraryFilters.list().some(f => isFilterOn(f, filterValues.get(f.id)));
 }
 
 function clearFilters() {
-  genreFilter = 'all';
-  folderFilter = 'all';
-  document.getElementById('genreFilter').value = 'all';
-  document.getElementById('folderFilter').value = 'all';
+  filterValues.clear();
+  renderFilterBar();
   renderGames();
 }
 
 function setGenreFilter(genre) {
   populateFilters();
   const select = document.getElementById('genreFilter');
-  if (![...select.options].some(o => o.value === genre)) return;
-  genreFilter = genre;
+  if (!select || ![...select.options].some(o => o.value === genre)) return;
+  filterValues.set('genre', genre);
   select.value = genre;
   if (currentView !== 'all') {
     currentView = 'all';
@@ -1702,39 +1835,74 @@ function setGenreFilter(genre) {
   renderGames();
 }
 
+/** Build the filter bar's controls from libraryFilters (the app's first, then extensions'). */
+function renderFilterBar() {
+  const box = document.getElementById('filterGroups');
+  if (!box) return;
+  box.innerHTML = '';
+  for (const filter of libraryFilters.list()) {
+    const group = document.createElement('div');
+    group.className = 'filter-group';
+    group.dataset.filterId = filter.id;
+    if (filter.type === 'toggle') {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'filter-toggle';
+      button.textContent = filter.label;
+      if (filter.title) button.title = filter.title;
+      button.setAttribute('aria-pressed', String(filterValues.get(filter.id) === true));
+      group.appendChild(button);
+    } else {
+      const select = document.createElement('select');
+      select.id = filter.elementId || `filter-${filter.id.replace(/[^a-z0-9-]/gi, '-')}`;
+      const label = document.createElement('label');
+      label.htmlFor = select.id;
+      label.textContent = filter.label;
+      if (filter.title) group.title = filter.title;
+      group.append(label, select);
+    }
+    box.appendChild(group);
+  }
+  populateFilters();
+}
+
+function setupFilterBar() {
+  const box = document.getElementById('filterGroups');
+  box.addEventListener('change', (e) => {
+    const group = e.target.closest('[data-filter-id]');
+    if (!group || !e.target.matches('select')) return;
+    filterValues.set(group.dataset.filterId, e.target.value);
+    renderGames();
+  });
+  box.addEventListener('click', (e) => {
+    const button = e.target.closest('.filter-toggle');
+    const group = button && button.closest('[data-filter-id]');
+    if (!group) return;
+    const on = filterValues.get(group.dataset.filterId) !== true;
+    filterValues.set(group.dataset.filterId, on);
+    button.setAttribute('aria-pressed', String(on));
+    renderGames();
+  });
+  libraryFilters.onChange(() => {
+    renderFilterBar();
+    scheduleLibraryRefresh();
+  });
+  renderFilterBar();
+}
+
+/** Fill each select filter's options (counts change with the games). A value no longer offered goes back to 'all'. */
 function populateFilters() {
-  const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });
-
-  // Genres
   const games = allGames.filter(g => !hiddenGames.has(g.id));
-  const genreCounts = new Map();
-  let uncategorized = 0;
-  for (const game of games) {
-    const genres = effectiveGenres(game);
-    if (genres.length === 0) uncategorized++;
-    for (const g of genres) genreCounts.set(g, (genreCounts.get(g) || 0) + 1);
+  for (const filter of libraryFilters.list()) {
+    if (filter.type === 'toggle') continue;
+    const select = document.querySelector(`#filterGroups [data-filter-id="${CSS.escape(filter.id)}"] select`);
+    if (!select) continue;
+    const result = callContribution(filter, 'options', filter.options, [games], Array.isArray);
+    const options = result.ok && result.value.length > 0 ? result.value : [['all', 'All']];
+    const value = filterValues.get(filter.id);
+    if (value === undefined || !options.some(([v]) => v === value)) filterValues.set(filter.id, 'all');
+    fillSelect(select, options, filterValues.get(filter.id));
   }
-  const genreOptions = [['all', `All genres (${games.length})`]];
-  for (const g of [...genreCounts.keys()].sort(byName)) {
-    genreOptions.push([g, `${g} (${genreCounts.get(g)})`]);
-  }
-  if (uncategorized > 0) genreOptions.push([UNCATEGORIZED, `Uncategorized (${uncategorized})`]);
-  if (!genreOptions.some(([v]) => v === genreFilter)) genreFilter = 'all';
-  fillSelect(document.getElementById('genreFilter'), genreOptions, genreFilter);
-
-  // Folders
-  const folders = new Map();
-  for (const game of games) {
-    const entry = folders.get(game.library) || { label: game.libraryLabel, count: 0 };
-    entry.count++;
-    folders.set(game.library, entry);
-  }
-  const folderOptions = [['all', `All folders (${games.length})`]];
-  for (const [folder, { label, count }] of [...folders].sort((a, b) => byName(a[1].label, b[1].label))) {
-    folderOptions.push([folder, `${label} (${count})`, folder]);
-  }
-  if (!folderOptions.some(([v]) => v === folderFilter)) folderFilter = 'all';
-  fillSelect(document.getElementById('folderFilter'), folderOptions, folderFilter);
 }
 
 function fillSelect(select, options, selected) {
@@ -1750,8 +1918,12 @@ function fillSelect(select, options, selected) {
 }
 
 function updateFilterStatus(shown, total) {
-  document.getElementById('genreFilter').classList.toggle('active', genreFilter !== 'all');
-  document.getElementById('folderFilter').classList.toggle('active', folderFilter !== 'all');
+  for (const group of document.querySelectorAll('#filterGroups [data-filter-id]')) {
+    const filter = libraryFilters.get(group.dataset.filterId);
+    const on = Boolean(filter) && isFilterOn(filter, filterValues.get(filter.id));
+    const control = group.querySelector('select, .filter-toggle');
+    if (control) control.classList.toggle('active', on);
+  }
   document.getElementById('clearFilters').style.display = filtersActive() ? '' : 'none';
   const count = document.getElementById('resultCount');
   count.textContent = total > 0 && shown !== total
@@ -1823,6 +1995,7 @@ async function saveGenres(override) {
     applyMetadata(game);
     populateFilters();
     renderGames();
+    extensionsOnGamesChanged();
     const row = document.getElementById('modalGenres');
     if (row && modalGameId === game.id) row.innerHTML = genresRowHTML(game);
     showNotification(genres === null ? 'Genres reset' : 'Genres saved', 'success');
@@ -1830,6 +2003,122 @@ async function saveGenres(override) {
     console.error('Error saving genres:', err);
     showNotification('Could not save genres', 'error');
   }
+}
+
+// ===================================
+// Toolbar buttons, game context menu and library refreshes
+// ===================================
+
+let libraryLoaded = false; // the first scan has finished
+let libraryRefreshQueued = false;
+
+/**
+ * Re-render the library (filters, toolbar buttons, tiles) once, on the next
+ * frame, however many times it's asked for: after a registry changes or an
+ * extension calls glm.refreshLibrary().
+ */
+function scheduleLibraryRefresh() {
+  if (libraryRefreshQueued) return;
+  libraryRefreshQueued = true;
+  requestAnimationFrame(() => {
+    libraryRefreshQueued = false;
+    renderToolbarButtons();
+    if (!libraryLoaded) return; // the first scan renders everything anyway
+    populateFilters();
+    renderGames();
+  });
+}
+
+function renderToolbarButtons() {
+  const box = document.getElementById('toolbarExtensions');
+  if (!box) return;
+  box.innerHTML = toolbarButtons.list().map((item) => {
+    let active = false;
+    if (item.isActive) {
+      const result = callContribution(item, 'isActive', item.isActive, [], v => typeof v === 'boolean');
+      active = result.ok && result.value;
+    }
+    return `<button type="button" class="view-btn toolbar-ext-btn${active ? ' active' : ''}" data-toolbar-id="${escapeHtml(item.id)}"
+      title="${escapeHtml(item.title)}" aria-label="${escapeHtml(item.title)}"${item.isActive ? ` aria-pressed="${active}"` : ''}>${escapeHtml(item.icon)}</button>`;
+  }).join('');
+}
+
+function setupToolbarButtons() {
+  const box = document.getElementById('toolbarExtensions');
+  box.addEventListener('click', (e) => {
+    const button = e.target.closest('[data-toolbar-id]');
+    const item = button && toolbarButtons.get(button.dataset.toolbarId);
+    if (!item) return;
+    callContribution(item, 'onClick', item.onClick, [e], null, { keepOn: true });
+    renderToolbarButtons(); // isActive may have changed
+  });
+  toolbarButtons.onChange(renderToolbarButtons);
+  renderToolbarButtons();
+}
+
+// The app's own game menu items (right-click on a tile or list row). Extensions
+// add theirs after these with glm.registerGameMenuItem. label may be a function of the game.
+for (const item of [
+  { id: 'launch', label: 'Launch', when: game => Boolean(game.launchTarget), onClick: game => launchGame(game) },
+  { id: 'details', label: 'Show details', onClick: game => openGameDetail(game) },
+  {
+    id: 'favorite',
+    label: game => (favorites.has(game.id) ? 'Remove from favorites' : 'Add to favorites'),
+    onClick(game) {
+      const nowFav = toggleFavorite(game.id);
+      renderGames();
+      if (modalGameId === game.id) applyLibraryButtons(game);
+      showNotification(nowFav ? `Added ${displayName(game)} to favorites` : `Removed ${displayName(game)} from favorites`,
+        nowFav ? 'success' : 'info');
+    },
+  },
+  { id: 'open-folder', label: 'Open folder', onClick: game => openGameFolder(game) },
+  {
+    id: 'hide',
+    label: game => (hiddenGames.has(game.id) ? 'Unhide' : 'Hide'),
+    onClick(game) {
+      toggleHidden(game);
+      if (modalGameId === game.id) applyLibraryButtons(game);
+    },
+  },
+]) {
+  gameMenuItems.add({ ...item, owner: 'app' });
+}
+
+/** The context menu for a game: the app's items, then extensions' items whose when(game) is true. */
+function showGameMenu(game, x, y) {
+  const items = [];
+  let sawExtension = false;
+  for (const item of gameMenuItems.list()) {
+    if (item.when) {
+      const shown = callContribution(item, 'when', item.when, [game]);
+      if (!shown.ok || !shown.value) continue;
+    }
+    let label = item.label;
+    if (typeof label === 'function') {
+      const result = callContribution(item, 'label', label, [game], v => typeof v === 'string' && v.trim() !== '');
+      if (!result.ok) continue;
+      label = result.value;
+    }
+    const fromExtension = item.owner !== 'app';
+    items.push({
+      label: label.trim().slice(0, 60),
+      separatorBefore: fromExtension && !sawExtension,
+      onSelect: () => callContribution(item, 'onClick', item.onClick, [game], null, { keepOn: true }),
+    });
+    if (fromExtension) sawExtension = true;
+  }
+  showPopupMenu({ items, x, y, label: `${displayName(game)} actions`, className: 'game-menu' });
+}
+
+function setupGameContextMenu() {
+  gamesContainer.addEventListener('contextmenu', (e) => {
+    const card = e.target.closest('.game-card');
+    const game = card && allGames.find(g => g.id === card.dataset.id);
+    if (!game) return;
+    e.preventDefault();
+    showGameMenu(game, e.clientX, e.clientY);
+  });
 }
 
 // ===================================
@@ -1977,6 +2266,7 @@ async function saveCollections() {
     showNotification('Could not save collections', 'error');
   }
   renderCollectionsList();
+  extensionsOnGamesChanged();
 }
 
 function newCollectionId() {

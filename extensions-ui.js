@@ -207,8 +207,93 @@ window.addEventListener('keydown', (e) => {
 
 /** A copy of a game for extensions, so they can't change the app's own objects by accident. */
 function glmGameView(game) {
-  return game ? Object.freeze({ ...game, displayName: displayName(game) }) : null;
+  return game
+    ? Object.freeze({ ...game, displayName: displayName(game), favorite: favorites.has(game.id), hidden: hiddenGames.has(game.id) })
+    : null;
 }
+
+// Sort, filter and badge callbacks run for every game, often several times in
+// one render; each game's view is made once per task (until the next microtask).
+let glmViewCache = null;
+function glmViewFor(game) {
+  if (!glmViewCache) {
+    glmViewCache = new Map();
+    queueMicrotask(() => { glmViewCache = null; });
+  }
+  let view = glmViewCache.get(game);
+  if (!view) {
+    view = glmGameView(game);
+    glmViewCache.set(game, view);
+  }
+  return view;
+}
+
+/**
+ * Ids of library contributions are "<extension id>:<name>", so two extensions
+ * can't clash and errors name the extension. Returns the extension id, or throws.
+ */
+function glmOwner(kind, id) {
+  const match = typeof id === 'string' && /^([a-z0-9][a-z0-9-]{0,63}):([A-Za-z0-9][A-Za-z0-9_.-]{0,63})$/.exec(id);
+  if (!match) throw new Error(`${kind} id must be "<extension id>:<name>", e.g. "my-extension:rating" (got ${JSON.stringify(id)})`);
+  if (!extList.some(e => e.id === match[1] && e.active)) throw new Error(`${kind} "${id}": extension "${match[1]}" is not running`);
+  return match[1];
+}
+
+function glmText(value, max, what) {
+  if (typeof value !== 'string' || !value.trim()) throw new Error(`${what} must be a non-empty string`);
+  return value.trim().slice(0, max);
+}
+
+function glmFunction(value, what, optional = false) {
+  if (optional && value === undefined) return undefined;
+  if (typeof value !== 'function') throw new Error(`${what} must be a function`);
+  return value;
+}
+
+const GLM_MAX_FILTER_OPTIONS = 200;
+
+/** An extension's filter options ([{ value, label }] or strings) as the filter bar's [[value, label]], 'all' first. */
+function glmFilterOptions(list, allLabel) {
+  if (!Array.isArray(list)) throw new TypeError(`options must be an array (got ${typeof list})`);
+  const options = [['all', allLabel]];
+  const seen = new Set(['all']);
+  for (const option of list.slice(0, GLM_MAX_FILTER_OPTIONS)) {
+    const value = typeof option === 'string' ? option : option && option.value;
+    const label = typeof option === 'string' ? option : option && option.label;
+    if (typeof value !== 'string' || !value || seen.has(value)) continue;
+    seen.add(value);
+    options.push([value.slice(0, 200), String(label === undefined || label === null ? value : label).slice(0, 80)]);
+  }
+  return options;
+}
+
+const extGamesChangedListeners = new Set();
+let extGamesChangedTimer = null;
+
+/** Called by renderer.js whenever games or the user's lists change. Coalesced to one call per tick. */
+function extensionsOnGamesChanged() {
+  if (extGamesChangedTimer || extGamesChangedListeners.size === 0) return;
+  extGamesChangedTimer = setTimeout(() => {
+    extGamesChangedTimer = null;
+    for (const listener of extGamesChangedListeners) {
+      try {
+        const result = listener();
+        if (result && typeof result.catch === 'function') result.catch(err => console.error('onGamesChanged listener failed:', err));
+      } catch (err) {
+        console.error('onGamesChanged listener failed:', err);
+      }
+    }
+  }, 0);
+}
+
+// Names glm.has() knows. The ones after registerGenreAction were added in app version 1.2.0.
+const GLM_FEATURES = new Set([
+  'registerSettingsSection', 'registerGameDetailSection', 'registerGenreAction', 'refreshGameDetail',
+  'onGameDetailOpen', 'openOverlay', 'notify', 'escapeHtml', 'getGame', 'getGames', 'currentGameId',
+  'displayName', 'effectiveGenres', 'invoke', 'on',
+  'has', 'registerSortOption', 'registerFilter', 'registerTileBadge', 'registerToolbarButton',
+  'registerGameMenuItem', 'onGamesChanged', 'refreshLibrary', 'getCollections',
+]);
 
 function glmUnregister(map, id) {
   return () => {
@@ -313,6 +398,137 @@ window.glm = Object.freeze({
   /** Call / listen to the extension's own main-process code (ctx.ipc). */
   invoke: (extId, channel, ...args) => window.api.ext.invoke(extId, channel, ...args),
   on: (extId, channel, cb) => window.api.ext.on(extId, channel, cb),
+
+  // -----------------------------------------------------------------
+  // The library view (app version 1.2.0 and later; check with glm.has(name)).
+  // Every id is "<extension id>:<name>". Callbacks get frozen game views; one
+  // that throws or returns something unexpected is logged and left out, and a
+  // sort, filter or badge that keeps failing is switched off until the window reloads.
+  // -----------------------------------------------------------------
+
+  /** Does this version of the app have glm.<name>? */
+  has(name) {
+    return GLM_FEATURES.has(name);
+  },
+
+  /**
+   * Add a sort option to the sort menu and Settings → Sort Order. compare(a, b)
+   * returns a number like Array.prototype.sort's; ties are sorted by name.
+   * @param {{ id: string, label: string, compare: (a: object, b: object) => number }} option
+   * @returns {() => void} unregister
+   */
+  registerSortOption({ id, label, compare } = {}) {
+    const owner = glmOwner('Sort option', id);
+    glmFunction(compare, 'compare');
+    return sortOptions.add({ id, owner, label: glmText(label, 40, 'label'), compare: (a, b) => compare(glmViewFor(a), glmViewFor(b)) });
+  },
+
+  /**
+   * Add a filter to the filter bar, combined with the genre and folder filters.
+   * type 'select' (default): options is an array of { value, label } (or strings),
+   * or a function (games) => that array, run whenever the filter bar refreshes;
+   * test(game, value) runs for the chosen value (never for "all").
+   * type 'toggle': a button; test(game, true) runs while it's on.
+   * @returns {() => void} unregister
+   */
+  registerFilter({ id, label, type = 'select', options, allLabel, title, test } = {}) {
+    const owner = glmOwner('Filter', id);
+    if (type !== 'select' && type !== 'toggle') throw new Error('type must be "select" or "toggle"');
+    glmFunction(test, 'test');
+    const entry = {
+      id,
+      owner,
+      type,
+      label: glmText(label, 40, 'label'),
+      title: typeof title === 'string' ? title.slice(0, 200) : undefined,
+      test: (game, value) => test(glmViewFor(game), value),
+    };
+    if (type === 'select') {
+      const all = typeof allLabel === 'string' && allLabel.trim() ? allLabel.trim().slice(0, 80) : 'All';
+      if (typeof options === 'function') {
+        entry.options = games => glmFilterOptions(options(games.map(glmViewFor)), all);
+      } else {
+        const fixed = glmFilterOptions(options, all); // throws now if it isn't an array
+        entry.options = () => fixed;
+      }
+    }
+    return libraryFilters.add(entry);
+  },
+
+  /**
+   * Add a small badge to grid tiles and list rows. render(game) returns text,
+   * { text, title?, tone? } (tone: 'accent', 'info', 'success', 'warning',
+   * 'danger' or 'muted'), or nothing for no badge. Text, not HTML; at most 24
+   * characters shown. Runs for every tile on every render: keep it cheap.
+   * @returns {() => void} unregister
+   */
+  registerTileBadge({ id, render } = {}) {
+    const owner = glmOwner('Tile badge', id);
+    glmFunction(render, 'render');
+    return tileBadges.add({ id, owner, render: game => render(glmViewFor(game)) });
+  },
+
+  /**
+   * Add a button to the toolbar beside the layout and sort buttons. icon is a
+   * short text (a symbol or emoji, at most 4 characters); title is its tooltip.
+   * isActive() (optional) shows it pressed; it's checked after each click and
+   * glm.refreshLibrary().
+   * @returns {() => void} unregister
+   */
+  registerToolbarButton({ id, title, icon, onClick, isActive } = {}) {
+    const owner = glmOwner('Toolbar button', id);
+    glmFunction(onClick, 'onClick');
+    glmFunction(isActive, 'isActive', true);
+    return toolbarButtons.add({
+      id,
+      owner,
+      title: glmText(title, 100, 'title'),
+      icon: Array.from(glmText(icon, 16, 'icon')).slice(0, 4).join(''),
+      onClick: event => onClick(event),
+      isActive,
+    });
+  },
+
+  /**
+   * Add an item to the menu shown when a tile or list row is right-clicked,
+   * after the app's own items. label is a string or (game) => string; the item
+   * is shown only when when(game) (optional) is truthy.
+   * @returns {() => void} unregister
+   */
+  registerGameMenuItem({ id, label, when, onClick } = {}) {
+    const owner = glmOwner('Game menu item', id);
+    glmFunction(onClick, 'onClick');
+    glmFunction(when, 'when', true);
+    const entry = {
+      id,
+      owner,
+      label: typeof label === 'function' ? game => label(glmViewFor(game)) : glmText(label, 60, 'label'),
+      onClick: game => onClick(glmGameView(game)),
+    };
+    if (when) entry.when = game => when(glmViewFor(game));
+    return gameMenuItems.add(entry);
+  },
+
+  /**
+   * cb() after the games change: a scan, a name or genres edited, suggestions,
+   * play time, favorites, hidden games or collections. Called once per batch of
+   * changes. Returns an unsubscribe function.
+   */
+  onGamesChanged(cb) {
+    glmFunction(cb, 'onGamesChanged callback');
+    extGamesChangedListeners.add(cb);
+    return () => extGamesChangedListeners.delete(cb);
+  },
+
+  /** Re-render the library (tiles, filters, toolbar buttons) on the next frame, e.g. after your data changed. */
+  refreshLibrary() {
+    scheduleLibraryRefresh();
+  },
+
+  /** The user's collections: frozen [{ id, name, gameIds }]. */
+  getCollections() {
+    return Object.freeze(collections.map(c => Object.freeze({ id: c.id, name: c.name, gameIds: Object.freeze([...c.gameIds]) })));
+  },
 });
 
 // ===================================
@@ -481,6 +697,14 @@ function setupExtensionSettings() {
     removeExtension(e.target.closest('[data-ext-id]').dataset.extId);
   });
   document.getElementById('extInstallBtn').addEventListener('click', installExtension);
+  document.getElementById('extOpenFolderBtn').addEventListener('click', async () => {
+    try {
+      const result = await window.api.ext.openFolder();
+      if (!result.success) showNotification(result.error || 'Could not open the extensions folder', 'error');
+    } catch (err) {
+      showNotification('Could not open the extensions folder', 'error');
+    }
+  });
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
