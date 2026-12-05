@@ -54,6 +54,7 @@
       <div class="search-bar">
         <span class="search-icon">⌕</span>
         <input type="text" id="searchInput" placeholder="Search games..." autocomplete="off">
+        <button class="search-clear" id="searchClearBtn" type="button" title="Clear search" aria-label="Clear search" hidden>×</button>
       </div>
       <div class="view-controls">
         <button class="view-btn active" data-layout="grid" title="Grid View">▦</button>
@@ -171,8 +172,8 @@
         <div class="setting-group">
           <label>Library Data</label>
           <div class="backup-row">
-            <button class="secondary-btn" id="exportLibraryBtn" type="button">↓ Export</button>
-            <button class="secondary-btn" id="importLibraryBtn" type="button">↑ Import</button>
+            <button class="secondary-btn" id="exportLibraryBtn" type="button">↑ Export</button>
+            <button class="secondary-btn" id="importLibraryBtn" type="button">↓ Import</button>
           </div>
           <p class="setting-hint">Saves your folders, favorites, collections, play time, hidden games and edits to one file, so you can restore them after a reinstall or on another PC. Importing replaces your current data.</p>
         </div>

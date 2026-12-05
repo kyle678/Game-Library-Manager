@@ -204,7 +204,7 @@ body {
 
 .search-bar input {
   width: 100%;
-  padding: 9px 12px 9px 36px;
+  padding: 9px 34px 9px 36px;
   background: var(--bg-primary);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
@@ -212,6 +212,32 @@ body {
   font-size: 14px;
   outline: none;
   transition: all 0.2s ease;
+}
+
+.search-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.search-clear[hidden] {
+  display: none;
+}
+
+.search-clear:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
 }
 
 .search-bar input::placeholder {

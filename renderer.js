@@ -51,6 +51,7 @@ let activeCoverLoads = 0;
 // DOM Elements
 const gamesContainer = document.getElementById('gamesContainer');
 const searchInput = document.getElementById('searchInput');
+const searchClearBtn = document.getElementById('searchClearBtn');
 const loadingContainer = document.getElementById('loadingContainer');
 const emptyState = document.getElementById('emptyState');
 const detailPanel = document.getElementById('detailPanel');
@@ -74,7 +75,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   updateSortLabel();
   applyTileSize();
 
-  searchInput.addEventListener('input', () => renderGames());
+  searchInput.addEventListener('input', () => {
+    searchClearBtn.hidden = searchInput.value === '';
+    renderGames();
+  });
+  searchClearBtn.addEventListener('click', () => {
+    searchInput.value = '';
+    searchClearBtn.hidden = true;
+    renderGames();
+    searchInput.focus();
+  });
 
   // A desktop shortcut launched a game through the app.
   window.api.onShortcutLaunch((info) => {
