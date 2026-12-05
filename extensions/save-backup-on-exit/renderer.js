@@ -1,6 +1,8 @@
 // ===================================
 // Back Up Saves After Playing, page side: the Settings section, a per-game
-// checkbox in the game panel with what happened last time, and toasts.
+// checkbox in the game panel with what happened last time, and the same
+// switch in the right-click menu on a game's tile. Toasts come from main.js
+// (ctx.notify).
 // The backups themselves are made by main.js. Uses only window.glm.
 // ===================================
 (() => {
@@ -134,7 +136,15 @@
     if (glm.currentGameId() === gameId) glm.refreshGameDetail();
   });
 
-  glm.on(EXT, 'toast', ({ message, type }) => glm.notify(message, type));
+  // Turn it on or off for a game from the right-click menu on its tile (app 1.2.0 and later).
+  if (glm.has && glm.has('registerGameMenuItem')) {
+    glm.registerGameMenuItem({
+      id: `${EXT}:toggle`,
+      label: game => (skipped.has(game.id) ? 'Back up saves after playing' : 'Stop backing up saves after playing'),
+      when: () => settings !== null,
+      onClick: game => setOn(game, skipped.has(game.id)),
+    });
+  }
 
   load()
     .then(() => glm.refreshGameDetail())

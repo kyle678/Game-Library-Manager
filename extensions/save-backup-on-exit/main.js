@@ -133,11 +133,12 @@ async function backUpAfterPlaying(game) {
   if (!result.success) {
     const message = `Not backed up: ${result.error || 'the backup failed'}`;
     recordLast(game.id, { result: result.busy ? 'busy' : 'failed', message });
-    if (settings.notify && !result.busy) ctx.ipc.send('toast', { message: `${name}: ${message}`, type: 'error' });
+    if (settings.notify && !result.busy) ctx.notify(`${name}: ${message}`, 'error');
     return;
   }
   recordLast(game.id, { result: 'backed-up', message: 'Backed up after playing.', name: result.name, bytes: result.bytes });
-  if (settings.notify) ctx.ipc.send('toast', { message: `Backed up ${name} saves`, type: 'success' });
+  // ctx.notify is held while the window loads, so a game that closes during a reload still gets its toast.
+  if (settings.notify) ctx.notify(`Backed up ${name} saves`, 'success');
   await prune(game.id, settings.keep, gen);
 }
 
