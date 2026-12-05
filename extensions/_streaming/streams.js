@@ -43,6 +43,7 @@ const VIDEO = { maxHeight: 1080, fps: 120, bitrate: 20000000 };
 const QUALITY_MODES = new Set(['auto', 'high', 'medium', 'low']);
 const PRIORITIES = new Set(['latency', 'balanced', 'quality']);
 const FPS_CAPS = new Set([30, 60, 120]);
+const PAD_EVENTS = new Set(['g', 'gx', 'r', 'front']); // what a controller-only client may send
 const cleanMode = mode => (QUALITY_MODES.has(mode) ? mode : 'auto');
 const cleanPriority = p => (PRIORITIES.has(p) ? p : 'balanced');
 const cleanFps = f => (FPS_CAPS.has(Number(f)) ? Number(f) : 60);
@@ -110,14 +111,17 @@ class HostSession {
    * @param {string} [opts.priority] what auto aims for: latency | balanced | quality
    * @param {(session: HostSession, reason: string, local: boolean) => void} opts.onEnd
    *        local: stopped on this PC (not by the client or a lost connection)
+   * @param {'all'|'pad'} [opts.inputKinds] 'pad': only controllers (and bringing the game back to
+   *        the front); keyboard and mouse events from the client are dropped here (Phone Streaming)
    */
-  constructor({ ctx, channel, target, allowInput, quality, fps, priority, onEnd }) {
+  constructor({ ctx, channel, target, allowInput, quality, fps, priority, onEnd, inputKinds = 'all' }) {
     this.ctx = ctx;
     this.channel = channel;
     this.target = target;
     this.kind = target.kind === 'desktop' ? 'desktop' : 'game';
     this.game = this.kind === 'game' ? target.game : null;
     this.allowInput = allowInput;
+    this.padOnly = inputKinds === 'pad';
     this.quality = cleanMode(quality);
     this.fps = cleanFps(fps);
     this.priority = cleanPriority(priority);
@@ -198,7 +202,7 @@ class HostSession {
         if (this.kind === 'game') this._toClient({ type: 'paused', paused: this.paused, starting: !this.gameSeen });
         break;
       case 'input':
-        if (this.input && this.allowInput) this.input.send(msg.e);
+        if (this.input && this.allowInput && (!this.padOnly || PAD_EVENTS.has(msg.e && msg.e.t))) this.input.send(msg.e);
         break;
       case 'offer':
       case 'candidate':

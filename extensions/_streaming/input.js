@@ -16,6 +16,8 @@
  *                                               a controller's whole state (an Xbox 360
  *                                               controller on this PC, through ViGEmBus)
  *   { t: 'gx', i: 0-3 }                         that controller was unplugged
+ *   { t: 'front' }                              bring the game back to the front, if it's
+ *                                               behind something (no click)
  */
 const crypto = require('crypto');
 const fs = require('fs');
@@ -156,6 +158,8 @@ function toCommand(e) {
       const i = int(e.i, 0, 3);
       return i === null ? null : `gx ${i}`;
     }
+    case 'front':
+      return 'front';
     default:
       return null;
   }

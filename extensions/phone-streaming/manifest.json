@@ -1,8 +1,8 @@
 {
   "id": "phone-streaming",
   "name": "Phone Streaming",
-  "version": "0.1.0",
-  "description": "Play your games on your phone: this PC serves a small web app on your home network that your phone's browser opens. Pair the phone once with a PIN, browse your library and pick a game to stream. Off until you turn it on in its settings.",
+  "version": "0.2.0",
+  "description": "Play your games on your phone: this PC serves a small web app on your home network that your phone's browser opens. Pair the phone once with a PIN, browse your library and stream a game, played with a controller paired to the phone (controllers need ViGEmBus on this PC). The quality follows the connection. Off until you turn it on in its settings.",
   "apiVersion": 1,
   "main": "main.js",
   "renderer": "renderer.js",

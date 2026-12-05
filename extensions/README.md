@@ -1389,6 +1389,11 @@ the stream window (see the Streaming notes below).*
   - Not yet: choosing the display, controller rumble, muting the host's own
     speakers during a stream.
 - **Keyboard and mouse** (`input.js`, `input-helper.cs`):
+  - *Added for Phone Streaming (not used by this extension):* the event
+    `{ t: 'front' }` (helper command `front`) brings a game that's behind
+    something back to the front without clicking, and `HostSession`'s
+    `inputKinds: 'pad'` keeps only controller events from a client. Changing
+    the helper's source rebuilds it once on the next stream.
   - Clicking the picture takes control: the mouse is locked to the window
     (`requestPointerLock` with `unadjustedMovement`, so the host's own mouse
     settings apply once; moves are read from `pointerrawupdate`, as the mouse
@@ -1541,7 +1546,7 @@ game, and Disconnect ends the sharing.*
 Play games from this PC in a phone's web browser, with a controller paired to
 the phone. Nothing to install on the phone: the PC serves a small web app over
 HTTPS on the home network. *Version 0.1.0: the server, pairing and the library.
-Streaming and the controller come in 0.2.0.*
+0.2.0: streaming and the controller.*
 
 - **Off by default.** Settings → Extensions → Phone Streaming: **Let phones on
   my home network play games from this PC**, the name phones see, the port
@@ -1585,8 +1590,47 @@ Streaming and the controller come in 0.2.0.*
 - **The phone page** (`web/`): pairing (the name is guessed from the browser),
   then the library as cover tiles with search and sort (recent, A–Z, most
   played) and a sheet per game.
+- **Streaming** (`stream.js`): the shared engine's `HostSession`, as Game
+  Streaming uses it (launch, capture, H.264 preferred, adapt.js, games-only
+  input), with a small channel object in place of the paired PC link: its
+  messages go to the page's event queue, and the page answers with
+  `POST /api/stream/start { cid, gameId, quality, fps, priority }` →
+  `{ sessionId, title }`, `POST /api/stream/signal { sessionId, msgs }` (ICE
+  candidates batched), `POST /api/stream/quality` and
+  `POST /api/stream/stop { sessionId, closeGame }`. Events: `signal`,
+  `stream-ended`. One stream at a time (another phone is refused); the page
+  going away (no poll for 20 s) ends it. The host's own `<uuid>.local` (mDNS)
+  ICE names are replaced with the address the phone reached the PC on, since
+  phones can't always look those up. Game Streaming and Phone Streaming each
+  have their own `HostSession`, so a PC could stream to both at once.
+- **Controller only**: `HostSession` gets `inputKinds: 'pad'`, which drops
+  keyboard and mouse events from the phone on the host (only `g`, `gx`, `r`
+  and `front` pass). The input helper's games-only rules apply as in Game
+  Streaming: input only while the game is in front, the Guide (PS) button
+  never sent, the picture hidden while something else is in front. Tapping
+  "the game isn't in front" sends `{ t: 'front' }`, which brings the game
+  back without a click.
+- **The phone player** (`web/player.js`): muted `<video>` plus a separate
+  `<audio>` (a "Tap for sound" button if the browser wants another tap),
+  receiver `jitterBufferTarget` 0 where supported, the same feedback to
+  adapt.js and the same `{ t: 'g' }` controller states as Game Streaming's
+  player (standard mapping; Cross/Circle/Square/Triangle → A/B/X/Y,
+  Share/Options → Back/Start), polled every 8 ms. A controller is only
+  plugged in on the PC once a button is pressed. ☰ (or Share + Options held
+  for a second) opens a basic menu: stats, Disconnect, Stop the game.
+- **Closing unwatched games**, as Game Streaming: a stream that ends without
+  Stop the game (Disconnect, a lost connection) closes the game after 10
+  minutes unless it's streamed again or the PC was used; Settings shows it
+  with **Keep it running**, and the setting can be turned off. Settings also
+  shows the running stream with **Stop**.
 - Tested in 0.1.0 with an isolated copy of the app and a phone-sized Electron
   window that trusts only the test certificate: pairing, wrong PINs, the
   lockout, other-site requests refused, forged cookies, covers, live library
   updates, removing a phone, port changes, turning it off, and a non-private
-  address being dropped. Not yet tested on a real phone.
+  address being dropped. 0.2.0, same setup: a stream of a test game to the
+  phone-sized window (paused while the game wasn't in front, the tap bringing
+  it back, quality climbing from 720p to 1080p at 16 Mbit/s), a faked
+  controller read back on the PC through XInput (A, triggers and sticks
+  exact, the PS button blocked), Stop the game closing it, and the
+  controller-only filter. Not yet tested on a real phone, with a real
+  controller, or on a second network device.

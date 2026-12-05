@@ -5,7 +5,7 @@
  * to the phone. Off until turned on in Settings.
  *
  * Saved in storage:
- *   settings: { enabled, port, name }
+ *   settings: { enabled, port, name, closeUnwatched }
  *   devices:  [{ id, name, tokenHash, pairedAt, lastSeen, lastAddress }]   paired phones
  * In ctx.dataPath:
  *   tls.json  the self-signed certificate; its private key sealed with
@@ -22,6 +22,7 @@ const network = require('../_streaming/network');
 const { createCertificate, needsRenewal } = require('./cert');
 const { startServer, sendDataUrl, HttpError, LATER } = require('./server');
 const { qrSvg } = require('./qr');
+const { createStreaming } = require('./stream');
 
 const DEFAULT_PORT = 47730;
 const PIN_TTL_MS = 2 * 60 * 1000;
@@ -45,6 +46,7 @@ let pairing = null;       // { pin, expiresAt, tries, timer }
 let starting = null;
 let sweepTimer = null;
 let networkTimer = null;
+let streaming = null;      // stream.js
 const ipFailures = new Map();  // address -> { count, first, blockedUntil }
 const connections = new Map(); // cid -> connection (an open phone page)
 const lastSeenWritten = new Map();
@@ -64,6 +66,7 @@ function settings() {
     enabled: s.enabled === true,
     port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_PORT,
     name: typeof s.name === 'string' && s.name.trim() ? s.name.trim().slice(0, 64) : defaultName(),
+    closeUnwatched: s.closeUnwatched !== false,
   };
 }
 
@@ -327,14 +330,14 @@ function closeConnection(conn, reason) {
   }
 }
 
-function connectionFor(device, query) {
-  const conn = connections.get(String(query.get('cid') || ''));
+function connectionFor(device, cid) {
+  const conn = connections.get(String(cid || ''));
   if (!conn || conn.deviceId !== device.id) throw new HttpError(410, 'Gone');
   return conn;
 }
 
 function pollEvents(req, device, query, res) {
-  const conn = connectionFor(device, query);
+  const conn = connectionFor(device, query.get('cid'));
   const after = Number(query.get('after')) || 0;
   conn.events = conn.events.filter(e => e.seq > after); // acknowledged
   if (conn.waiter) {
@@ -459,6 +462,7 @@ function state() {
     urls: urls(),
     fingerprint: server && tls ? tls.fingerprint : null,
     secureStorage: Boolean(safeStorage()),
+    ...(streaming ? streaming.state() : { streaming: null, closing: [] }),
     pairing: pairing ? { pin: pairing.pin, expiresAt: pairing.expiresAt, tries: pairing.tries } : null,
     devices: devices().map(d => ({
       id: d.id, name: d.name, pairedAt: d.pairedAt || null, lastSeen: d.lastSeen || null, lastAddress: d.lastAddress || null,
@@ -518,6 +522,7 @@ async function startServing() {
 
 function stopServing() {
   cancelPairing();
+  if (streaming) streaming.shutdown();
   clearInterval(sweepTimer);
   clearInterval(networkTimer);
   for (const conn of [...connections.values()]) closeConnection(conn, 'Phone Streaming was turned off');
@@ -552,6 +557,10 @@ async function setSettings(patch) {
     next.port = port;
   }
   if (typeof patch.name === 'string') next.name = patch.name.trim().slice(0, 64) || defaultName();
+  if (typeof patch.closeUnwatched === 'boolean') {
+    next.closeUnwatched = patch.closeUnwatched;
+    if (!patch.closeUnwatched && streaming) streaming.cancelUnwatched();
+  }
   ctx.storage.set('settings', next);
   if (!next.enabled) stopServing();
   else if (server && next.port !== serverPort) {
@@ -567,10 +576,21 @@ async function setSettings(patch) {
 
 function activate(context) {
   ctx = context;
+  streaming = createStreaming({
+    ctx,
+    settings,
+    pushEvent,
+    connection: connectionFor,
+    pushState,
+    alive: () => Boolean(ctx),
+  });
+  Object.assign(routes, streaming.routes);
   ctx.ipc.handle('state', () => state());
   ctx.ipc.handle('set-settings', patch => setSettings(patch));
   ctx.ipc.handle('start-pairing', () => startPairing());
   ctx.ipc.handle('cancel-pairing', () => { cancelPairing(); pushState(); return state(); });
+  ctx.ipc.handle('stop-stream', () => { streaming.stopHere(); return state(); });
+  ctx.ipc.handle('keep-running', (gameId) => { streaming.keepRunning(String(gameId)); pushState(); return state(); });
   ctx.ipc.handle('remove-device', (id) => { removeDevice(String(id)); return state(); });
   ctx.ipc.handle('qr', (url) => {
     if (!urls().includes(url)) throw new Error('Unknown address');
@@ -588,6 +608,7 @@ function activate(context) {
 function deactivate() {
   if (!ctx) return;
   stopServing();
+  streaming = null;
   ctx = null;
 }
 

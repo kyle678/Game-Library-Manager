@@ -1,0 +1,233 @@
+/**
+ * Phone Streaming, the stream itself (host side). Uses the shared engine's
+ * HostSession (../_streaming/streams.js) as Game Streaming does: it launches
+ * the game, captures the screen and sound in a hidden window, adapts the
+ * quality (adapt.js), and passes controller input to input-helper.cs with the
+ * same games-only rules (input only while the game is in front, the Guide
+ * button never sent, the picture hidden while something else is in front).
+ * HostSession is told to take only controller input ('pad'): keyboard and
+ * mouse events from a phone are dropped.
+ *
+ * Instead of Game Streaming's paired PC link, HostSession gets a small
+ * "channel" that sends its messages to the phone page's event queue (long
+ * poll, see main.js), and the phone's answers arrive as API requests:
+ *   POST /api/stream/start   { cid, gameId, quality, fps, priority } -> { sessionId, title }
+ *   POST /api/stream/signal  { sessionId, msgs: [answer | candidate, …] }
+ *   POST /api/stream/quality { sessionId, mode, fps, priority }
+ *   POST /api/stream/stop    { sessionId, closeGame }
+ * Events to the page: 'signal' { sessionId, msg }, 'stream-ended' { sessionId, reason }.
+ *
+ * One stream at a time. A game whose stream ended without being stopped (the
+ * phone slept, left the network) is closed after 10 minutes unless it's
+ * streamed again or someone used this PC meanwhile, like Game Streaming.
+ */
+const { HostSession } = require('../_streaming/streams');
+const { closeGame, idleMs } = require('../_streaming/input');
+const { HttpError } = require('./server');
+
+const UNWATCHED_CLOSE_MS = 10 * 60 * 1000;
+const CLOSE_GRACE_S = 20;
+const QUALITY_MODES = new Set(['auto', 'high', 'medium', 'low']);
+
+/**
+ * Browsers may name their own address in ICE candidates with a random
+ * "<uuid>.local" name (mDNS) instead of the IP. A phone can't always look
+ * that up, so the host's candidates get the address the phone already
+ * reaches this PC on.
+ */
+function withRealAddress(text, address) {
+  if (!address) return text;
+  return String(text).replace(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.local)/gi, address);
+}
+
+function rewriteSignal(payload, address) {
+  if (!payload || !payload.msg || typeof payload.msg !== 'object') return payload;
+  const msg = payload.msg;
+  if (msg.type === 'candidate' && msg.candidate && typeof msg.candidate.candidate === 'string') {
+    return { ...payload, msg: { ...msg, candidate: { ...msg.candidate, candidate: withRealAddress(msg.candidate.candidate, address) } } };
+  }
+  if (msg.type === 'offer' && typeof msg.sdp === 'string') {
+    return { ...payload, msg: { ...msg, sdp: withRealAddress(msg.sdp, address) } };
+  }
+  return payload;
+}
+
+/**
+ * @param {object} o
+ * @param {object} o.ctx
+ * @param {() => object} o.settings        { name, closeUnwatched, … }
+ * @param {(conn, type, payload) => void} o.pushEvent
+ * @param {(device, cid) => object} o.connection   the page's open connection (throws if gone)
+ * @param {() => void} o.pushState
+ */
+function createStreaming(o) {
+  const { ctx } = o;
+  let session = null;        // the HostSession
+  let sessionConn = null;    // the page it streams to
+  const unwatched = new Map(); // gameId -> { timer, since, title }
+
+  const hiddenIds = () => new Set(ctx.library.hidden());
+
+  function owns(device, sessionId) {
+    return session && sessionConn && sessionConn.deviceId === device.id && session.id === sessionId;
+  }
+
+  async function start(req, device, body) {
+    const conn = o.connection(device, String(body.cid || ''));
+    const gameId = typeof body.gameId === 'string' ? body.gameId : '';
+    const game = ctx.games.get(gameId);
+    if (!game || hiddenIds().has(gameId)) throw new HttpError(404, 'That game is not installed on this PC');
+    if (session && sessionConn && sessionConn.deviceId !== device.id) {
+      throw new HttpError(409, `${o.settings().name} is already streaming to ${sessionConn.name}`);
+    }
+    if (session) session.end('Replaced by a new stream', { local: true });
+    cancelUnwatched(game.id);
+
+    // Signaling goes to this page, with the address it reached this PC on.
+    const address = String(req.socket.localAddress || '').replace(/^::ffff:/, '');
+    const channel = {
+      peer: { name: conn.name, deviceId: conn.deviceId },
+      remoteAddress: String(req.socket.remoteAddress || '').replace(/^::ffff:/, ''),
+      get closed() { return conn.closed; },
+      push: (type, payload) => {
+        o.pushEvent(conn, type, type === 'signal' ? rewriteSignal(payload, address) : payload);
+        if (type === 'signal' && payload && payload.msg && payload.msg.type === 'state') o.pushState(); // Settings: connected
+      },
+    };
+    const quality = QUALITY_MODES.has(body.quality) ? body.quality : 'auto';
+    const s = new HostSession({
+      ctx,
+      channel,
+      target: { kind: 'game', game },
+      allowInput: true,
+      inputKinds: 'pad', // controllers only: a phone never types or moves the mouse here
+      quality,
+      fps: body.fps,
+      priority: body.priority,
+      onEnd: (ended, reason, local) => {
+        conn.onClose.delete(onPageGone);
+        if (session === ended) {
+          session = null;
+          sessionConn = null;
+        }
+        if (!o.alive()) return;
+        if (!local) watchUnwatched(ended.game);
+        ctx.notify(`Phone Streaming: stopped streaming to ${conn.name}. ${reason}`, 'info');
+        o.pushState();
+      },
+    });
+    const onPageGone = () => s.end('The phone disconnected');
+    conn.onClose.add(onPageGone);
+    session = s;
+    sessionConn = conn;
+    o.pushState();
+    try {
+      await s.start();
+    } catch (err) {
+      s.end(err.message);
+      throw new HttpError(500, err.message);
+    }
+    if (s.ended) throw new HttpError(500, 'The stream ended before it started');
+    ctx.notify(`Phone Streaming: streaming ${s.title} to ${conn.name}`, 'info');
+    return { sessionId: s.id, title: s.title };
+  }
+
+  function signal(device, body) {
+    if (!owns(device, body.sessionId)) return { ok: false };
+    const msgs = Array.isArray(body.msgs) ? body.msgs.slice(0, 50) : [body.msg];
+    for (const msg of msgs) session.signal(msg);
+    return { ok: true };
+  }
+
+  function quality(device, body) {
+    if (!owns(device, body.sessionId)) return { ok: false };
+    session.setQuality(String(body.mode), { fps: body.fps, priority: body.priority });
+    return { ok: true };
+  }
+
+  function stop(device, body) {
+    if (!owns(device, body.sessionId)) return { ok: true };
+    const s = session;
+    const closing = body.closeGame === true;
+    s.end(closing ? `${s.title} was closed from ${sessionConn.name}` : 'Stopped on the phone', { local: closing });
+    if (closing) {
+      closeNow(s.game).catch(err => ctx.log.info(`Could not close ${s.title}: ${err.message}`));
+    }
+    return { ok: true };
+  }
+
+  async function closeNow(game) {
+    cancelUnwatched(game.id);
+    if (!ctx.games.playing().includes(game.id)) return;
+    const current = ctx.games.get(game.id) || game;
+    const result = await closeGame(ctx.dataPath, current.path, CLOSE_GRACE_S);
+    ctx.log.info(`Closed ${current.customName || current.name}: ${result.found} programs, ${result.asked} asked to close, ${result.ended} ended, ${result.failed} could not be ended`);
+  }
+
+  // ---------- closing games no one watches (as Game Streaming) ----------
+
+  function watchUnwatched(game) {
+    if (!o.settings().closeUnwatched) return;
+    cancelUnwatched(game.id);
+    const since = Date.now();
+    const title = game.customName || game.name;
+    const timer = setTimeout(() => {
+      unwatched.delete(game.id);
+      closeUnwatched(game, since).catch(err => o.alive() && ctx.log.info(`Could not close ${title}: ${err.message}`))
+        .finally(() => o.alive() && o.pushState());
+    }, UNWATCHED_CLOSE_MS);
+    unwatched.set(game.id, { timer, since, title });
+    ctx.log.info(`${title} will be closed in ${UNWATCHED_CLOSE_MS / 60000} minutes unless it's streamed again`);
+  }
+
+  function cancelUnwatched(gameId) {
+    for (const [id, entry] of unwatched) {
+      if (gameId !== undefined && id !== gameId) continue;
+      clearTimeout(entry.timer);
+      unwatched.delete(id);
+    }
+  }
+
+  async function closeUnwatched(game, since) {
+    if (!o.alive() || !o.settings().closeUnwatched) return;
+    const title = game.customName || game.name;
+    if (!ctx.games.playing().includes(game.id)) return;
+    const idle = await idleMs(ctx.dataPath);
+    if (idle < Date.now() - since - 15000) {
+      ctx.log.info(`Not closing ${title}: this PC was used ${Math.round(idle / 1000)} s ago`);
+      return;
+    }
+    const current = ctx.games.get(game.id) || game;
+    const result = await closeGame(ctx.dataPath, current.path, CLOSE_GRACE_S);
+    ctx.log.info(`Closed ${title}: ${result.found} programs, ${result.asked} asked to close, ${result.ended} ended, ${result.failed} could not be ended`);
+    if (o.alive()) ctx.notify(`Phone Streaming: closed ${title}, which no one had watched for ${UNWATCHED_CLOSE_MS / 60000} minutes`, 'info');
+  }
+
+  return {
+    routes: {
+      'POST /api/stream/start': (req, { device, body }) => start(req, device, body),
+      'POST /api/stream/signal': (req, { device, body }) => signal(device, body),
+      'POST /api/stream/quality': (req, { device, body }) => quality(device, body),
+      'POST /api/stream/stop': (req, { device, body }) => stop(device, body),
+    },
+    state: () => ({
+      streaming: session ? {
+        title: session.title, to: sessionConn ? sessionConn.name : '', state: session.state, since: session.startedAt,
+      } : null,
+      closing: [...unwatched].map(([gameId, u]) => ({ gameId, title: u.title, at: u.since + UNWATCHED_CLOSE_MS })),
+    }),
+    /** Stop from this PC (Settings). */
+    stopHere: () => { if (session) session.end(`Stopped on ${o.settings().name}`, { local: true }); },
+    keepRunning: gameId => cancelUnwatched(gameId),
+    /** Everything off (Phone Streaming turned off). */
+    shutdown: () => {
+      if (session) session.end('Phone Streaming was turned off', { local: true });
+      session = null;
+      sessionConn = null;
+      cancelUnwatched();
+    },
+    cancelUnwatched,
+  };
+}
+
+module.exports = { createStreaming, withRealAddress };

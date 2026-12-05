@@ -5,7 +5,7 @@
 // ===================================
 (() => {
   const $ = id => document.getElementById(id);
-  const views = ['loading', 'pairView', 'libraryView'];
+  const views = ['loading', 'pairView', 'libraryView', 'streamView'];
   let library = [];
   let hostName = '';
   let current = null; // the game in the sheet
@@ -191,8 +191,36 @@
 
   function play() {
     if (!current) return;
-    toast('Streaming comes in the next version of Phone Streaming.');
+    const game = current;
+    closeSheets();
+    show('streamView');
+    player.start(game);
   }
+
+  /** The open page's connection id, once the event loop has one. */
+  async function connectionId() {
+    for (let i = 0; i < 100; i++) {
+      if (conn && conn.cid) return conn.cid;
+      await new Promise(r => setTimeout(r, 100));
+    }
+    throw new Error("Can't reach the PC");
+  }
+
+  function streamPrefs() {
+    let p = {};
+    try { p = JSON.parse(localStorage.getItem('glm-phone-picture') || '{}') || {}; } catch { p = {}; }
+    return { quality: p.quality || 'auto', fps: p.fps || 60, priority: p.priority || 'balanced' };
+  }
+
+  const player = window.PhonePlayer({
+    api,
+    cid: connectionId,
+    prefs: streamPrefs,
+    onExit: () => {
+      show('libraryView');
+      loadLibrary().catch(() => {});
+    },
+  });
 
   function closeSheets() {
     $('sheet').hidden = true;
@@ -252,7 +280,10 @@
           me.after = Math.max(me.after, ev.seq);
           onEvent(ev.type, ev.payload);
         }
-        if (data.closed) me.cid = null;
+        if (data.closed) {
+          me.cid = null;
+          player.lost('Lost the connection to the PC');
+        }
       } catch (err) {
         if (me.stopped) return;
         if (err.status === 401) return;
@@ -265,12 +296,15 @@
     }
   }
 
-  function onEvent(type) {
-    if (type === 'library-changed') {
+  function onEvent(type, payload) {
+    if (type === 'signal' || type === 'stream-ended') {
+      player.onEvent(type, payload);
+    } else if (type === 'library-changed') {
       clearTimeout(reloadTimer);
       reloadTimer = setTimeout(() => loadLibrary().catch(() => {}), 300);
     } else if (type === 'revoked') {
       toast('This phone was removed on the PC.');
+      player.lost('This phone was removed on the PC');
       showPairing();
     }
   }

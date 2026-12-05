@@ -17,6 +17,8 @@
 //                                     a virtual Xbox 360 controller's state (XUSB_REPORT
 //                                     values); the pad is plugged in on first use
 //   gx <pad 0-3>                      unplug that virtual controller
+//   front                             bring the game back to the front if it's behind
+//                                     something (as a click does, without clicking)
 //   f <folder>                        the game's folder: from then on, input only while the
 //                                     game is in front, never keys that leave it, no absolute
 //                                     moves, the pointer kept inside the game's window and
@@ -512,6 +514,7 @@ static class GlmStreamInput {
         break;
       }
       case "r": ReleaseAll(); NeutralPads(); LetGo(); break;
+      case "front": if (gameDir != null && !gameFront) FocusGame(); break;
       case "g":
         // The Guide button opens the Xbox Game Bar, outside the game: never sent.
         if (InputAllowed()) {

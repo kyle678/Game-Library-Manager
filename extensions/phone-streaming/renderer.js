@@ -75,12 +75,19 @@
           <input type="number" id="psPort" min="1024" max="65535">
         </label>
       </div>
+      <label class="toggle-row">
+        <input type="checkbox" id="psCloseUnwatched">
+        <span>Close a streamed game when no one has watched it for 10 minutes</span>
+      </label>
+      <p class="setting-hint">Counts from when the phone loses the connection or goes to sleep without stopping. A game is never closed while someone uses this PC's own keyboard or mouse.</p>
+      <div id="psStreaming"></div>
       <div id="psAddress"></div>
       <div id="psPairing" class="ps-pairing"></div>
       <div id="psDevices"></div>`;
     el.querySelector('#psEnabled').addEventListener('change', e => save({ enabled: e.target.checked }));
     el.querySelector('#psName').addEventListener('change', e => save({ name: e.target.value }));
     el.querySelector('#psPort').addEventListener('change', e => save({ port: Number(e.target.value) }));
+    el.querySelector('#psCloseUnwatched').addEventListener('change', e => save({ closeUnwatched: e.target.checked }));
     el.addEventListener('click', onClick);
     el.addEventListener('change', (e) => {
       if (e.target.id === 'psUrl') {
@@ -107,6 +114,8 @@
       const action = btn.dataset.ps;
       if (action === 'pair-start') apply(await call('start-pairing'));
       else if (action === 'pair-cancel') apply(await call('cancel-pairing'));
+      else if (action === 'stop-stream') apply(await call('stop-stream'));
+      else if (action === 'keep-running') apply(await call('keep-running', btn.dataset.id));
       else if (action === 'copy') {
         await navigator.clipboard.writeText(shownUrl);
         glm.notify('Address copied', 'success');
@@ -142,6 +151,24 @@
     el.querySelector('#psEnabled').checked = settings.enabled;
     setValue(el.querySelector('#psName'), settings.name);
     setValue(el.querySelector('#psPort'), String(settings.port));
+    el.querySelector('#psCloseUnwatched').checked = settings.closeUnwatched !== false;
+
+    const s = current.streaming;
+    el.querySelector('#psStreaming').innerHTML = (s ? `
+      <div class="ps-row">
+        <span class="ps-row-main">
+          <span class="ps-row-name"><span class="ps-dot"></span>Streaming ${escapeHtml(s.title)} to ${escapeHtml(s.to)}</span>
+          <span class="ps-row-meta">${s.state === 'connected' ? `Since ${escapeHtml(new Date(s.since).toLocaleTimeString())}` : 'Connecting…'}</span>
+        </span>
+        <button type="button" class="action-btn secondary small" data-ps="stop-stream">Stop</button>
+      </div>` : '') + (current.closing || []).map(c => `
+      <div class="ps-row">
+        <span class="ps-row-main">
+          <span class="ps-row-name">${escapeHtml(c.title)} is no longer watched</span>
+          <span class="ps-row-meta">It will be closed at ${escapeHtml(new Date(c.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))} unless it's streamed again</span>
+        </span>
+        <button type="button" class="action-btn secondary small" data-ps="keep-running" data-id="${escapeHtml(c.gameId)}">Keep it running</button>
+      </div>`).join('');
 
     const status = el.querySelector('#psStatus');
     status.classList.toggle('error', Boolean(current.error));
