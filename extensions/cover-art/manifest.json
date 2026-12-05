@@ -1,0 +1,10 @@
+{
+  "id": "cover-art",
+  "name": "Cover Art (SteamGridDB)",
+  "version": "1.0.0",
+  "description": "Finds covers on SteamGridDB for games that have none, using your own free API key. Pick another cover from the game's panel.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}

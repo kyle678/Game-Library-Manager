@@ -1,0 +1,127 @@
+/* Cover Art: the Settings section, the game panel line and the picker */
+
+.ca-steps {
+  margin: 4px 0 10px;
+  padding-left: 20px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.ca-link {
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.ca-link:hover {
+  text-decoration: underline;
+}
+
+.ca-key-row,
+.ca-search {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.ca-key-row input,
+.ca-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 0;
+  outline: none;
+}
+
+.ca-key-row input:focus,
+.ca-search input:focus {
+  border-color: var(--accent);
+}
+
+/* .backup-row is display: flex, which would beat the hidden attribute */
+#caKeyActions[hidden],
+#caKeyForm[hidden] {
+  display: none;
+}
+
+.ca-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.ca-picker {
+  width: min(820px, 92vw);
+  max-width: none;
+}
+
+.ca-picker h2 {
+  margin: 0 0 4px;
+}
+
+.ca-search {
+  margin-top: 12px;
+}
+
+.ca-results {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.ca-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 10px;
+  max-height: 60vh;
+  overflow-y: auto;
+  margin-top: 8px;
+}
+
+.ca-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 2 / 3;
+  padding: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 12px;
+  background: var(--bg-tertiary);
+  border: 2px solid transparent;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.ca-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ca-thumb:hover,
+.ca-thumb:focus-visible {
+  border-color: var(--text-muted);
+  outline: none;
+}
+
+.ca-thumb.current {
+  border-color: var(--accent);
+}
+
+.ca-thumb:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}

@@ -255,7 +255,9 @@ Game fields: `id`, `name` (as scanned), `folderName`, `path`, `source`
 (full paths, best first), `genres` (Steam's genres, may be empty), `folderSize`
 (bytes or `null`), `lastPlayed`, `library` / `libraryLabel` (the library folder
 it came from), `launchTarget` (exe path, `'steam'` or `null`), `playtime`
-(`{ totalMs, sessions, lastPlayed, … }`), cover fields, and the user's own edits:
+(`{ totalMs, sessions, lastPlayed, … }`), cover fields (`foundCoverImage`: the art
+the scan found, Steam's or an image in the game folder, or `null`; `customCover`:
+`true` when the user chose a cover), and the user's own edits:
 `customName` (string or `null`) and `customGenres` (array, or `null` when the user
 hasn't set genres by hand). Read only the fields you need; others may change.
 *1.3.0:* `installed` (`true`, or `false` for a game that isn't installed) and,
@@ -1160,3 +1162,46 @@ off in the game's panel.
 - Shows: `onBeforeLaunch` / `onAfterExit` as a pair with state that survives a
   restart, undoing system changes in `deactivate()`, running Windows commands
   safely, confirming a risky setting before saving it.
+
+### `cover-art/`: Cover Art (SteamGridDB)
+
+Finds covers on [SteamGridDB](https://www.steamgriddb.com) for games that have
+none (no Steam library art, no image in the game folder, no cover the user
+chose), with the user's own free API key. The user can pick another cover, or
+remove it, from the game's panel or its right-click menu.
+
+- `sgdb.js`: the SteamGridDB client. API calls run one at a time, at least 1.1
+  seconds apart (30 seconds after a "slow down" answer), each with a 20-second
+  timeout. `cancelAll()` aborts every request in flight and every call still
+  waiting its turn. Images are downloaded only from `steamgriddb.com` hosts over
+  https, at most 2 MB (the limit for suggested images), and must really be
+  PNG, JPEG or WebP. The key is sent to the API only, never to the image CDN.
+- `main.js`:
+  - The key is kept in `ctx.dataPath\api-key`, encrypted with Electron's
+    `safeStorage` when Windows offers it, and never in `ctx.storage`, so it
+    isn't in library exports. **Save key** checks it with one API call first.
+  - Lookups: by Steam app id first (`/games/steam/<appid>`), else by name
+    (`/search/autocomplete`, an exact name match preferred). Then the best of
+    the portrait covers (600×900 and similar) that downloads cleanly is saved
+    to `ctx.dataPath\covers` and suggested with `ctx.metadata.suggest`.
+  - Remembered in storage: `covers` (file, SteamGridDB game and cover ids),
+    `misses` (no match; tried again after a week or on **Look again**) and
+    `off` (covers the user removed; never looked up again). At start, saved
+    covers are suggested from disk without any network call. Failed lookups
+    are retried after an hour. A key SteamGridDB stops accepting stops the
+    lookups and tells the user.
+  - Runs after each scan (`'games-scanned'`), installed games only. Covers of
+    a game removed from the library are deleted (`'game-removed'`).
+  - `deactivate()` cancels everything in flight; the app removes the
+    suggestions.
+- `renderer.js`: a Settings section with setup steps (the **Preferences → API**
+  link opens SteamGridDB's key page in the browser), the key field, on/off,
+  progress and **Open covers folder**; a line in the game panel (**Pick
+  another…**, **Remove**, or **Find one on SteamGridDB…**); a right-click menu
+  item; and the picker, an overlay with a name search, the matching games and
+  their covers as thumbnails. Thumbnails are downloaded by `main.js` (a few at
+  a time) and sent to the page as `data:` URLs: the page never contacts
+  SteamGridDB.
+- Shows: network calls from the main script only, rate-limited and
+  cancellable; keeping a secret out of exported storage; images in
+  `ctx.dataPath` suggested through `ctx.metadata`.
