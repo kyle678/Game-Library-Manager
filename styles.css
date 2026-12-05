@@ -2092,3 +2092,33 @@ body {
   margin: 4px 0;
   background: var(--border-color);
 }
+
+/* ===================================
+   Games that aren't installed any more
+   =================================== */
+
+.game-card.is-uninstalled .game-cover {
+  opacity: 0.45;
+  filter: grayscale(0.85);
+}
+
+.game-card.is-uninstalled .game-name {
+  color: var(--text-secondary);
+}
+
+.game-card.is-uninstalled:hover .game-cover {
+  opacity: 0.7;
+}
+
+.game-detail-header.is-uninstalled img {
+  filter: grayscale(0.85);
+  opacity: 0.6;
+}
+
+.game-detail-status.not-installed {
+  color: var(--text-secondary);
+}
+
+.uninstalled-note {
+  margin: 0 0 16px;
+}

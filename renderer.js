@@ -646,7 +646,8 @@ async function scanGames(force = false) {
     if (result.missingFolders && result.missingFolders.length > 0) {
       showNotification(`Folder not found: ${result.missingFolders.join(', ')}`, 'error');
     } else if (!result.noFolders) {
-      showNotification(`Found ${allGames.length} game${allGames.length === 1 ? '' : 's'}`, 'success');
+      const installed = allGames.filter(isInstalled).length;
+      showNotification(`Found ${installed} game${installed === 1 ? '' : 's'}`, 'success');
     }
   } catch (err) {
     console.error('Scan error:', err);
@@ -693,15 +694,30 @@ function displayName(game) {
   return game.customName || game.name;
 }
 
+/** Is the game installed? Remembered games that a scan didn't find have installed: false. */
+function isInstalled(game) {
+  return game.installed !== false;
+}
+
+/** Is the "Show uninstalled" filter on? */
+function showingUninstalled() {
+  return filterValues.get(UNINSTALLED_FILTER) === true;
+}
+
+/** The games the library can show: installed ones, plus uninstalled ones while that filter is on. */
+function libraryGames() {
+  return showingUninstalled() ? allGames : allGames.filter(isInstalled);
+}
+
 /** Games shown in the library: everything except hidden games, or only those in the Hidden view. */
 function viewableGames() {
   return currentView === HIDDEN_VIEW
-    ? allGames.filter(g => hiddenGames.has(g.id))
-    : allGames.filter(g => !hiddenGames.has(g.id));
+    ? libraryGames().filter(g => hiddenGames.has(g.id))
+    : libraryGames().filter(g => !hiddenGames.has(g.id));
 }
 
 function hiddenCount() {
-  return allGames.filter(g => hiddenGames.has(g.id)).length;
+  return libraryGames().filter(g => hiddenGames.has(g.id)).length;
 }
 
 function updateHiddenNav() {
@@ -801,9 +817,12 @@ function showEmptyState(searchTerm) {
     title.textContent = 'No Game Folders';
     message.textContent = 'Add the folders where your games are installed to build your library.';
     button.textContent = 'Open Settings';
-  } else if (allGames.length === 0) {
+  } else if (allGames.length === 0 || (!allGames.some(isInstalled) && !filtersActive() && !searchTerm)) {
+    const uninstalled = allGames.length;
     title.textContent = 'No Games Found';
-    message.textContent = 'No games were found in your folders. Check them in Settings, or scan again.';
+    message.textContent = uninstalled > 0
+      ? `No installed games were found in your folders. ${uninstalled} uninstalled game${uninstalled === 1 ? ' is' : 's are'} kept in your library: turn on "Show uninstalled" above to see ${uninstalled === 1 ? 'it' : 'them'}.`
+      : 'No games were found in your folders. Check them in Settings, or scan again.';
     button.textContent = 'Scan Games';
   } else {
     button.style.display = 'none';
@@ -835,6 +854,19 @@ function showEmptyState(searchTerm) {
 }
 
 const BADGE_TONES = ['accent', 'info', 'success', 'warning', 'danger', 'muted'];
+
+// The app's own badge, before extensions' badges: games that aren't installed.
+tileBadges.add({
+  id: 'uninstalled',
+  owner: 'app',
+  render: game => (isInstalled(game) ? '' : {
+    text: uninstalledLabel(game),
+    tone: 'muted',
+    title: game.missingReason === 'library-offline'
+      ? `Its library folder can't be reached right now (${game.library})`
+      : 'Not installed any more. Its play time and settings are kept.',
+  }),
+});
 
 /**
  * The badges on a tile or list row, from tileBadges. render(game) returns text,
@@ -892,6 +924,7 @@ function createGameCard(game, badges = tileBadges.list()) {
   `;
 
   if (game.playtime && game.playtime.playingSince) card.classList.add('is-playing');
+  if (!isInstalled(game)) card.classList.add('is-uninstalled');
   if (game.id === modalGameId) card.classList.add('selected');
 
   const cached = coverCache.get(game.id);
@@ -1110,7 +1143,7 @@ function openGameDetail(game) {
   modalGameId = game.id;
   if (!modalSaves || modalSaves.gameId !== game.id) modalSaves = null;
   renderGameDetail(game);
-  loadModalSaves(game);
+  if (isInstalled(game)) loadModalSaves(game);
   extensionsOnGameDetailOpen(game);
   detailPanel.style.display = 'block';
   detailPanel.scrollTop = 0;
@@ -1140,6 +1173,10 @@ function loadModalHeader(game) {
 }
 
 function renderGameDetail(game) {
+  if (!isInstalled(game)) {
+    renderUninstalledGameDetail(game);
+    return;
+  }
   const name = displayName(game);
   const isFav = favorites.has(game.id);
   const isSteam = game.source === 'steam';
@@ -1230,6 +1267,123 @@ function renderGameDetail(game) {
   `;
 }
 
+/** Why a remembered game isn't installed, for its tile badge and panel. */
+function uninstalledLabel(game) {
+  return game.missingReason === 'library-offline' ? 'Offline' : 'Uninstalled';
+}
+
+/**
+ * The panel of a game that isn't installed: no launch, folder, saves or
+ * uninstaller (the main process refuses those anyway), but its play time,
+ * favorites, collections, genres and extension sections that ask for it.
+ */
+function renderUninstalledGameDetail(game) {
+  const name = displayName(game);
+  const isFav = favorites.has(game.id);
+  const isSteam = game.source === 'steam';
+  const offline = game.missingReason === 'library-offline';
+  const lastSeen = game.lastSeen ? new Date(game.lastSeen).toLocaleDateString() : null;
+  const note = offline
+    ? `Its library folder can't be reached right now: ${game.library}. Connect the drive and rescan, and it's back.`
+    : `It wasn't found in ${game.libraryLabel || game.library} at the last scan${lastSeen ? ` (last seen installed on ${lastSeen})` : ''}. Install it again to the same folder and it becomes installed again, with its play time and settings.`;
+
+  modalContent.innerHTML = `
+    <div class="game-detail-header is-uninstalled">
+      <div class="placeholder-bg"><span>▦</span></div>
+      <div class="cover-controls">
+        <button class="cover-btn" data-action="change-cover" title="Use your own image as this game's cover">◩ Change cover</button>
+        ${game.customCover ? '<button class="cover-btn" data-action="reset-cover" title="Go back to the cover the app found">↺ Reset</button>' : ''}
+      </div>
+      <div class="game-detail-overlay">
+        <h2 class="game-detail-title">${escapeHtml(name)}</h2>
+        <span class="game-detail-status not-installed">${offline ? '○ Library offline' : '○ Not installed'}${isSteam ? ' · Steam' : ''}</span>
+      </div>
+    </div>
+
+    <div class="game-detail-body">
+      <div class="game-detail-actions">
+        ${isSteam && game.appid && !offline ? '<button class="action-btn launch" data-action="steam-install" title="Open Steam\'s install dialog for this game">⤓ Install via Steam</button>' : ''}
+        <button class="action-btn secondary" data-action="favorite">${isFav ? '★ Favorited' : '☆ Add to Favorites'}</button>
+        <button class="action-btn secondary" data-action="toggle-hidden" title="${hiddenGames.has(game.id) ? 'Show this game in your library again' : 'Keep this game out of your library views'}">${hiddenGames.has(game.id) ? '● Unhide' : '◌ Hide'}</button>
+        <button class="action-btn danger" data-action="forget-game" title="Delete this game and its play time, collections and edits from the library">✕ Remove from Library</button>
+      </div>
+
+      <p class="setting-hint uninstalled-note">${escapeHtml(note)}</p>
+
+      ${descriptionHTML(game)}
+
+      <div class="game-detail-ext" id="modalExtensions">${extensionDetailSlotHTML(game)}</div>
+
+      <div class="game-detail-stats">
+        <div class="stat-card">
+          <div class="stat-value game-detail-size">${game.folderSize ? formatSize(game.folderSize) : '—'}</div>
+          <div class="stat-label">Last Known Size</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value">${escapeHtml(lastSeen || '—')}</div>
+          <div class="stat-label">Last Seen Installed</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value game-detail-playtime">${escapeHtml(playtimeLabel(game) || '\u2014')}</div>
+          <div class="stat-label">Play Time</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value game-detail-lastplayed">${escapeHtml(lastPlayedLabel(game))}</div>
+          <div class="stat-label">Last Played</div>
+        </div>
+      </div>
+
+      <div class="game-detail-genres" id="modalGenres">${genresRowHTML(game)}</div>
+
+      <div class="game-detail-collections" id="modalCollections">${collectionsRowHTML(game)}</div>
+
+      <div class="game-detail-path" title="${escapeHtml(game.path)}">${escapeHtml(game.path)}</div>
+    </div>
+  `;
+}
+
+async function steamInstall(game) {
+  try {
+    const result = await window.api.steamInstall(game.id);
+    if (!result.success) showNotification(result.error || 'Could not open Steam', 'error');
+    else showNotification('Opened Steam\'s install dialog. Rescan once it has finished installing.', 'info');
+  } catch (err) {
+    console.error('Steam install error:', err);
+    showNotification('Could not open Steam', 'error');
+  }
+}
+
+/** Remove a game that isn't installed from the library for good (the main process asks first). */
+async function forgetGame(game) {
+  let result;
+  try {
+    result = await window.api.forgetGame(game.id);
+  } catch (err) {
+    console.error('Remove from library error:', err);
+    showNotification('Could not remove the game', 'error');
+    return;
+  }
+  if (result.canceled) return;
+  if (!result.success) {
+    showNotification(result.error || 'Could not remove the game', 'error');
+    return;
+  }
+  // The main process deleted its data; drop the page's copies too.
+  allGames = allGames.filter(g => g.id !== game.id);
+  favorites.delete(game.id);
+  hiddenGames.delete(game.id);
+  recentlyPlayed = recentlyPlayed.filter(id => id !== game.id);
+  collections = collections.map(c => ({ ...c, gameIds: c.gameIds.filter(id => id !== game.id) }));
+  delete gameMetadata[game.id];
+  coverCache.delete(game.id);
+  heroCache.delete(game.id);
+  if (modalGameId === game.id) closeModal();
+  populateFilters();
+  renderGames();
+  extensionsOnGamesChanged();
+  showNotification(`Removed ${displayName(game)} from your library`, 'success');
+}
+
 /** A short description suggested by an extension (ctx.metadata), as plain text. */
 function descriptionHTML(game) {
   const suggestion = game.metadataSuggestion;
@@ -1280,6 +1434,12 @@ function handleModalAction(e) {
     }
     case 'uninstall':
       runUninstaller(game);
+      break;
+    case 'steam-install':
+      steamInstall(game);
+      break;
+    case 'forget-game':
+      forgetGame(game);
       break;
     case 'change-cover':
       chooseCover(game);
@@ -1804,6 +1964,29 @@ libraryFilters.add({
   test: (game, value) => game.library === value,
 });
 
+// Uninstalled games are left out of the library unless this is on. Its test
+// keeps every game: libraryGames() does the work, because a toggle filter can
+// only narrow the list. Shown only when there are uninstalled games.
+const UNINSTALLED_FILTER = 'uninstalled';
+libraryFilters.add({
+  id: UNINSTALLED_FILTER,
+  owner: 'app',
+  label: 'Show uninstalled',
+  type: 'toggle',
+  title: 'Also show games that are no longer installed (or whose drive isn\'t connected). They keep their play time, collections and notes.',
+  test: () => true,
+});
+
+/** Show the "Show uninstalled" toggle only when there are uninstalled games, with their count. */
+function updateUninstalledToggle() {
+  const group = document.querySelector(`#filterGroups [data-filter-id="${UNINSTALLED_FILTER}"]`);
+  if (!group) return;
+  const count = allGames.filter(g => !isInstalled(g) && !hiddenGames.has(g.id)).length;
+  group.style.display = count > 0 || showingUninstalled() ? '' : 'none';
+  const button = group.querySelector('.filter-toggle');
+  if (button) button.textContent = `Show uninstalled (${count})`;
+}
+
 function compareText(a, b) {
   return a.localeCompare(b, undefined, { sensitivity: 'base' });
 }
@@ -1881,6 +2064,7 @@ function setupFilterBar() {
     const on = filterValues.get(group.dataset.filterId) !== true;
     filterValues.set(group.dataset.filterId, on);
     button.setAttribute('aria-pressed', String(on));
+    if (group.dataset.filterId === UNINSTALLED_FILTER) populateFilters(); // the genre and folder counts change
     renderGames();
   });
   libraryFilters.onChange(() => {
@@ -1892,7 +2076,8 @@ function setupFilterBar() {
 
 /** Fill each select filter's options (counts change with the games). A value no longer offered goes back to 'all'. */
 function populateFilters() {
-  const games = allGames.filter(g => !hiddenGames.has(g.id));
+  updateUninstalledToggle();
+  const games = libraryGames().filter(g => !hiddenGames.has(g.id));
   for (const filter of libraryFilters.list()) {
     if (filter.type === 'toggle') continue;
     const select = document.querySelector(`#filterGroups [data-filter-id="${CSS.escape(filter.id)}"] select`);
@@ -2059,7 +2244,13 @@ function setupToolbarButtons() {
 // The app's own game menu items (right-click on a tile or list row). Extensions
 // add theirs after these with glm.registerGameMenuItem. label may be a function of the game.
 for (const item of [
-  { id: 'launch', label: 'Launch', when: game => Boolean(game.launchTarget), onClick: game => launchGame(game) },
+  { id: 'launch', label: 'Launch', when: game => isInstalled(game) && Boolean(game.launchTarget), onClick: game => launchGame(game) },
+  {
+    id: 'steam-install',
+    label: 'Install via Steam',
+    when: game => !isInstalled(game) && Boolean(game.appid) && game.missingReason !== 'library-offline',
+    onClick: game => steamInstall(game),
+  },
   { id: 'details', label: 'Show details', onClick: game => openGameDetail(game) },
   {
     id: 'favorite',
@@ -2072,7 +2263,7 @@ for (const item of [
         nowFav ? 'success' : 'info');
     },
   },
-  { id: 'open-folder', label: 'Open folder', onClick: game => openGameFolder(game) },
+  { id: 'open-folder', label: 'Open folder', when: isInstalled, onClick: game => openGameFolder(game) },
   {
     id: 'hide',
     label: game => (hiddenGames.has(game.id) ? 'Unhide' : 'Hide'),
@@ -2081,6 +2272,7 @@ for (const item of [
       if (modalGameId === game.id) applyLibraryButtons(game);
     },
   },
+  { id: 'forget', label: 'Remove from library…', when: game => !isInstalled(game), onClick: game => forgetGame(game) },
 ]) {
   gameMenuItems.add({ ...item, owner: 'app' });
 }
@@ -2157,6 +2349,7 @@ function updateTotalSize() {
   let total = 0;
   let unmeasured = 0;
   for (const g of shownGames) {
+    if (!isInstalled(g)) continue; // takes no space now
     if (g.folderSize > 0) total += g.folderSize;
     else unmeasured++;
   }
@@ -2333,7 +2526,7 @@ async function removeGameFromCollection(collection, game) {
 
 function collectionCount(collection) {
   if (allGames.length === 0) return collection.gameIds.length;
-  const ids = new Set(allGames.filter(g => !hiddenGames.has(g.id)).map(g => g.id));
+  const ids = new Set(libraryGames().filter(g => !hiddenGames.has(g.id)).map(g => g.id));
   return collection.gameIds.filter(id => ids.has(id)).length;
 }
 

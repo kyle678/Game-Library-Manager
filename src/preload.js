@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('api', {
   loadCoverImage: (gameId, kind = 'cover') => ipcRenderer.invoke('load-cover-image', gameId, kind),
   loadExeIcon: (gameId) => ipcRenderer.invoke('load-exe-icon', gameId),
   runUninstaller: (gameId) => ipcRenderer.invoke('run-uninstaller', gameId),
+  steamInstall: (gameId) => ipcRenderer.invoke('steam-install', gameId),
+  forgetGame: (gameId) => ipcRenderer.invoke('forget-game', gameId),
   getAllMetadata: () => ipcRenderer.invoke('get-all-metadata'),
   editGameMetadata: (gameId, metadata) => ipcRenderer.invoke('edit-game-metadata', gameId, metadata),
   // Config management

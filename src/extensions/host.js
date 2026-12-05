@@ -32,7 +32,7 @@ const { EventEmitter } = require('events');
 
 const API_VERSION = 1;
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const EVENTS = ['games-scanned', 'game-launched', 'playing-changed', 'session-ended', 'library-changed', 'app-quit'];
+const EVENTS = ['games-scanned', 'game-launched', 'playing-changed', 'session-ended', 'library-changed', 'game-removed', 'app-quit'];
 const DEACTIVATE_TIMEOUT_MS = 5000;
 const BEFORE_LAUNCH_TIMEOUT_MS = 10000;
 const AFTER_EXIT_TIMEOUT_MS = 2 * 60 * 1000;
@@ -274,7 +274,8 @@ class ExtensionHost {
    * @param {string} opts.bundledDir   folder of bundled extensions
    * @param {string} opts.installedDir folder of installed extensions
    * @param {string} opts.dataDir      parent of each extension's data folder
-   * @param {() => object[]} opts.getGames current game list
+   * @param {(opts?: { includeUninstalled?: boolean }) => object[]} opts.getGames current game list:
+   *   installed games, plus remembered ones that aren't installed (installed: false) when asked
    * @param {() => string[]} [opts.getPlayingIds] ids of games being played right now
    * @param {(channel: string, payload: any) => void} opts.sendToRenderer
    * @param {import('electron').IpcMain} opts.ipcMain
@@ -475,12 +476,17 @@ class ExtensionHost {
         },
       }),
       games: Object.freeze({
-        /** All games from the last scan (read-only copies). */
-        list() {
-          return frozenCopy(host.getGames());
+        /**
+         * Installed games from the last scan (read-only copies). With
+         * { includeUninstalled: true }, also the remembered games that aren't
+         * installed (installed: false).
+         */
+        list(options) {
+          return frozenCopy(host._games(options));
         },
-        get(gameId) {
-          const game = host.getGames().find(g => g.id === gameId);
+        /** One game, or null. Installed games only, unless { includeUninstalled: true }. */
+        get(gameId, options) {
+          const game = host._games(options).find(g => g.id === gameId);
           return game ? frozenCopy(game) : null;
         },
         /** Ids of the games launched from the app that are running right now. */
@@ -655,6 +661,13 @@ class ExtensionHost {
         error: (...args) => console.error(prefix, ...args),
       }),
     });
+  }
+
+  /** Games for ctx.games: installed ones (installed !== false) unless options.includeUninstalled is true. */
+  _games(options) {
+    const includeUninstalled = Boolean(options && options.includeUninstalled === true);
+    const games = this.getGames({ includeUninstalled });
+    return includeUninstalled ? games : games.filter(g => g.installed !== false);
   }
 
   /** Forget cached modules from the extension's folder, so turning it on again loads fresh code. */

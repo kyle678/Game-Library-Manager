@@ -73,6 +73,11 @@ const LAUNCH_ARG = '--launch-game=';
 // Every IPC call that touches the filesystem is validated against this map,
 // so the renderer can only act on games the scanner actually found.
 let gamesById = new Map();
+// Games remembered from earlier scans that this scan didn't find (uninstalled, or
+// on a library folder that can't be reached right now), keyed by game id. They
+// are listed with installed: false but are never in gamesById, so nothing that
+// touches the game's files (launch, open folder, saves, uninstaller) accepts them.
+let missingById = new Map();
 let scanPromise = null;
 let scanGeneration = 0;
 // Folder sizes of non-Steam games are saved between runs (store key 'folderSizes':
@@ -203,16 +208,19 @@ async function scanAllFolders() {
   const config = loadConfig();
   if (config.folders.length === 0) {
     gamesById = new Map();
+    missingById = new Map();
     return { games: [], noFolders: true, missingFolders: [] };
   }
 
   const games = [];
   const missingFolders = [];
+  const unreachable = []; // library folders whose games can't be checked this time
   const seen = new Set();
 
   for (const folder of config.folders) {
     if (!fs.existsSync(folder)) {
       missingFolders.push(folder);
+      unreachable.push(folder);
       continue;
     }
     try {
@@ -229,10 +237,12 @@ async function scanAllFolders() {
       }
     } catch (err) {
       console.error(`Error scanning ${folder}:`, err);
+      unreachable.push(folder);
     }
   }
 
   games.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  for (const game of games) game.installed = true;
 
   // Show saved sizes right away; computeMissingSizes re-checks them in the background.
   const savedSizes = store.get('folderSizes', {});
@@ -247,8 +257,11 @@ async function scanAllFolders() {
     game.playtime = playtime.stats(game.id);
   }
 
+  const missing = rememberGames(games, config.folders, unreachable);
+  for (const game of missing) game.playtime = playtime.stats(game.id);
+
   const customCovers = store.get('customCovers', {});
-  for (const game of games) {
+  for (const game of [...games, ...missing]) {
     game.foundCoverImage = game.coverImage;
     game.foundHeroImage = game.heroImage;
     game.customCover = false;
@@ -257,8 +270,138 @@ async function scanAllFolders() {
   }
 
   gamesById = new Map(games.map(g => [g.id, g]));
-  console.log(`Scanned ${games.length} games from ${config.folders.length} folder(s)`);
-  return { games, noFolders: false, missingFolders };
+  missingById = new Map(missing.map(g => [g.id, g]));
+  console.log(`Scanned ${games.length} games from ${config.folders.length} folder(s); ${missing.length} remembered game(s) not installed`);
+  return { games: [...games, ...missing], noFolders: false, missingFolders };
+}
+
+// -----------------------------------------------------------------
+// Remembered games (installed: false)
+// -----------------------------------------------------------------
+//
+// Every scanned game is remembered in the store ('knownGames': id -> snapshot),
+// so when it is uninstalled it stays in the library, with its play time,
+// favorites, collections and edits, marked as not installed. A snapshot is
+// dropped only when the user removes the game from the library or removes its
+// library folder in Settings.
+//
+// A game is "uninstalled" when its library folder was scanned and the game's
+// folder wasn't found. When the library folder itself can't be reached (an
+// unplugged drive, a network share that's offline, a scan error), its games
+// get missingReason 'library-offline' instead: nothing is known about them
+// this time, and they come back as installed when the drive does.
+
+const KNOWN_GAME_FIELDS = ['name', 'folderName', 'source', 'appid', 'library', 'libraryLabel', 'folderSize',
+  'genres', 'lastPlayed', 'coverImage', 'heroImage', 'launchTarget'];
+
+/** What is remembered of a scanned game. lastSeen: when a scan last found it installed. */
+function gameSnapshot(game, previous) {
+  const snapshot = {};
+  for (const key of KNOWN_GAME_FIELDS) {
+    if (game[key] !== undefined && game[key] !== null) snapshot[key] = game[key];
+  }
+  // Keep the last size measured: a folder game's size is filled in after the scan.
+  if (snapshot.folderSize === undefined && previous && previous.folderSize) snapshot.folderSize = previous.folderSize;
+  snapshot.lastSeen = Date.now();
+  return snapshot;
+}
+
+/** A game object for a remembered game that this scan didn't find. */
+function missingGame(id, snapshot, reason) {
+  const savedSize = (store.get('folderSizes', {})[id] || {}).size;
+  return {
+    id,
+    name: snapshot.name || path.basename(id),
+    folderName: snapshot.folderName || path.basename(id),
+    path: id,
+    source: snapshot.source === 'steam' ? 'steam' : 'folder',
+    appid: snapshot.appid || null,
+    executables: [],
+    coverImage: snapshot.coverImage || null,
+    heroImage: snapshot.heroImage || null,
+    folderSize: snapshot.folderSize || savedSize || null,
+    lastPlayed: snapshot.lastPlayed || null,
+    genres: Array.isArray(snapshot.genres) ? snapshot.genres : [],
+    hasUninstaller: false,
+    uninstallerPath: null,
+    library: snapshot.library,
+    libraryLabel: snapshot.libraryLabel || path.basename(snapshot.library || '') || '',
+    launchTarget: null,
+    installed: false,
+    missingReason: reason,
+    lastSeen: snapshot.lastSeen || null,
+  };
+}
+
+/**
+ * Saves a snapshot of every scanned game and returns the remembered games this
+ * scan didn't find, for library folders that are still configured.
+ */
+function rememberGames(games, folders, unreachable) {
+  const known = store.get('knownGames', {});
+  const installed = new Set();
+  for (const game of games) {
+    installed.add(game.id.toLowerCase());
+    known[game.id] = gameSnapshot(game, known[game.id]);
+  }
+  if (games.length > 0) store.set('knownGames', known);
+
+  const missing = [];
+  for (const [id, snapshot] of Object.entries(known)) {
+    if (installed.has(id.toLowerCase()) || !snapshot || typeof snapshot.library !== 'string') continue;
+    const library = folders.find(f => samePath(f, snapshot.library));
+    if (!library) continue; // its library folder was removed in Settings (dropped there too)
+    const offline = unreachable.some(f => samePath(f, library));
+    missing.push(missingGame(id, snapshot, offline ? 'library-offline' : 'uninstalled'));
+  }
+  missing.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  return missing;
+}
+
+/** Forget the remembered games of library folders that aren't in the list any more. */
+function forgetRemovedLibraries(folders) {
+  const known = store.get('knownGames', {});
+  let removed = 0;
+  for (const [id, snapshot] of Object.entries(known)) {
+    if (!snapshot || typeof snapshot.library !== 'string' || !folders.some(f => samePath(f, snapshot.library))) {
+      delete known[id];
+      removed++;
+    }
+  }
+  if (removed > 0) store.set('knownGames', known);
+  return removed;
+}
+
+/**
+ * Removes a game that isn't installed from the library for good: its snapshot
+ * and everything the app keeps for it (play time, name and genres, cover,
+ * favorites, hidden, recently played, collections, launch choice, save folder).
+ * Save backups on disk are left alone.
+ */
+function forgetGame(id) {
+  const dropKey = (key) => {
+    const all = store.get(key, {});
+    if (all && typeof all === 'object' && id in all) {
+      delete all[id];
+      store.set(key, all);
+    }
+  };
+  for (const key of ['knownGames', 'playtime', 'gamesMetadata', 'launchTargets', 'saveFolders', 'folderSizes']) dropKey(key);
+  const covers = store.get('customCovers', {});
+  if (covers[id]) {
+    fs.rmSync(path.join(coversDir(), covers[id]), { force: true });
+    delete covers[id];
+    store.set('customCovers', covers);
+  }
+  for (const key of ['favorites', 'hiddenGames', 'recentlyPlayed']) {
+    const list = store.get(key, []);
+    if (Array.isArray(list) && list.includes(id)) store.set(key, list.filter(g => g !== id));
+  }
+  const collections = cleanCollections(store.get('collections', []));
+  if (collections.some(c => c.gameIds.includes(id))) {
+    store.set('collections', collections.map(c => ({ ...c, gameIds: c.gameIds.filter(g => g !== id) })));
+  }
+  missingById.delete(id);
 }
 
 /**
@@ -646,8 +789,14 @@ async function backUpSaves(game, { beforeRestore = false, madeBy = null } = {}) 
   }
 }
 
+/** An installed game from the last scan, or null. Use this for anything that touches the game's files. */
 function getGame(gameId) {
   return typeof gameId === 'string' ? gamesById.get(gameId) || null : null;
+}
+
+/** An installed game, or a remembered one that isn't installed (installed: false), or null. */
+function getKnownGame(gameId) {
+  return typeof gameId === 'string' ? gamesById.get(gameId) || missingById.get(gameId) || null : null;
 }
 
 // -----------------------------------------------------------------
@@ -817,6 +966,8 @@ function registerIPCHandlers() {
     const config = loadConfig();
     config.folders = config.folders.filter(f => f !== folderPath);
     saveConfig(config);
+    // Its games aren't kept as "uninstalled": the user took the whole folder out of the library.
+    forgetRemovedLibraries(config.folders);
     return { success: true, folders: config.folders };
   });
 
@@ -834,7 +985,8 @@ function registerIPCHandlers() {
   });
 
   ipcMain.handle('load-cover-image', async (event, gameId, kind = 'cover') => {
-    const game = getGame(gameId);
+    // Remembered games too: Steam keeps its library art after an uninstall, and custom covers are the app's own.
+    const game = getKnownGame(gameId);
     if (!game) return { error: 'Game not found' };
     // A cover or banner suggested by an extension (ctx.metadata) is used unless the user picked their own.
     if (extensions && !game.customCover) {
@@ -843,6 +995,7 @@ function registerIPCHandlers() {
     }
     const imagePath = kind === 'hero' ? game.heroImage : game.coverImage;
     if (!imagePath) return { error: 'No image' };
+    if (!game.installed && !IMAGE_MIME_TYPES[path.extname(imagePath).toLowerCase()]) return { error: 'No image' };
 
     try {
       const buffer = await fs.promises.readFile(imagePath);
@@ -894,12 +1047,41 @@ function registerIPCHandlers() {
     return startDetached(game.uninstallerPath);
   });
 
+  // Steam's install dialog for a Steam game that isn't installed any more.
+  ipcMain.handle('steam-install', async (event, gameId) => {
+    const game = missingById.get(gameId);
+    if (!game || !game.appid || !/^\d+$/.test(String(game.appid))) return { success: false, error: 'Not an uninstalled Steam game' };
+    return openSteamUrl(`steam://install/${game.appid}`);
+  });
+
+  // Remove a game that isn't installed from the library for good (asks first).
+  ipcMain.handle('forget-game', async (event, gameId) => {
+    const game = typeof gameId === 'string' ? missingById.get(gameId) : null;
+    if (!game) return { success: false, error: getGame(gameId) ? 'This game is installed' : 'Game not found' };
+    const name = (store.get('gamesMetadata', {})[game.id] || {}).customName || game.name;
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: 'Remove from Library',
+      message: `Remove "${name}" from your library?`,
+      detail: 'Its play time, favorite, collections, custom name, genres and cover are deleted. '
+        + 'Save backups are kept. If you install it again it comes back as a new game.\n\n' + game.path,
+      buttons: ['Cancel', 'Remove'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response !== 1) return { success: false, canceled: true };
+    forgetGame(game.id);
+    libraryChanged();
+    if (extensions) extensions.emit('game-removed', { id: game.id, name: game.name });
+    return { success: true };
+  });
+
   ipcMain.handle('get-all-metadata', async () => {
     return { metadata: store.get('gamesMetadata', {}) };
   });
 
   ipcMain.handle('edit-game-metadata', async (event, gameId, metadata) => {
-    if (!getGame(gameId) || !metadata || typeof metadata !== 'object') {
+    if (!getKnownGame(gameId) || !metadata || typeof metadata !== 'object') {
       return { success: false, error: 'Invalid metadata' };
     }
     const clean = {};
@@ -1011,6 +1193,7 @@ function registerIPCHandlers() {
 
     backup.applyBackup(store, data);
     saveConfig({ ...loadConfig(), folders: data.folders });
+    forgetRemovedLibraries(data.folders);
     // Running extensions whose data was replaced start again from the imported data.
     if (extensions) {
       await extensions.restart(Object.keys(data.extensionData))
@@ -1025,7 +1208,7 @@ function registerIPCHandlers() {
   });
 
   ipcMain.handle('cover-choose', async (event, gameId) => {
-    const game = getGame(gameId);
+    const game = getKnownGame(gameId); // the cover is saved in the app's own folder
     if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
     const picked = await dialog.showOpenDialog(mainWindow, {
       title: `Choose a Cover for ${game.name}`,
@@ -1050,7 +1233,7 @@ function registerIPCHandlers() {
   });
 
   ipcMain.handle('cover-reset', async (event, gameId) => {
-    const game = getGame(gameId);
+    const game = getKnownGame(gameId);
     if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
     const covers = store.get('customCovers', {});
     if (covers[gameId]) {
@@ -1360,7 +1543,19 @@ async function launchFromShortcut(gameId) {
   const game = getGame(gameId) || [...gamesById.values()].find(g => samePath(g.id, gameId)) || null;
 
   if (!game) {
+    const remembered = missingById.get(gameId) || [...missingById.values()].find(g => samePath(g.id, gameId));
     showMainWindow();
+    if (remembered) {
+      dialog.showMessageBox(mainWindow, {
+        type: 'error',
+        title: 'Game not installed',
+        message: `${remembered.name} is not installed.`,
+        detail: remembered.missingReason === 'library-offline'
+          ? `Its library folder can't be reached right now:\n${remembered.library}\n\nConnect the drive and try again.`
+          : `It's still in your library, marked as uninstalled. Install it again to the same folder to play it from here.\n\n${remembered.path}`,
+      });
+      return;
+    }
     dialog.showMessageBox(mainWindow, {
       type: 'error',
       title: 'Game not found',
@@ -1508,10 +1703,14 @@ function applyAccentIcon() {
 // Extensions (see src/extensions/host.js and extensions/README.md)
 // -----------------------------------------------------------------
 
-/** Games as extensions see them: the scan results plus the user's own name and genres. */
-function gamesForExtensions() {
+/**
+ * Games as extensions see them: the scan results plus the user's own name and
+ * genres. Installed games only, unless includeUninstalled (ctx.games.list({ includeUninstalled: true })).
+ */
+function gamesForExtensions({ includeUninstalled = false } = {}) {
   const metadata = store.get('gamesMetadata', {});
-  return [...gamesById.values()].map((game) => {
+  const games = includeUninstalled ? [...gamesById.values(), ...missingById.values()] : [...gamesById.values()];
+  return games.map((game) => {
     const meta = metadata[game.id] || {};
     return {
       ...game,
@@ -1584,7 +1783,7 @@ let extensionLibrary = null;
 function libraryForExtensions() {
   extensionLibrary = createExtensionLibrary({
     store,
-    getGame,
+    getGame: getKnownGame, // favorites and collections may hold games that aren't installed
     cleanIdList: backup.cleanIdList,
     cleanCollections,
     onChange(state, { fromPage }) {
@@ -1724,7 +1923,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     playtime = new PlaytimeTracker(store, (update) => {
-      const game = gamesById.get(update.id);
+      const game = getKnownGame(update.id);
       if (game) game.playtime = { totalMs: update.totalMs, sessions: update.sessions, lastPlayed: update.lastPlayed, playingSince: update.playingSince };
       sendToRenderer('playtime', update);
       onTrackingChanged();

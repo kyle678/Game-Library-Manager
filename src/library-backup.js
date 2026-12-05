@@ -3,6 +3,8 @@
 // edited names and genres, custom covers, chosen save folders, launch choices,
 // and each extension's saved data (its 'ext:<id>' store key). Which extensions
 // are turned on is not included. (Save file backups themselves are not included.)
+// Also what is remembered of every game ever scanned ('knownGames'), so
+// uninstalled games stay in the library after an import.
 // Caches that are cheap to rebuild (folder sizes) are left out.
 
 const BACKUP_FORMAT = 'game-library-manager-backup';
@@ -144,6 +146,34 @@ function cleanLegacyAiSettings(input) {
   };
 }
 
+function cleanText(input, max) {
+  return typeof input === 'string' && input.length > 0 ? input.slice(0, max) : undefined;
+}
+
+/** What is remembered of a scanned game ('knownGames' in the store; see rememberGames in main.js). */
+function cleanKnownGame(input) {
+  if (!isPlainObject(input)) return undefined;
+  const library = cleanText(input.library, MAX_ID_LENGTH);
+  if (!library) return undefined;
+  const clean = { library };
+  for (const key of ['name', 'folderName', 'libraryLabel']) {
+    const text = cleanText(input[key], 300);
+    if (text) clean[key] = text;
+  }
+  for (const key of ['coverImage', 'heroImage', 'launchTarget']) {
+    const text = cleanText(input[key], MAX_ID_LENGTH);
+    if (text) clean[key] = text;
+  }
+  clean.source = input.source === 'steam' ? 'steam' : 'folder';
+  if ((typeof input.appid === 'string' || typeof input.appid === 'number') && /^\d{1,12}$/.test(String(input.appid))) clean.appid = String(input.appid);
+  for (const key of ['folderSize', 'lastPlayed', 'lastSeen']) {
+    if (nonNegative(input[key]) > 0) clean[key] = input[key];
+  }
+  const genres = cleanGenres(input.genres);
+  if (Array.isArray(genres)) clean.genres = genres;
+  return clean;
+}
+
 /**
  * Extension storage from a backup: { <id>: { ...json } }. Values are plain JSON
  * (they came from JSON.parse); each extension checks its own data when it reads it.
@@ -185,6 +215,7 @@ function createBackup(store, folders, uiSettings, customCovers = {}, extensionId
       gamesMetadata: store.get('gamesMetadata', {}),
       playtime: store.get('playtime', {}),
       launchTargets: store.get('launchTargets', {}),
+      knownGames: store.get('knownGames', {}),
       extensionData,
       customCovers,
       saveFolders: store.get('saveFolders', {}),
@@ -227,6 +258,8 @@ function readBackup(parsed, { cleanCollections }) {
     gamesMetadata: cleanMap(d.gamesMetadata, cleanMetadataEntry),
     playtime: cleanMap(d.playtime, cleanPlaytimeEntry),
     launchTargets: cleanMap(d.launchTargets, cleanLaunchTarget),
+    // null: a backup from before uninstalled games were kept; the current ones stay.
+    knownGames: isPlainObject(d.knownGames) ? cleanMap(d.knownGames, cleanKnownGame) : null,
     extensionData,
     customCovers: cleanMap(d.customCovers, cleanCoverEntry),
     saveFolders: cleanMap(d.saveFolders, cleanSaveFolderList),
@@ -244,6 +277,7 @@ function applyBackup(store, data) {
   store.set('gamesMetadata', data.gamesMetadata);
   store.set('playtime', data.playtime);
   store.set('launchTargets', data.launchTargets);
+  if (data.knownGames) store.set('knownGames', data.knownGames);
   // Only extensions the backup has data for are replaced; others keep theirs.
   for (const [id, extData] of Object.entries(data.extensionData)) store.set(`ext:${id}`, extData);
   store.set('saveFolders', data.saveFolders);

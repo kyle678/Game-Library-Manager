@@ -13,7 +13,7 @@ const EXT_REOPEN_KEY = 'glmReopenSettings';
 const extSettingsSections = new Map(); // section id -> { id, title, render, onOpen, el }
 const extDetailSections = new Map();   // section id -> { id, render, onClick, onChange, onInput }
 const extGenreActions = new Map();     // action id -> { id, render, onClick }
-const extDetailOpenListeners = new Set();
+const extDetailOpenListeners = new Map(); // cb -> { includeUninstalled }
 const extOverlayStack = [];            // open glm overlays, last = top
 const extLoadedAssets = new Set();     // extension ids whose script/styles are in this page
 let extList = [];
@@ -74,9 +74,18 @@ function extDetailSectionHTML(section, game) {
   }
 }
 
+/**
+ * Is this extension contribution for this game? Games that aren't installed get
+ * only the sections, genre buttons, menu items and panel listeners registered
+ * with includeUninstalled: true, so older extensions never see them there.
+ */
+function extWantsGame(entry, game) {
+  return Boolean(game) && (game.installed !== false || entry.includeUninstalled === true);
+}
+
 /** Called by renderGameDetail() in renderer.js. */
 function extensionDetailSlotHTML(game) {
-  return [...extDetailSections.values()].map(s => extDetailSectionHTML(s, game)).join('');
+  return [...extDetailSections.values()].filter(s => extWantsGame(s, game)).map(s => extDetailSectionHTML(s, game)).join('');
 }
 
 function refreshExtensionDetailSlot() {
@@ -93,7 +102,7 @@ function refreshExtensionDetailSlot() {
 /** Called by genresRowHTML() in renderer.js. */
 function extensionGenreActionsHTML(game) {
   const view = glmGameView(game);
-  return [...extGenreActions.values()].map((action) => {
+  return [...extGenreActions.values()].filter(a => extWantsGame(a, game)).map((action) => {
     try {
       const html = action.render(view);
       return html ? `<span class="ext-genre-action" data-ext-genre-action="${escapeHtml(action.id)}">${html}</span>` : '';
@@ -106,7 +115,8 @@ function extensionGenreActionsHTML(game) {
 
 /** Called by openGameDetail() in renderer.js. */
 function extensionsOnGameDetailOpen(game) {
-  for (const listener of extDetailOpenListeners) {
+  for (const [listener, options] of extDetailOpenListeners) {
+    if (!extWantsGame(options, game)) continue;
     try {
       const result = listener(glmGameView(game));
       if (result && typeof result.catch === 'function') result.catch(err => console.error('onGameDetailOpen listener failed:', err));
@@ -122,7 +132,7 @@ function setupExtensionGenreActionEvents() {
     if (!wrapper) return;
     const action = extGenreActions.get(wrapper.dataset.extGenreAction);
     const game = allGames.find(g => g.id === modalGameId);
-    if (!action || typeof action.onClick !== 'function' || !game) return;
+    if (!action || typeof action.onClick !== 'function' || !extWantsGame(action, game)) return;
     try {
       const result = action.onClick(e, glmGameView(game));
       if (result && typeof result.catch === 'function') result.catch(err => extLog(action.id, 'genre action failed:', err));
@@ -140,7 +150,7 @@ function setupExtensionDetailEvents() {
       const section = extDetailSections.get(wrapper.dataset.extSection);
       const handler = section && section[`on${type[0].toUpperCase()}${type.slice(1)}`];
       const game = allGames.find(g => g.id === modalGameId);
-      if (typeof handler !== 'function' || !game) return;
+      if (typeof handler !== 'function' || !extWantsGame(section, game)) return;
       try {
         handler(e, glmGameView(game));
       } catch (err) {
@@ -336,7 +346,7 @@ window.glm = Object.freeze({
       throw new Error('registerGameDetailSection needs { id, render }');
     }
     if (extDetailSections.has(section.id)) throw new Error(`Game detail section "${section.id}" already exists`);
-    extDetailSections.set(section.id, { ...section });
+    extDetailSections.set(section.id, { ...section, includeUninstalled: section.includeUninstalled === true });
     refreshExtensionDetailSlot();
     return glmUnregister(extDetailSections, section.id);
   },
@@ -353,7 +363,7 @@ window.glm = Object.freeze({
       throw new Error('registerGenreAction needs { id, render }');
     }
     if (extGenreActions.has(action.id)) throw new Error(`Genre action "${action.id}" already exists`);
-    extGenreActions.set(action.id, { ...action });
+    extGenreActions.set(action.id, { ...action, includeUninstalled: action.includeUninstalled === true });
     refreshExtensionDetailSlot();
     return glmUnregister(extGenreActions, action.id);
   },
@@ -366,10 +376,13 @@ window.glm = Object.freeze({
   /** Re-render the extension sections and genre buttons of the open game panel (after async data arrives). */
   refreshGameDetail: refreshExtensionDetailSlot,
 
-  /** cb(game) whenever a game's detail panel opens. Returns an unsubscribe function. */
-  onGameDetailOpen(cb) {
+  /**
+   * cb(game) whenever an installed game's detail panel opens (any game's with
+   * { includeUninstalled: true }). Returns an unsubscribe function.
+   */
+  onGameDetailOpen(cb, options) {
     if (typeof cb !== 'function') throw new Error('onGameDetailOpen needs a function');
-    extDetailOpenListeners.add(cb);
+    extDetailOpenListeners.set(cb, { includeUninstalled: Boolean(options && options.includeUninstalled === true) });
     return () => extDetailOpenListeners.delete(cb);
   },
 
@@ -380,11 +393,14 @@ window.glm = Object.freeze({
     showNotification(String(message), ['info', 'success', 'error'].includes(type) ? type : 'info');
   },
   escapeHtml,
-  getGame(id) {
-    return glmGameView(allGames.find(g => g.id === id));
+  /** A game, or null. Installed games only, unless { includeUninstalled: true }. */
+  getGame(id, options) {
+    const game = allGames.find(g => g.id === id);
+    return game && extWantsGame(options || {}, game) ? glmGameView(game) : null;
   },
-  getGames() {
-    return allGames.map(glmGameView);
+  /** Installed games, plus those that aren't installed (installed: false) with { includeUninstalled: true }. */
+  getGames(options) {
+    return allGames.filter(g => extWantsGame(options || {}, g)).map(glmGameView);
   },
   /** Id of the game whose detail panel is open, or null. */
   currentGameId() {
@@ -495,7 +511,7 @@ window.glm = Object.freeze({
    * is shown only when when(game) (optional) is truthy.
    * @returns {() => void} unregister
    */
-  registerGameMenuItem({ id, label, when, onClick } = {}) {
+  registerGameMenuItem({ id, label, when, onClick, includeUninstalled = false } = {}) {
     const owner = glmOwner('Game menu item', id);
     glmFunction(onClick, 'onClick');
     glmFunction(when, 'when', true);
@@ -505,7 +521,9 @@ window.glm = Object.freeze({
       label: typeof label === 'function' ? game => label(glmViewFor(game)) : glmText(label, 60, 'label'),
       onClick: game => onClick(glmGameView(game)),
     };
-    if (when) entry.when = game => when(glmViewFor(game));
+    // Games that aren't installed get the item only with includeUninstalled: true.
+    const forGame = game => game.installed !== false || includeUninstalled === true;
+    entry.when = when ? game => forGame(game) && when(glmViewFor(game)) : forGame;
     return gameMenuItems.add(entry);
   },
 

@@ -246,8 +246,8 @@ few MB at most) and put big data in files under `ctx.dataPath`.
 
 | Member | Description |
 | --- | --- |
-| `ctx.games.list()` | Deep-frozen copies of all games from the last scan (empty before the first scan). |
-| `ctx.games.get(id)` | One game, or `null`. A game's `id` is its folder path. |
+| `ctx.games.list(options?)` | Deep-frozen copies of the **installed** games from the last scan (empty before the first scan). *1.3.0:* with `{ includeUninstalled: true }`, also the [games that aren't installed](#games-that-arent-installed) any more. |
+| `ctx.games.get(id, options?)` | One installed game, or `null`. A game's `id` is its folder path. *1.3.0:* with `{ includeUninstalled: true }`, also a game that isn't installed. |
 | `ctx.games.playing()` | Frozen array of the ids of games started from the app (or a desktop shortcut) that are running right now. Empty when none are. Games started some other way aren't tracked. |
 
 Game fields: `id`, `name` (as scanned), `folderName`, `path`, `source`
@@ -258,6 +258,39 @@ it came from), `launchTarget` (exe path, `'steam'` or `null`), `playtime`
 (`{ totalMs, sessions, lastPlayed, … }`), cover fields, and the user's own edits:
 `customName` (string or `null`) and `customGenres` (array, or `null` when the user
 hasn't set genres by hand). Read only the fields you need; others may change.
+*1.3.0:* `installed` (`true`, or `false` for a game that isn't installed) and,
+for those, `missingReason` and `lastSeen` (see below).
+
+#### Games that aren't installed
+
+*App version 1.3.0 and later.* The app remembers every game a scan has found
+(store key `knownGames`). When a game's folder is no longer found, the game
+stays in the library with `installed: false`, keeping its play time,
+favorites, collections, custom name, genres and cover, and your extension's
+data for it. The user sees it only after turning on **Show uninstalled** in the
+filter bar (off by default), dimmed and labelled. When it's installed again
+to the same folder it's simply installed again (same id). The user can remove
+it from the library for good (**✕ Remove from Library**, with a
+confirmation), which emits [`'game-removed'`](#ctx-reference).
+
+- `missingReason`: `'uninstalled'` when its library folder was scanned and the
+  game's folder wasn't there; `'library-offline'` when the library folder
+  itself couldn't be reached (an unplugged drive, a scan error). Offline games
+  come back as installed once the drive does.
+- `lastSeen`: when a scan last found it installed (ms since 1970), or `null`.
+- `executables` is empty, `launchTarget` is `null`, `folderSize` is the last
+  size known.
+- Games of a library folder the user removes in Settings are forgotten, not kept
+  as uninstalled.
+
+Everything that touches a game's files refuses games that aren't installed:
+launching, **Open folder**, the uninstaller, shortcuts, `ctx.saves` and the
+app's save backups. Existing extensions keep seeing installed games only,
+because `list()`, `get()` and the page's `glm.getGames()` / `glm.getGame()`, game
+panel sections, genre buttons, game menu items and `onGameDetailOpen` leave
+them out unless you ask for them with `includeUninstalled: true`. Opt in only
+where your feature makes sense for a game that isn't there (notes, ratings,
+statistics), and never start or open its files.
 
 **Events**: `ctx.on(event, listener)` subscribes and returns an unsubscribe
 function. Listeners are removed automatically on deactivation. A listener that
@@ -270,6 +303,7 @@ throws or rejects is logged and doesn't affect others.
 | `'playing-changed'` | `{ playing }`: the ids now running, as `ctx.games.playing()` | When a tracked game starts running or exits (only when the set of ids changes). An extension turned on later should also read `ctx.games.playing()` in `activate`. |
 | `'session-ended'` | The game, plus the [after-exit fields](#after-a-game-closes) (`outcome` is always `'played'`) | After a play session long enough to count (30 seconds or more) was added to the game's play time. `game.playtime` already includes it. |
 | `'library-changed'` | `{ favorites, hidden, collections }`, as [`ctx.library`](#ctx-reference) returns them | After favorites, hidden games or collections change: in the app, or through `ctx.library` (yours included). |
+| `'game-removed'` | `{ id, name }` | *1.3.0.* The user removed a game that isn't installed from the library for good. The app has deleted its own data for it; delete yours (e.g. your storage entry for that id). |
 | `'app-quit'` | none | Just before extensions are turned off on quit. |
 
 **IPC with the page script.** Channels are private to the extension: another
@@ -332,7 +366,8 @@ restarts get one handler call when they close; a game launched twice while
 it's already running gets one.
 
 **Save backups**: the app's own save backups (a game's **Saves** section),
-for extensions. Every method checks the game id against the last scan.
+for extensions. Every method checks the game id against the last scan, and
+refuses games that aren't installed.
 
 | Member | Description |
 | --- | --- |
@@ -345,8 +380,8 @@ Backups go to the folder chosen in Settings, as `<game>\<date> auto\`, and the
 user can restore them like any other ("made automatically by an extension").
 
 **Library**: the user's favorites, hidden games and collections. Reads return
-frozen copies of what is saved. Writes check every game id against the last
-scan, save right away, update the window live and emit `'library-changed'`;
+frozen copies of what is saved. Writes check every game id against the games
+the app knows (installed or not, *1.3.0*), save right away, update the window live and emit `'library-changed'`;
 each returns `{ success: true, changed }` (`changed: false` when it was already
 so) or `{ success: false, error }`. They never throw.
 
@@ -517,14 +552,14 @@ if (glm.has && glm.has('registerTileBadge')) {
 | --- | --- |
 | `glm.apiVersion` | `1` |
 | `glm.registerSettingsSection({ id, title, render(el), onOpen?(el) })` | Adds a group to Settings, after **Game Folders** and above **Accent Color**, titled `title`. `render(el)` fills `el` once, when registered. `onOpen(el)` runs each time Settings opens, and right away if Settings is already open. Returns an unregister function. Ids must be unique per page. |
-| `glm.registerGameDetailSection({ id, render(game), onClick?, onChange?, onInput? })` | Adds a section to the game panel, in the slot under the Launch button. `render(game)` returns an HTML string (`''` for nothing) and runs every time the panel renders. `onClick(event, game)`, `onChange(…)` and `onInput(…)` receive those events from inside the section. Returns an unregister function. |
-| `glm.registerGenreAction({ id, render(game), onClick? })` | Adds a button (or any HTML) to the genres row of the game panel, after **✎ Edit genres**. `render(game)` returns an HTML string (`''` for nothing) and runs every time the row renders. `onClick(event, game)` receives clicks inside it. The row isn't re-rendered while the user is editing genres. Returns an unregister function. |
+| `glm.registerGameDetailSection({ id, render(game), onClick?, onChange?, onInput?, includeUninstalled? })` | Adds a section to the game panel, in the slot under the Launch button. `render(game)` returns an HTML string (`''` for nothing) and runs every time the panel renders. `onClick(event, game)`, `onChange(…)` and `onInput(…)` receive those events from inside the section. Shown for games that [aren't installed](#games-that-arent-installed) only with `includeUninstalled: true` (*1.3.0*). Returns an unregister function. |
+| `glm.registerGenreAction({ id, render(game), onClick?, includeUninstalled? })` | Adds a button (or any HTML) to the genres row of the game panel, after **✎ Edit genres**. `render(game)` returns an HTML string (`''` for nothing) and runs every time the row renders. `onClick(event, game)` receives clicks inside it. The row isn't re-rendered while the user is editing genres. `includeUninstalled` as above. Returns an unregister function. |
 | `glm.refreshGameDetail()` | Re-render the open game panel's extension sections and genre-row buttons, e.g. after async data arrives or your state changes. |
-| `glm.onGameDetailOpen(cb)` | `cb(game)` whenever a game's panel opens. Returns an unsubscribe function. |
+| `glm.onGameDetailOpen(cb, options?)` | `cb(game)` whenever an installed game's panel opens; any game's with `{ includeUninstalled: true }` (*1.3.0*). Returns an unsubscribe function. |
 | `glm.openOverlay({ html, className?, onClose? })` | Opens a modal above everything, Settings included, and returns `{ element, body, close() }`. `html` goes into `body`; `className` is added to the inner `.modal`. Closed by its × button, a click on the backdrop, **Escape** (closes only the top overlay, not Settings or the game panel under it) or `close()`. `onClose` runs once, however it was closed. |
 | `glm.notify(message, type?)` | Shows a toast. `type` is `'info'` (default), `'success'` or `'error'`. |
 | `glm.escapeHtml(value)` | Escapes text for HTML. Use it for every value you put into `render` output or `innerHTML`. |
-| `glm.getGame(id)` / `glm.getGames()` | Frozen (shallow) copies of games as the page knows them: the fields listed under [`ctx.games`](#ctx-reference) plus `displayName` and `genreSuggestion`. |
+| `glm.getGame(id, options?)` / `glm.getGames(options?)` | Frozen (shallow) copies of installed games as the page knows them: the fields listed under [`ctx.games`](#ctx-reference) plus `displayName` and `genreSuggestion`. With `{ includeUninstalled: true }` (*1.3.0*), also games that aren't installed. |
 | `glm.currentGameId()` | Id of the game whose panel is open, or `null`. |
 | `glm.displayName(game)` | The name the app shows for a game: the user's custom name, else the scanned name. |
 | `glm.effectiveGenres(game)` | The genres the app shows for a game (hand-edited, else Steam, else suggested). |
@@ -587,11 +622,17 @@ callbacks don't pay for a copy each call.
 | `registerFilter({ id, label, type: 'toggle', title?, test(game, true) })` | An on/off button in the filter bar. While it's on, `test(game, true)` must return `true` to keep a game. |
 | `registerTileBadge({ id, render(game) })` | A small label on grid tiles (over the top-left of the cover) and list rows (after the name). `render` returns text, `{ text, title?, tone? }`, or nothing (`''`, `null`, `undefined`, `false`) for no badge. **Text only**: it's escaped, and cut to 24 characters. `tone` is `'accent'` (default), `'info'`, `'success'`, `'warning'`, `'danger'` or `'muted'`; `title` is the tooltip. A tile shows at most 4 badges, in registration order. |
 | `registerToolbarButton({ id, title, icon, onClick(event), isActive?() })` | A button in the header, before the grid/list buttons. `icon` is short text (a symbol or emoji; the first 4 characters are shown), `title` its tooltip. If `isActive` is given, the button shows pressed while it returns `true`; it's checked after each click and on `glm.refreshLibrary()`. |
-| `registerGameMenuItem({ id, label, when?(game), onClick(game) })` | An item in the menu that opens when a tile or list row is right-clicked, after the app's items (Launch, Show details, Add to / Remove from favorites, Open folder, Hide / Unhide) and a separator. `label` is a string or `(game) => string` (at most 60 characters shown); the item is left out when `when(game)` returns something falsy. |
+| `registerGameMenuItem({ id, label, when?(game), onClick(game), includeUninstalled? })` | An item in the menu that opens when a tile or list row is right-clicked, after the app's items (Launch, Show details, Add to / Remove from favorites, Open folder, Hide / Unhide; for games that aren't installed, Install via Steam and Remove from library) and a separator. `label` is a string or `(game) => string` (at most 60 characters shown); the item is left out when `when(game)` returns something falsy, and for games that [aren't installed](#games-that-arent-installed) unless `includeUninstalled: true` (*1.3.0*). |
 
 Filters are combined: a game is shown only if it passes every filter that's on,
 the search and the current view. **✕ Clear filters** turns all of them off,
 extensions' included.
+
+*1.3.0:* games that [aren't installed](#games-that-arent-installed) are in the
+library only while the app's **Show uninstalled** filter is on. Then your sort,
+filter and badge callbacks get them too (check `game.installed` if it
+matters); filter `options(games)` gets them as well. The app's own
+"Uninstalled" / "Offline" badge comes before extensions' badges.
 
 ```js
 (() => {
@@ -704,7 +745,9 @@ again. Combine with `enableIfLegacy` if the feature had an on/off setting.
 
 **Library export and import** (Settings → Library Data):
 
-- Export includes the storage (`ext:<id>`) of every extension found in either
+- Export includes what the app remembers of every game (`knownGames`, so
+  uninstalled games survive an import; a backup made before 1.3.0 leaves the
+  current ones alone), and the storage (`ext:<id>`) of every extension found in either
   folder, on or not, under `extensionData`. Not included: which extensions are
   on, files in `ctx.dataPath`, and storage left behind by extensions that are no
   longer in either folder.
