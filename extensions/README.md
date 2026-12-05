@@ -1026,3 +1026,23 @@ the name in the member list).
   Discord" checkbox with a field for the name Discord shows for that game.
 - Shows: `playing-changed` with no launch hooks, a long-lived connection to
   another local program that is opened and closed on demand.
+
+### `backlog-status/`: Backlog Status
+
+Mark games as Backlog, Playing, Beaten or Dropped (or nothing), including games
+that aren't installed any more.
+
+- `main.js`: the statuses in storage (`statuses`: game id → `{ status, at }`)
+  and one setting (`settings.autoPlaying`: launching a Backlog game marks it
+  Playing, on by default, from `'game-launched'`). Checks ids with
+  `ctx.games.get(id, { includeUninstalled: true })`; drops a game's status on
+  `'game-removed'`; tells the page about changes it made itself with
+  `ctx.ipc.send('changed')`.
+- `renderer.js`: status buttons in the game panel, a "Set status…" item in the
+  right-click menu that opens a small picker (`glm.openOverlay`), a tile badge,
+  a Status filter with counts (including "No status"), a Status sort (Playing,
+  Backlog, Beaten, Dropped, then none) and a Settings section with the setting
+  and counts. All of them opt in to games that aren't installed.
+- Shows: every library registry together behind `glm.has` checks,
+  `includeUninstalled`, `'game-removed'`, keeping page data in a `Map` so badge,
+  filter and sort callbacks are plain lookups.

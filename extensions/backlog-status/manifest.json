@@ -1,0 +1,10 @@
+{
+  "id": "backlog-status",
+  "name": "Backlog Status",
+  "version": "1.0.0",
+  "description": "Mark games as Backlog, Playing, Beaten or Dropped, from the game panel or the right-click menu. Shows the status on tiles, with a filter and a sort.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}
