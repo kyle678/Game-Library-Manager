@@ -285,3 +285,11 @@
   margin: 10px 0;
   border-left: 3px solid var(--accent);
 }
+
+.gs-wake-list {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+  font-size: 12px;
+  color: var(--text-secondary, inherit);
+}
+.gs-wake-list li { margin: 3px 0; }

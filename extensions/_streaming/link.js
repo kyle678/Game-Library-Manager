@@ -10,7 +10,8 @@
  *   identity: { deviceId }                       this PC's random id
  *   settings: { hosting, name, port, allowOutside, allowInput, quality, ...extra }
  *   clients:  [{ deviceId, name, pairedAt, lastSeen, lastAddress }]   PCs paired to connect to this one
- *   hosts:    [{ deviceId, name, address, port, pairedAt, lastConnected }] PCs this one connects to
+ *   hosts:    [{ deviceId, name, address, port, pairedAt, lastConnected, wake }] PCs this one connects to
+ *             (wake: { mac, address, netmask, wifi }, the host's network card, to wake it, see wake.js)
  * The pairing secrets are kept apart, in ctx.dataPath\pairing-secrets.json
  * ("client:<id>" / "host:<id>"), so they're never in library exports, and are
  * sealed with Electron's safeStorage (Windows DPAPI) when Windows offers it.
@@ -27,6 +28,7 @@ const path = require('path');
 const { clientHandshake, serverHandshake } = require('./secure-channel');
 const network = require('./network');
 const { HostSession, StreamWindow } = require('./streams');
+const wake = require('./wake');
 
 const PIN_TTL_MS = 2 * 60 * 1000;
 const PIN_TRIES = 3;
@@ -37,6 +39,9 @@ const CONNECT_TIMEOUT_MS = 8000;
 const QUALITY_MODES = ['auto', 'high', 'medium', 'low'];
 const FPS_CAPS = [30, 60, 120];
 const PRIORITIES = ['latency', 'balanced', 'quality'];
+const WAKE_WAIT_MS = 2 * 60 * 1000;   // how long a client waits for a host it woke
+const WAKE_RETRY_MS = 4000;
+const WAKE_RESEND_AT_MS = [10000, 30000, 60000];
 
 /**
  * @param {object} o
@@ -78,6 +83,7 @@ function createLink(o) {
   let hostSession = null; // host side: the stream being sent
   let streamWindow = null; // client side: the stream being watched
   let stateTimer = null;
+  const waking = new Map(); // client side: host deviceId -> promise of wakeHost()
 
   // ---------- storage ----------
 
@@ -219,6 +225,8 @@ function createLink(o) {
         pairedAt: h.pairedAt || null, lastConnected: h.lastConnected || null,
         connected: Boolean(remotes.get(h.deviceId) && remotes.get(h.deviceId).channel),
         usable: Boolean(getSecret(`host:${h.deviceId}`)),
+        canWake: Boolean(wake.cleanWake(h.wake)),
+        waking: waking.has(h.deviceId),
       })),
       streaming: hostSession ? {
         title: hostSession.title, to: hostSession.channel.peer.name, state: hostSession.state, since: hostSession.startedAt,
@@ -270,6 +278,11 @@ function createLink(o) {
     ipFailures.set(address, entry);
   }
 
+  const lockedMessage = () => `${deviceName()} is locked. Sign in on it, or let it skip sign-in after sleep: on ${deviceName()}, Settings → Accounts → Sign-in options → "If you've been away, when should Windows require you to sign in again?" → Never.`;
+
+  /** Keep this PC awake while a paired PC is connected (it may have just woken it). */
+  const updateAwake = () => wake.stayAwake(service, active && sessions.size > 0);
+
   const ownsSession = (channel, sessionId) => hostSession && hostSession.channel === channel && hostSession.id === sessionId;
 
   function attachSession(channel) {
@@ -285,6 +298,8 @@ function createLink(o) {
       return true;
     });
     channel.handle('stream-start', (arg, opts) => startHostSession(channel, arg, opts));
+    // How to wake this PC later, and whether it's locked now.
+    channel.handle('wake-info', () => ({ wake: wake.wakeAddress(channel.localAddress), locked: wake.isLocked(), lockedMessage: lockedMessage() }));
     channel.handle('stream-quality', (sessionId, mode, opts) => {
       if (!ownsSession(channel, sessionId)) return false;
       hostSession.setQuality(String(mode), opts);
@@ -310,16 +325,20 @@ function createLink(o) {
     if (o.serve) o.serve(channel);
     channel.on('close', () => {
       sessions.delete(channel);
+      updateAwake();
       if (hostSession && hostSession.channel === channel) hostSession.end('The other PC disconnected');
       if (active) updateClient(deviceId, { lastSeen: Date.now() });
       pushState();
     });
     ctx.log.info(`${channel.peer.name} connected from ${channel.remoteAddress}`);
+    updateAwake();
     pushState();
   }
 
   /** A paired client asked to start a stream. */
   async function startHostSession(channel, arg, opts) {
+    // Nothing can be shown or played behind Windows' sign-in screen: say so instead of starting a game.
+    if (wake.isLocked()) throw new Error(lockedMessage());
     const target = await o.stream.target(channel, arg, opts);
     if (hostSession) {
       if (hostSession.channel !== channel) throw new Error(`${deviceName()} is already streaming to ${hostSession.channel.peer.name}`);
@@ -427,6 +446,7 @@ function createLink(o) {
     server = null;
     for (const channel of [...sessions]) channel.close('Hosting turned off');
     hostStatus = { listening: false, port: null, error: null };
+    updateAwake();
     pushState();
   }
 
@@ -537,6 +557,7 @@ function createLink(o) {
       pairedAt: Date.now(), lastConnected: Date.now(),
     });
     adoptRemote(hostId, channel);
+    learnWake(hostId, channel);
     return { hostId, name: channel.peer.name };
   }
 
@@ -573,6 +594,7 @@ function createLink(o) {
       }
       updateHost(hostId, { lastConnected: Date.now(), name: cleanName(channel.peer.name) || saved.name });
       adoptRemote(hostId, channel);
+      learnWake(hostId, channel);
       return channel;
     })();
     remotes.set(hostId, { connecting });
@@ -582,6 +604,71 @@ function createLink(o) {
       if (remotes.get(hostId) && remotes.get(hostId).connecting === connecting) remotes.delete(hostId);
       throw err;
     }
+  }
+
+  /** Ask a host how to wake it later (hosts before this version don't know: ignored). */
+  async function learnWake(hostId, channel) {
+    try {
+      const info = await channel.request('wake-info');
+      const w = wake.cleanWake(info && info.wake);
+      if (w && active) {
+        updateHost(hostId, { wake: w });
+        pushState();
+      }
+      return info || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Wake a sleeping host with a magic packet, then wait until it answers:
+   * { name, alreadyAwake, locked, lockedMessage }. Throws if it doesn't wake.
+   */
+  function wakeHost(hostId) {
+    if (waking.has(hostId)) return waking.get(hostId);
+    const run = (async () => {
+      const saved = hosts().find(h => h.deviceId === hostId);
+      if (!saved) throw new Error('That PC is not paired');
+      const info = wake.cleanWake(saved.wake);
+      if (!info) throw new Error(`This PC can't wake ${saved.name} yet: connect to it once while it's awake, so it can learn how.`);
+      const existing = remotes.get(hostId);
+      if (existing && existing.channel && !existing.channel.closed) {
+        const now = await learnWake(hostId, existing.channel);
+        return { name: saved.name, alreadyAwake: true, locked: Boolean(now && now.locked), lockedMessage: now && now.lockedMessage };
+      }
+      const started = Date.now();
+      await wake.sendMagicPacket(info);
+      ctx.log.info(`Sent a wake message to ${saved.name} (${info.mac})`);
+      const resends = [...WAKE_RESEND_AT_MS];
+      let lastErr = null;
+      while (active && Date.now() - started < WAKE_WAIT_MS) {
+        try {
+          const channel = await remote(hostId);
+          const now = await learnWake(hostId, channel);
+          return { name: saved.name, alreadyAwake: false, locked: Boolean(now && now.locked), lockedMessage: now && now.lockedMessage };
+        } catch (err) {
+          if (err.code && err.code !== 'failed') throw err; // it answered and refused
+          lastErr = err;
+        }
+        if (resends.length && Date.now() - started >= resends[0]) {
+          resends.shift();
+          wake.sendMagicPacket(info).catch(() => {});
+        }
+        await new Promise(r => setTimeout(r, WAKE_RETRY_MS));
+      }
+      const sameNetwork = info.address && network.localNetworks().some(n => n.broadcast === wake.broadcastOf(info));
+      throw new Error(`${saved.name} didn't wake up${lastErr ? ` (${lastErr.message})` : ''}. ${sameNetwork
+        ? 'Check that it is asleep, not shut down, and that waking is set up on it (its Settings section for this extension says what it needs).'
+        : 'Waking only works from the same home network as that PC.'}`);
+    })();
+    waking.set(hostId, run);
+    pushState();
+    run.finally(() => {
+      waking.delete(hostId);
+      pushState();
+    }).catch(() => {});
+    return run;
   }
 
   async function forgetHost(hostId) {
@@ -703,6 +790,8 @@ function createLink(o) {
     ctx.ipc.handle('pair', (address, pin) => pair(address, pin));
     ctx.ipc.handle('forget-host', async (hostId) => { await forgetHost(String(hostId)); return state(); });
     ctx.ipc.handle('disconnect', () => { disconnectAll(); return true; });
+    ctx.ipc.handle('wake', hostId => wakeHost(String(hostId)));
+    ctx.ipc.handle('wake-check', () => wake.checkHost());
     ctx.ipc.handle('stop-hosting-stream', () => {
       if (hostSession) hostSession.end(`Stopped on ${deviceName()}`, { local: true });
       return state();
@@ -717,6 +806,7 @@ function createLink(o) {
     clearTimeout(stateTimer);
     stateTimer = null;
     active = false;
+    updateAwake();
   }
 
   return {
@@ -727,6 +817,7 @@ function createLink(o) {
     settings,
     deviceName,
     remote,
+    wakeHost,
     watch,
     sessions,
     get hostSession() { return hostSession; },

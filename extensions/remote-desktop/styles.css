@@ -203,3 +203,11 @@
   background: var(--bg-tertiary);
   border-left: 3px solid #e0a030;
 }
+
+.rd-wake-list {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.rd-wake-list li { margin: 3px 0; }

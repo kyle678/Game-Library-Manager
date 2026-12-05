@@ -97,6 +97,7 @@
         <div id="rdStreaming"></div>
         <div id="rdPairing" class="rd-pairing"></div>
         <div id="rdClients"></div>
+        <div id="rdWake"></div>
       </div>
       <div class="rd-block">
         <h4 class="rd-heading">Use another PC's desktop</h4>
@@ -164,6 +165,33 @@
     el.querySelector('#rdPort').addEventListener('change', e => save({ port: Number(e.target.value) }));
     el.addEventListener('click', onSettingsClick);
     fillSettings();
+    checkWake();
+  }
+
+  // Can this PC be woken by the PCs paired to it? Asked once per Settings visit (it runs powercfg).
+  async function checkWake() {
+    const box = settingsEl && settingsEl.querySelector('#rdWake');
+    if (!box) return;
+    const head = '<div class="rd-subheading">Waking this PC from sleep</div>';
+    box.innerHTML = `${head}<p class="setting-hint">Checking…</p>`;
+    let check;
+    try {
+      check = await call('wake-check');
+    } catch (err) {
+      box.innerHTML = `${head}<p class="setting-hint error">${escapeHtml(errorText(err))}</p>`;
+      return;
+    }
+    const lines = [];
+    if (check.canWake) {
+      lines.push('<p class="setting-hint ok">Paired PCs on your home network can wake this PC from sleep (not when it is shut down).</p>');
+    } else {
+      lines.push('<p class="setting-hint">Paired PCs can&rsquo;t wake this PC from sleep yet:</p>');
+      lines.push(`<ul class="rd-wake-list">${check.problems.map(p => `<li>${escapeHtml(p)}</li>`).join('')}</ul>`);
+    }
+    if (check.signInOnWake) {
+      lines.push('<p class="setting-hint">Windows asks for sign-in when this PC wakes, and the sign-in screen can&rsquo;t be shown or used from another PC. To use it right after waking it, set Settings → Accounts → Sign-in options → "If you&rsquo;ve been away, when should Windows require you to sign in again?" to Never. Anyone at this PC then gets in without signing in after sleep.</p>');
+    }
+    box.innerHTML = head + lines.join('');
   }
 
   async function save(patch) {
@@ -330,6 +358,24 @@
       render();
     }
 
+    async function wake(hostId) {
+      displays.set(hostId, { waking: true });
+      render();
+      try {
+        const result = await call('wake', hostId);
+        if (result.locked) {
+          displays.set(hostId, { error: result.lockedMessage || `${result.name} is awake but locked: sign in on it first.`, locked: true });
+          render();
+          return;
+        }
+      } catch (err) {
+        displays.set(hostId, { error: errorText(err) });
+        render();
+        return;
+      }
+      loadDisplays(hostId);
+    }
+
     async function loadDisplays(hostId) {
       displays.set(hostId, { loading: true });
       render();
@@ -346,7 +392,14 @@
       const d = displays.get(hostId);
       if (!d) return '';
       if (d.loading) return '<p class="setting-hint">Connecting…</p>';
-      if (d.error) return `<p class="setting-hint error">${escapeHtml(d.error)}</p>`;
+      if (d.waking) return '<p class="setting-hint">Waking it… This can take a minute.</p>';
+      if (d.error) {
+        const host = current && current.hosts.find(h => h.deviceId === hostId);
+        const canWake = Boolean(host && host.canWake && !d.locked);
+        return `<p class="setting-hint error">${escapeHtml(d.error)}</p>${canWake ? `
+          <p class="setting-hint">If ${escapeHtml(host.name)} is asleep, wake it from here.</p>
+          <div class="backup-row"><button type="button" class="action-btn secondary small" data-rd-act="wake" data-id="${escapeHtml(hostId)}">Wake ${escapeHtml(host.name)}</button></div>` : ''}`;
+      }
       if (!d.list.length) return '<p class="setting-hint">No displays.</p>';
       return `<div class="rd-displays">${d.list.map(s => `
         <button type="button" class="primary-btn rd-display-btn" data-rd-act="watch" data-id="${escapeHtml(hostId)}" data-display="${escapeHtml(s.id)}">
@@ -434,6 +487,7 @@
       else if (act === 'pair') { pairFor = btn.dataset.id; message = null; render(); }
       else if (act === 'pair-cancel') { pairFor = null; render(); }
       else if (act === 'connect') loadDisplays(btn.dataset.id);
+      else if (act === 'wake') wake(btn.dataset.id);
       else if (act === 'watch') {
         try {
           await call('watch', btn.dataset.id, btn.dataset.display);

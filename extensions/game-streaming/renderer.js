@@ -99,6 +99,7 @@
         <div id="gsClosing"></div>
         <div id="gsPairing" class="gs-pairing"></div>
         <div id="gsClients"></div>
+        <div id="gsWake"></div>
       </div>
       <div class="gs-block">
         <h4 class="gs-heading">Client: play games from another PC</h4>
@@ -156,6 +157,22 @@
     el.querySelector('#gsPort').addEventListener('change', e => save({ port: Number(e.target.value) }));
     el.addEventListener('click', onSettingsClick);
     fillSettings();
+    checkWake();
+  }
+
+  // Can this PC be woken by the PCs paired to it? Asked once per Settings visit (it runs powercfg).
+  async function checkWake() {
+    const box = settingsEl && settingsEl.querySelector('#gsWake');
+    if (!box) return;
+    box.innerHTML = '<div class="gs-subheading">Waking this PC from sleep</div><p class="setting-hint">Checking…</p>';
+    let check;
+    try {
+      check = await call('wake-check');
+    } catch (err) {
+      box.innerHTML = `<div class="gs-subheading">Waking this PC from sleep</div><p class="setting-hint error">${escapeHtml(errorText(err))}</p>`;
+      return;
+    }
+    box.innerHTML = wakeCheckHtml(check);
   }
 
   async function save(patch) {
@@ -300,6 +317,20 @@
           </span>
           <button type="button" class="action-btn secondary small" data-gs="forget" data-id="${escapeHtml(h.deviceId)}" data-name="${escapeHtml(h.name)}">Forget</button>
         </div>`).join('')}` : '';
+  }
+
+  function wakeCheckHtml(check) {
+    const lines = [];
+    if (check.canWake) {
+      lines.push('<p class="setting-hint ok">Paired PCs on your home network can wake this PC from sleep (not when it is shut down) and start a game.</p>');
+    } else {
+      lines.push('<p class="setting-hint">Paired PCs can&rsquo;t wake this PC from sleep yet:</p>');
+      lines.push(`<ul class="gs-wake-list">${check.problems.map(p => `<li>${escapeHtml(p)}</li>`).join('')}</ul>`);
+    }
+    if (check.signInOnWake) {
+      lines.push('<p class="setting-hint">Windows asks for sign-in when this PC wakes, and nothing can be streamed behind the sign-in screen. To play right after waking it, set Settings → Accounts → Sign-in options → "If you&rsquo;ve been away, when should Windows require you to sign in again?" to Never. Anyone at this PC then gets in without signing in after sleep.</p>');
+    }
+    return `<div class="gs-subheading">Waking this PC from sleep</div>${lines.join('')}`;
   }
 
   // ===================================
@@ -475,9 +506,19 @@
           <h2>${escapeHtml(view.hostName)}</h2>
           ${view.games ? `<input type="search" class="gs-search" placeholder="Search ${view.games.length} games" value="${escapeHtml(view.filter)}" aria-label="Search">` : ''}
         </div>`;
+      const host = current && current.hosts.find(h => h.deviceId === view.hostId);
+      if (view.waking) {
+        root.innerHTML = `${header}<p class="setting-hint">Waking ${escapeHtml(view.hostName)}… This can take a minute.</p>`;
+        return;
+      }
       if (view.error) {
+        const canWake = Boolean(host && host.canWake);
         root.innerHTML = `${header}<p class="setting-hint error">${escapeHtml(view.error)}</p>
-          <div class="backup-row"><button type="button" class="action-btn secondary small" data-gs-act="retry">Try again</button></div>`;
+          ${canWake ? `<p class="setting-hint">If ${escapeHtml(view.hostName)} is asleep, wake it from here.</p>` : ''}
+          <div class="backup-row">
+            ${canWake ? `<button type="button" class="primary-btn" data-gs-act="wake">Wake ${escapeHtml(view.hostName)}</button>` : ''}
+            <button type="button" class="action-btn secondary small" data-gs-act="retry">Try again</button>
+          </div>`;
         return;
       }
       if (!view.games) {
@@ -485,6 +526,7 @@
         return;
       }
       root.innerHTML = `${header}
+        ${view.notice ? `<p class="setting-hint">${escapeHtml(view.notice)}</p>` : ''}
         <div class="gs-lib">
           <div class="gs-grid" role="list"></div>
           <aside class="gs-detail"></aside>
@@ -580,6 +622,30 @@
 
     // ---------- streaming ----------
 
+    /** Wake the host this library is for, then open its library. */
+    async function wake() {
+      const { hostId } = view;
+      view.waking = true;
+      view.error = null;
+      render();
+      let result;
+      try {
+        result = await call('wake', hostId);
+      } catch (err) {
+        if (view.hostId !== hostId) return;
+        view.waking = false;
+        view.error = errorText(err);
+        render();
+        return;
+      }
+      if (view.hostId !== hostId) return;
+      await openLibrary(hostId);
+      if (view.hostId === hostId && result.locked) {
+        view.notice = result.lockedMessage || `${result.name} is awake but locked: sign in on it to stream.`;
+        render();
+      }
+    }
+
     async function watch(hostId, gameId) {
       try {
         await call('watch', hostId, gameId);
@@ -613,6 +679,7 @@
       else if (act === 'open') openLibrary(btn.dataset.id);
       else if (act === 'back') { view = { name: 'hosts' }; message = null; render(); }
       else if (act === 'retry') openLibrary(view.hostId);
+      else if (act === 'wake') wake();
       else if (act === 'stream') watch(view.hostId, view.selected);
     });
     root.addEventListener('submit', (e) => {

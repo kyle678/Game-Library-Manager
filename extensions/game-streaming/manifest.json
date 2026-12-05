@@ -1,8 +1,8 @@
 {
   "id": "game-streaming",
   "name": "Game Streaming",
-  "version": "0.6.4",
-  "description": "Stream games from another PC that runs Game Library Manager: pair the two, browse its library and play a game from it in a window with your keyboard, mouse and controller (controllers need ViGEmBus on the host). The quality follows the connection.",
+  "version": "0.7.0",
+  "description": "Stream games from another PC that runs Game Library Manager: pair the two, browse its library and play a game from it in a window with your keyboard, mouse and controller (controllers need ViGEmBus on the host). The quality follows the connection, and a sleeping PC can be woken on your home network.",
   "apiVersion": 1,
   "main": "main.js",
   "renderer": "renderer.js",

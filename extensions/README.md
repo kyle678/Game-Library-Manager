@@ -1179,8 +1179,9 @@ off in the game's panel.
 
 Finds covers on [SteamGridDB](https://www.steamgriddb.com) for games that have
 none (no Steam library art, no image in the game folder, no cover the user
-chose), with the user's own free API key. The user can pick another cover, or
-remove it, from the game's panel or its right-click menu.
+chose), with the user's own free API key. When SteamGridDB has none for a
+game, it uses the game's own cover from Steam's store (1.2.0). The user can
+pick another cover, or remove it, from the game's panel or its right-click menu.
 
 - `sgdb.js`: the SteamGridDB client. API calls run one at a time, at least 1.1
   seconds apart (30 seconds after a "slow down" answer), each with a 20-second
@@ -1188,16 +1189,34 @@ remove it, from the game's panel or its right-click menu.
   waiting its turn. Images are downloaded only from `steamgriddb.com` hosts over
   https, at most 2 MB (the limit for suggested images), and must really be
   PNG, JPEG or WebP. The key is sent to the API only, never to the image CDN.
+- `names.js`: folder names turned into names worth searching for, tried in
+  order: the name as it is; CamelCase split ("FalloutNewVegas"); a few series
+  abbreviations as the first word expanded ("MGS V", "TLoZ"); " - " as ": ";
+  "GOTY" as "Game of the Year"; edition words dropped; then the subtitle and
+  the title alone. `bestMatch()` takes the same name, else (8+ letters) the
+  shortest result containing it; a title or subtitle on its own only matches
+  a longer name, never a game of just that name. Demos, soundtracks, DLC and
+  the like are skipped unless the name asks for them.
+- `steam.js`: Steam's store, no key: `storesearch` for names, then
+  `IStoreBrowseService/GetItems` with assets for the games among the results
+  (store item type 0) and their library cover (`library_capsule_2x`, 600×900).
+  Calls run one at a time, 0.4 seconds apart (a minute after a "slow down").
+  Images come only from `*.steamstatic.com` over https, at most 2 MB, JPEG or
+  PNG.
 - `main.js`:
   - The key is kept in `ctx.dataPath\api-key`, encrypted with Electron's
     `safeStorage` when Windows offers it, and never in `ctx.storage`, so it
     isn't in library exports. **Save key** checks it with one API call first.
   - Lookups: by Steam app id first (`/games/steam/<appid>`), else by name
-    (`/search/autocomplete`, an exact name match preferred). Then the best of
-    the portrait covers (600×900 and similar) that downloads cleanly is saved
-    to `ctx.dataPath\covers` and suggested with `ctx.metadata.suggest`.
-  - Remembered in storage: `covers` (file, SteamGridDB game and cover ids),
-    `misses` (no match; tried again after a week or on **Look again**) and
+    (`/search/autocomplete` for each of `names.js`'s names until one matches).
+    Then the best of the portrait covers (600×900 and similar) that downloads
+    cleanly is saved to `ctx.dataPath\covers` and suggested with
+    `ctx.metadata.suggest`. When no SteamGridDB game matches, or it has no
+    portrait covers, Steam's store cover is used (by app id, else by the same
+    names); failing that, SteamGridDB's first answer for the name as it is.
+  - Remembered in storage: `covers` (file, and SteamGridDB game and cover ids
+    or `source: 'Steam'` and the app id), `misses` (no match; tried again after
+    a week, on **Look again**, or once when `lookupVersion` goes up) and
     `off` (covers the user removed; never looked up again). At start, saved
     covers are suggested from disk without any network call. Failed lookups
     are retried after an hour. A key SteamGridDB stops accepting stops the
@@ -1230,7 +1249,8 @@ shared with [Remote Desktop](#remote-desktop-remote-desktop); pairings saved
 by 0.5.0 still work. 0.6.0 adds the stream window's menu, a frame rate cap
 (30, 60 or 120 fps), a choice of what Automatic quality aims for, Stop the
 game from the client, faster steps down on severe trouble, and less work in
-the stream window (see the Streaming notes below).*
+the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
+(see **Waking a sleeping host** below).*
 
 - Files: `main.js` (the library, covers, which game may be streamed, closing
   unwatched games), `renderer.js`, `styles.css`. The rest is in
@@ -1238,7 +1258,7 @@ the stream window (see the Streaming notes below).*
   connecting, one stream each way: what both extensions share in the main
   process, made per extension with `createLink()`), `secure-channel.js`,
   `network.js`, `streams.js`, `input.js`, `input-helper.cs`, `adapt.js`,
-  `capture.*`, `player.*`, `window-preload.js`.
+  `wake.js`, `capture.*`, `player.*`, `window-preload.js`.
 
 - Uses `ctx.games.launch` and `ctx.games.image` (added for it in 1.5.0).
 - `secure-channel.js`: the connection between the two PCs, with no extra
@@ -1510,6 +1530,34 @@ the stream window (see the Streaming notes below).*
     Programs are looked for every second. If Windows can't record a program,
     its sound is left out and the client is told; the PC's sound is never
     sent instead. Silenced with the picture while the game isn't in front.
+- **Waking a sleeping host** (`wake.js`, 0.7.0; Remote Desktop 0.3.0 too):
+  - The host tells each client that connects (`'wake-info'`) the MAC address,
+    IPv4 address and netmask of the network card the client reached it on
+    (none for a VPN tunnel), and whether it's locked; the client keeps it with
+    the paired host (`hosts[].wake`).
+  - When the host can't be reached, the client's browser (Remote Desktop: its
+    connect window) offers **Wake *PC***: a magic packet (6 × `FF`, then the
+    MAC 16 times) to UDP ports 9 and 7 at the host network's broadcast
+    address, each of the client's own networks' broadcast addresses and
+    255.255.255.255, again after 10, 30 and 60 s. It tries to connect every
+    4 s for up to 2 minutes. Only from the same home network: broadcasts
+    don't cross routers.
+  - The host keeps itself awake (`powerSaveBlocker` 'prevent-app-suspension')
+    while a paired PC is connected, so Windows doesn't put a PC that a magic
+    packet woke back to sleep after 2 minutes.
+  - **Locked**: nothing can capture or click Windows' sign-in screen, so while
+    the host is locked (`powerMonitor.getSystemIdleState` says `locked`)
+    `'stream-start'` is refused with how to fix it (sign in, or Settings →
+    Accounts → Sign-in options → "If you've been away…" → Never), and a wake
+    that finds it locked says so. Nothing tries to unlock it.
+  - The host's Settings section checks whether it can be woken
+    (`checkHost()`: its connected physical cards from `Get-NetAdapter`,
+    against `powercfg /devicequery wake_armed` and `wake_programmable`, and
+    `CONSOLELOCK` from `powercfg /qh`) and says what's missing: Wi-Fi, a
+    driver without Wake on Magic Packet, Device Manager's "Allow this device
+    to wake the computer", the BIOS setting, sign-in on wake.
+  - Phones can't wake the PC: Phone Streaming's page comes from the PC
+    itself, and browsers can't send a magic packet.
 - **Closing a game no one watches**: when a game's stream ends because the
   client stopped watching or the connection was lost (not when it's stopped
   on the host), the host waits 10 minutes. If the game isn't streamed again
@@ -1539,7 +1587,8 @@ that both run the app. Game Streaming stays games-only on purpose; this is the
 separate, deliberate way to reach the rest of a PC. *Version 0.1.0, tested on
 one PC (both ends). 0.2.0 has the shared engine's stream-window menu, frame
 rate cap and quality priority (see Game Streaming); its menu has no Stop the
-game, and Disconnect ends the sharing.*
+game, and Disconnect ends the sharing. 0.3.0 wakes a sleeping host, as Game
+Streaming 0.7.0 does.*
 
 - Built on `extensions/_streaming/` (see Game Streaming for the connection,
   pairing, video, sound, quality and input): `main.js` only adds the displays

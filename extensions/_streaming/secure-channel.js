@@ -147,6 +147,7 @@ class SecureChannel extends EventEmitter {
     this.handlers = new Map();
     this.lastSeen = Date.now();
     this.remoteAddress = socket.remoteAddress;
+    this.localAddress = socket.localAddress;
 
     reader.limit = MAX_FRAME_BYTES;
     reader.onFrame = (frame) => this._receive(frame);
