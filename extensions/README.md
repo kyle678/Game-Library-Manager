@@ -679,7 +679,10 @@ the name in the member list).
   No dependencies, no network and no Discord login. The activity is tied to the
   app's pid, and Discord drops it when the pipe closes.
 - `main.js`: settings (`settings`), games kept off Discord (`hidden`) and
-  per-game names to show instead of the app's (`names`) in storage. Follows `playing-changed` and shows the most recently started game
+  per-game names to show instead of the app's (`names`) in storage. An optional
+  global message (two lines) is shown the whole time the app is open, timed
+  from app start; while a game runs it either stays (timed from the game's
+  start) or gives way to the game, as the user chooses. Follows `playing-changed` and shows the most recently started game
   that isn't hidden, with its start time from `game.playtime.playingSince`,
   Steam header art for Steam games and optionally the total playtime. Connects
   only while there's something to show, tries again every 15 seconds if Discord
@@ -687,7 +690,7 @@ the name in the member list).
   `deactivate()`, which clears the activity. If Discord rejects
   `status_display_type` it tries once without it.
 - `renderer.js`: the Settings section (application ID with setup steps, display
-  options, connection status, "↻ Connect") and, in the game panel, a "Show on
+  options, connection status, "↻ Connect", the global message) and, in the game panel, a "Show on
   Discord" checkbox with a field for the name Discord shows for that game.
 - Shows: `playing-changed` with no launch hooks, a long-lived connection to
   another local program that is opened and closed on demand.

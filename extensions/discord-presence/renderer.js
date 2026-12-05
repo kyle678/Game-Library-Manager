@@ -28,7 +28,7 @@
   // ===================================
 
   const OPTIONS = [
-    ['nameInStatus', 'Show the game\'s name in the member list ("Playing <game>")'],
+    ['nameInStatus', 'Show the game\'s name (or your message) in the member list ("Playing <game>")'],
     ['showElapsed', 'Show how long you\'ve been playing'],
     ['showCover', 'Show cover art (Steam games)'],
     ['showPlaytime', 'Show your total playtime for the game'],
@@ -44,6 +44,22 @@
           <button class="secondary-btn field-btn" id="dpRetry" type="button">↻ Connect</button>
         </div>
         <p class="setting-hint" id="dpStatus"></p>
+        <div class="dp-global">
+          <label class="toggle-row">
+            <input type="checkbox" id="dpGlobal">
+            <span>Show my own message while the app is open</span>
+          </label>
+          <div class="dp-global-fields" id="dpGlobalFields">
+            <input type="text" id="dpGlobalText" maxlength="128" spellcheck="false"
+              placeholder="Message, e.g. Playing something good" aria-label="Discord message">
+            <input type="text" id="dpGlobalState" maxlength="128" spellcheck="false"
+              placeholder="Second line (optional)" aria-label="Discord message, second line">
+            <select id="dpGlobalDuring" aria-label="While a game is running">
+              <option value="message">While a game is running: keep showing this message</option>
+              <option value="game">While a game is running: show the game instead</option>
+            </select>
+          </div>
+        </div>
         <details id="dpHelp">
           <summary class="setting-hint">How to get an application ID</summary>
           <ol class="setting-hint dp-steps">
@@ -65,6 +81,18 @@
     el.querySelectorAll('[data-dp-option]').forEach((box) => {
       box.addEventListener('change', () => save({ [box.dataset.dpOption]: box.checked }));
     });
+    el.querySelector('#dpGlobal').addEventListener('change', (e) => {
+      updateGlobalFields();
+      save({ globalEnabled: e.target.checked });
+      if (e.target.checked && !el.querySelector('#dpGlobalText').value.trim()) el.querySelector('#dpGlobalText').focus();
+    });
+    el.querySelector('#dpGlobalText').addEventListener('change', (e) => save({ globalText: e.target.value }));
+    el.querySelector('#dpGlobalState').addEventListener('change', (e) => save({ globalState: e.target.value }));
+    el.querySelector('#dpGlobalDuring').addEventListener('change', (e) => save({ globalDuringGames: e.target.value }));
+  }
+
+  function updateGlobalFields() {
+    body.querySelector('#dpGlobalFields').classList.toggle('disabled', !body.querySelector('#dpGlobal').checked);
   }
 
   async function fillSettings() {
@@ -77,6 +105,11 @@
     }
     body.querySelector('#dpClientId').value = settings.clientId;
     body.querySelectorAll('[data-dp-option]').forEach((box) => { box.checked = settings[box.dataset.dpOption]; });
+    body.querySelector('#dpGlobal').checked = settings.globalEnabled;
+    body.querySelector('#dpGlobalText').value = settings.globalText;
+    body.querySelector('#dpGlobalState').value = settings.globalState;
+    body.querySelector('#dpGlobalDuring').value = settings.globalDuringGames;
+    updateGlobalFields();
     body.querySelector('#dpHelp').open = !settings.clientId;
     updateStatusView();
   }
@@ -90,7 +123,9 @@
         return ['ok', status.game ? `Showing ${status.game} on Discord${who}` : `Connected to Discord${who}`];
       }
       case 'error': return ['error', status.error || 'Couldn\'t reach Discord'];
-      default: return ['', 'Ready. Your game shows on Discord while it runs.'];
+      default:
+        if (settings && settings.globalEnabled && !settings.globalText) return ['', 'Type a message to show it on Discord.'];
+        return ['', 'Ready. Your game shows on Discord while it runs.'];
     }
   }
 
@@ -117,6 +152,7 @@
     const hadId = settings && settings.clientId;
     settings = result.settings;
     if ('clientId' in patch && !hadId && settings.clientId) glm.notify('Discord Rich Presence is set up', 'success');
+    updateStatusView();
     glm.refreshGameDetail();
   }
 
@@ -139,6 +175,9 @@
 
   function sectionHTML(game) {
     if (!settings || !settings.clientId) return '';
+    if (settings.globalEnabled && settings.globalText && settings.globalDuringGames === 'message') {
+      return `<p class="setting-hint dp-global-note">Discord shows your message "${escapeHtml(settings.globalText)}" for every game. Change it in Settings → Discord Rich Presence.</p>`;
+    }
     const show = !hidden.has(game.id);
     const toggle = `
       <label class="dp-toggle" title="Show this game as your Discord activity while it runs.">

@@ -11,8 +11,13 @@
  * the game's name goes in the line under it, so users make their own free
  * application (named e.g. "a game") at https://discord.com/developers/applications.
  *
+ * A global message can also be shown the whole time the app is open, the same
+ * for every game: either in place of the game's name, or only while no game
+ * is running.
+ *
  * Saved in the extension's storage:
- *   'settings': { clientId, showElapsed, showCover, showPlaytime, nameInStatus }
+ *   'settings': { clientId, showElapsed, showCover, showPlaytime, nameInStatus,
+ *                 globalEnabled, globalText, globalState, globalDuringGames }
  *   'hidden':   gameId -> true, for games never shown on Discord
  *   'names':    gameId -> the name to show on Discord instead of the app's
  */
@@ -26,7 +31,12 @@ const DEFAULTS = {
   showCover: true,
   showPlaytime: false,
   nameInStatus: true,
+  globalEnabled: false,
+  globalText: '',
+  globalState: '',
+  globalDuringGames: 'message', // 'message': keep it while a game runs; 'game': show the game
 };
+const TEXT_MAX = 128;
 const RETRY_MS = 15000;
 
 let ctx = null;
@@ -54,7 +64,23 @@ function settings() {
     showCover: bool('showCover'),
     showPlaytime: bool('showPlaytime'),
     nameInStatus: bool('nameInStatus'),
+    globalEnabled: bool('globalEnabled'),
+    globalText: text(s.globalText),
+    globalState: text(s.globalState),
+    globalDuringGames: s.globalDuringGames === 'game' ? 'game' : 'message',
   };
+}
+
+function text(value) {
+  return typeof value === 'string' ? value.trim().slice(0, TEXT_MAX) : '';
+}
+
+/** When the app started, for the global message's timer. */
+const appStart = Date.now() - Math.round(process.uptime() * 1000);
+
+/** The global message is on and has something to say. */
+function globalOn(s) {
+  return s.globalEnabled && Boolean(s.globalText);
 }
 
 function hidden() {
@@ -127,6 +153,30 @@ function buildActivity(game, s) {
   return activity;
 }
 
+/** The global message; `game` (if any) is running and only sets the timer. */
+function buildGlobalActivity(s, game) {
+  const activity = { type: 0, details: field(s.globalText) };
+  if (s.globalState) activity.state = field(s.globalState);
+  if (s.showElapsed) {
+    const start = game
+      ? (game.playtime && game.playtime.playingSince) || firstSeen.get(game.id) || Date.now()
+      : appStart;
+    activity.timestamps = { start };
+  }
+  if (s.nameInStatus && !noStatusType) activity.status_display_type = 2;
+  return activity;
+}
+
+/** What to show now: { activity(), label, gameId } or null for nothing. */
+function target(s) {
+  const game = gameToShow();
+  if (globalOn(s) && (!game || s.globalDuringGames === 'message')) {
+    return { build: () => buildGlobalActivity(s, game), label: s.globalText, gameId: null, global: true };
+  }
+  if (game) return { build: () => buildActivity(game, s), label: displayName(game), gameId: game.id, global: false };
+  return null;
+}
+
 function disconnect() {
   clearTimeout(retryTimer);
   retryTimer = null;
@@ -188,9 +238,9 @@ async function connect(clientId) {
 async function apply() {
   if (!ctx) return;
   const s = settings();
-  const game = gameToShow();
+  const show = target(s);
 
-  if (!game || !s.clientId) {
+  if (!show || !s.clientId) {
     disconnect();
     setStatus(s.clientId ? { state: 'idle' } : { state: 'setup' });
     return;
@@ -202,7 +252,7 @@ async function apply() {
   }
   if (!client || !client.connected) return;
 
-  let activity = buildActivity(game, s);
+  let activity = show.build();
   const json = JSON.stringify(activity);
   if (json === shown) return;
   try {
@@ -213,7 +263,7 @@ async function apply() {
       // Older Discord builds reject fields they don't know; try once without it.
       noStatusType = true;
       ctx.log.warn('Discord rejected status_display_type; showing the application name instead:', err.message);
-      activity = buildActivity(game, s);
+      activity = show.build();
       try {
         await client.setActivity(activity);
       } catch (err2) {
@@ -226,7 +276,7 @@ async function apply() {
     }
   }
   shown = JSON.stringify(activity);
-  setStatus({ ...status, state: 'connected', game: displayName(game), gameId: game.id });
+  setStatus({ ...status, state: 'connected', game: show.label, gameId: show.gameId, global: show.global });
 }
 
 /** Runs apply() one at a time, so connects and activity changes never overlap. */
@@ -259,8 +309,14 @@ function saveSettings(input) {
     return { success: false, error: 'An application ID is a long number, like 1234567890123456789.' };
   }
   const next = { ...current, clientId };
-  for (const key of ['showElapsed', 'showCover', 'showPlaytime', 'nameInStatus']) {
+  for (const key of ['showElapsed', 'showCover', 'showPlaytime', 'nameInStatus', 'globalEnabled']) {
     if (typeof input[key] === 'boolean') next[key] = input[key];
+  }
+  for (const key of ['globalText', 'globalState']) {
+    if (typeof input[key] === 'string') next[key] = text(input[key]);
+  }
+  if (input.globalDuringGames === 'message' || input.globalDuringGames === 'game') {
+    next.globalDuringGames = input.globalDuringGames;
   }
   ctx.storage.set('settings', next);
   if (next.clientId !== current.clientId || next.nameInStatus !== current.nameInStatus) noStatusType = false;
