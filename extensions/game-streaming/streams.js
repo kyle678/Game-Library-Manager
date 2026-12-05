@@ -9,8 +9,9 @@
  * host to start, and relays signaling between the window and the host.
  *
  * Over the SecureChannel:
- *   client -> host requests: 'stream-start' (gameId | null) -> { sessionId, title }
+ *   client -> host requests: 'stream-start' (gameId | null, { quality }) -> { sessionId, title }
  *                            'signal' (sessionId, msg), 'stream-stop' (sessionId)
+ *                            'stream-quality' (sessionId, mode): auto | high | medium | low
  *   host -> client pushes:   'signal' { sessionId, msg }, 'stream-ended' { sessionId, reason }
  * Signal messages: offer / answer / candidate (WebRTC), and stats / state from the host.
  *
@@ -30,8 +31,10 @@ const PRELOAD = path.join(__dirname, 'window-preload.js');
 const CONNECT_TIMEOUT_MS = 30000;
 const DISCONNECTED_GRACE_MS = 10000;
 
-// Fixed quality for now: up to 1080p, 60 fps, 20 Mbit/s.
+// The most a stream sends; adapt.js picks a step at or below it.
 const VIDEO = { maxHeight: 1080, fps: 60, bitrate: 20000000 };
+const QUALITY_MODES = new Set(['auto', 'high', 'medium', 'low']);
+const cleanMode = mode => (QUALITY_MODES.has(mode) ? mode : 'auto');
 
 function windowPrefs(partition) {
   return {
@@ -71,14 +74,16 @@ class HostSession {
    * @param {object} opts.channel  the client's SecureChannel
    * @param {object|null} opts.game the game to launch, or null for the desktop
    * @param {boolean} opts.allowInput let the client use this PC's keyboard and mouse
+   * @param {string} [opts.quality] auto | high | medium | low
    * @param {(session: HostSession, reason: string, local: boolean) => void} opts.onEnd
    *        local: stopped on this PC (not by the client or a lost connection)
    */
-  constructor({ ctx, channel, game, allowInput, onEnd }) {
+  constructor({ ctx, channel, game, allowInput, quality, onEnd }) {
     this.ctx = ctx;
     this.channel = channel;
     this.game = game;
     this.allowInput = allowInput;
+    this.quality = cleanMode(quality);
     this.input = null;
     this.onEnd = onEnd;
     this.id = crypto.randomBytes(8).toString('hex');
@@ -123,7 +128,7 @@ class HostSession {
     if (!msg || typeof msg !== 'object' || this.ended) return;
     switch (msg.type) {
       case 'ready':
-        this._toCapture({ type: 'init', ...source, ...VIDEO, input: Boolean(this.input) });
+        this._toCapture({ type: 'init', ...source, ...VIDEO, mode: this.quality, input: Boolean(this.input) });
         break;
       case 'input':
         if (this.input) this.input.send(msg.e);
@@ -163,6 +168,11 @@ class HostSession {
 
   _toCapture(msg) {
     if (this.win && !this.win.isDestroyed()) this.win.webContents.send('gs', msg);
+  }
+
+  setQuality(mode) {
+    this.quality = cleanMode(mode);
+    this._toCapture({ type: 'quality', mode: this.quality });
   }
 
   /** A signal from the client: only an answer or ICE candidates. */
@@ -215,10 +225,12 @@ class StreamWindow {
    * @param {() => Promise<object>} opts.getChannel  an open channel to the host
    * @param {string|null} opts.gameId
    * @param {string} opts.title
+   * @param {string} opts.quality auto | high | medium | low
    * @param {(w: StreamWindow) => void} opts.onClosed
    */
-  constructor({ ctx, hostId, hostName, getChannel, gameId, title, onClosed }) {
+  constructor({ ctx, hostId, hostName, getChannel, gameId, title, quality, onClosed }) {
     Object.assign(this, { ctx, hostId, hostName, getChannel, gameId, title, onClosed });
+    this.quality = cleanMode(quality);
     this.sessionId = null;
     this.channel = null;
     this.closed = false;
@@ -251,7 +263,7 @@ class StreamWindow {
     try {
       this.channel = await this.getChannel();
       this._toPlayer({ type: 'status', text: `Asking ${this.hostName} to start ${this.title}…` });
-      const result = await this.channel.request('stream-start', this.gameId);
+      const result = await this.channel.request('stream-start', this.gameId, { quality: this.quality });
       if (this.closed) {
         this.channel.request('stream-stop', result.sessionId).catch(() => {});
         return;
@@ -272,10 +284,14 @@ class StreamWindow {
     if (!msg || typeof msg !== 'object' || this.closed) return;
     if (msg.type === 'ready') {
       this.ready = true;
-      this._toPlayer({ type: 'init', title: this.title, hostName: this.hostName });
+      this._toPlayer({ type: 'init', title: this.title, hostName: this.hostName, quality: this.quality });
       this._begin();
     } else if ((msg.type === 'answer' || msg.type === 'candidate') && this.sessionId && this.channel) {
       this.channel.request('signal', this.sessionId, msg).catch(() => {});
+    } else if (msg.type === 'quality' && this.sessionId && this.channel) {
+      this.quality = cleanMode(msg.mode);
+      this.channel.request('stream-quality', this.sessionId, this.quality)
+        .catch(() => this._toPlayer({ type: 'notice', text: `${this.hostName} can't change the quality during a stream (older version)` }));
     }
   }
 

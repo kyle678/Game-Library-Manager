@@ -1216,9 +1216,9 @@ remove it, from the game's panel or its right-click menu.
 
 Pairs two PCs that both run the app, so one (the client) can browse the
 other's (the host's) library, start a game there and watch it with its sound.
-*Version 0.3.2 has three of four steps: pairing and browsing, launching and
-streaming at a fixed quality, then the client's keyboard, mouse and
-controllers. Adaptive quality is still to come.*
+*Version 0.4.0 has all four planned steps: pairing and browsing, launching
+and streaming, the client's keyboard, mouse and controllers, and quality that
+adapts to the connection. Tested on one PC (both ends); not yet between two.*
 
 - Uses `ctx.games.launch` and `ctx.games.image` (added for it in 1.5.0).
 - `secure-channel.js`: the connection between the two PCs, with no extra
@@ -1273,12 +1273,39 @@ controllers. Adaptive quality is still to come.*
     directly between the two PCs (no STUN or TURN servers: same network). The
     host accepts only an answer and candidates from the client that started
     the session.
-  - Fixed quality for now: up to 1080p (scaled down with
-    `scaleResolutionDownBy`), 60 fps, 20 Mbit/s, H.264 first (on the graphics
-    card where Windows offers it, Media Foundation), else VP8; the track is
-    marked `contentHint = 'motion'` and keeps its frame rate before its
-    resolution. The answer gets `x-google-start-bitrate` hints so the picture
-    is sharp within a second or two instead of ramping up over many.
+  - At most 1080p (scaled down with `scaleResolutionDownBy`), 60 fps,
+    20 Mbit/s, H.264 first (on the graphics card where Windows offers it,
+    Media Foundation), else VP8; the track is marked `contentHint = 'motion'`
+    and keeps its frame rate before its resolution. The answer gets
+    `x-google-start-bitrate` hints so the picture is sharp within a second or
+    two instead of ramping up over many.
+  - **Quality** (`adapt.js`, in the capture window, also loadable
+    in Node for tests): a ladder of 9 steps from 360p 30 fps 1 Mbit/s to
+    1080p 60 fps 20 Mbit/s, lowering resolution before frame rate. Once a
+    second it reads the host's stats (round trip and losses from the
+    client's receiver reports, the bandwidth estimate, what limits the
+    encoder) and the client's own (frames shown, buffer, freezes; sent back
+    on a `feedback` data channel), and applies a step with `setParameters`.
+    Trouble two seconds running steps down one; an encoder held back by
+    bandwidth while using most of the estimate jumps to a step that fits.
+    It steps up after 10 s without trouble; trouble within 15 s of a step up
+    doubles that wait (up to 2 minutes). Not judged as trouble: the client's
+    buffer and freezes for 6 s after a change and in the first seconds, or
+    while a still screen sends few frames (Chromium counts those as
+    freezes); a low estimate while little is sent. On one PC with a moving
+    test picture it settled at 720p 60 fps with 10-50 ms of buffering and
+    tried 900p at growing intervals.
+  - **Modes**: Settings → Client → **Stream quality**: Automatic (default),
+    High (1080p), Medium (720p), Low (540p), sent with `'stream-start'`.
+    Ctrl+Alt+Shift+Q in the stream window cycles them for that stream
+    (`'stream-quality'`). The stats overlay shows the step, why, and the
+    bandwidth estimate.
+  - **Sound**: Opus in stereo at up to 128 kbit/s with in-band error
+    correction (`stereo`, `sprop-stereo`, `maxaveragebitrate`, `useinbandfec`
+    in both offer and answer); WebRTC's default is mono, tuned for speech.
+    Windows loopback capture comes without echo cancellation, gain control or
+    noise suppression (checked and logged). The overlay shows the codec,
+    channels, bitrate and buffer.
   - Latency: the client asks for no playout delay (`playoutDelayHint = 0`),
     the host offers the `playout-delay` RTP header extension (measured on one
     PC: about 45 ms of buffering with it, about 100 ms without), and the sound
@@ -1290,13 +1317,15 @@ controllers. Adaptive quality is still to come.*
     the extension turns off.
   - The stream window: double-click or F11 for full screen,
     Ctrl+Alt+Shift+S for stats (resolution, frame rate, bitrate, codec,
-    buffer, decode time, round trip, losses, and the host's encoder and what
-    limits it), Ctrl+Alt+Shift+M to mute. Closing it stops the stream on the
+    buffer, decode time, round trip, losses, sound, the quality step, and
+    the host's encoder and what limits it), Ctrl+Alt+Shift+Q for the quality
+    mode, Ctrl+Alt+Shift+M to mute. Closing it stops the stream on the
     host. The host shows a toast and a "Streaming *X* to *Y* · Stop" line in
     Settings.
   - An older host answers `'stream-start'` with "Unknown request"; the client
     says the host needs updating (or restarting) instead.
-  - Not yet: choosing the display, adaptive quality, controller rumble.
+  - Not yet: choosing the display, controller rumble, muting the host's own
+    speakers during a stream.
 - **Keyboard and mouse** (`input.js`, `input-helper.cs`):
   - Clicking the picture takes control: the mouse is locked to the window
     (`requestPointerLock` with `unadjustedMovement`, so the host's own mouse
@@ -1347,7 +1376,7 @@ controllers. Adaptive quality is still to come.*
   when it will close, with **Keep it running**; **Close a streamed game when
   no one has watched it for 10 minutes** (on by default) turns it off.
 - `renderer.js`: the Settings section (hosting, PC name, port, outside
-  connections, input, closing unwatched games, the PIN with a countdown, the lists of paired PCs) and a
+  connections, input, closing unwatched games, stream quality, the PIN with a countdown, the lists of paired PCs) and a
   toolbar button (**📡**) that opens the browser. The browser is an overlay
   with paired PCs, PCs found on the network, pairing by PIN or by address,
   and the host's library as a grid of covers (loaded a few at a time, as they

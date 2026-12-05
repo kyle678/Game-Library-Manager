@@ -3,7 +3,8 @@
 // the PC's sound, sends them to the client over WebRTC, and reports encoder
 // stats. Signaling goes through main.js (window.gsBridge), which relays it
 // over the paired, encrypted connection. The client's keyboard and mouse
-// arrive on data channels and are passed to main.js.
+// arrive on data channels and are passed to main.js. adapt.js picks the
+// resolution, frame rate and bitrate as the connection changes.
 // ===================================
 (() => {
   const bridge = window.gsBridge;
@@ -14,6 +15,9 @@
   let statsTimer = null;
   let last = null;
   let statsFailed = false;
+  let quality = null;       // GsAdapt.QualityController
+  let sourceHeight = 0;
+  let feedback = null;      // the client's latest view of the stream
 
   const send = msg => bridge.send(msg);
   const fail = (err) => send({ type: 'error', message: String((err && err.message) || err) });
@@ -98,16 +102,45 @@
     return out.join('\r\n');
   }
 
+  /** Encoding settings for a quality step: never above the configured maximums. */
+  function encodingFor(step) {
+    const height = Math.min(step.height, config.maxHeight);
+    return {
+      maxBitrate: Math.min(step.kbps * 1000, config.bitrate),
+      maxFramerate: Math.min(step.fps, config.fps),
+      scaleResolutionDownBy: Math.max(1, sourceHeight / height),
+    };
+  }
+
+  /**
+   * Game sound in stereo at up to 128 kbit/s: WebRTC's Opus defaults to mono
+   * at a rate tuned for speech. Set on both the offer and the client's answer
+   * (the sender follows the answer, the receiver the offer).
+   */
+  function withStereoSound(sdp) {
+    const opus = /^a=rtpmap:(\d+) opus\/48000\/2/m.exec(sdp);
+    if (!opus) return sdp;
+    const fmtp = new RegExp(`^(a=fmtp:${opus[1]} .*)$`, 'm');
+    return sdp.replace(fmtp, (line) => {
+      const params = new Map(line.slice(line.indexOf(' ') + 1).split(';').map(p => p.split('=')));
+      params.set('stereo', '1');
+      params.set('sprop-stereo', '1');
+      params.set('maxaveragebitrate', '128000');
+      params.set('useinbandfec', '1');
+      return `a=fmtp:${opus[1]} ${[...params].map(([k, v]) => `${k}=${v}`).join(';')}`;
+    });
+  }
+
   async function applyEncoding() {
     if (!videoSender) return;
     const params = videoSender.getParameters();
     if (!params.encodings || !params.encodings.length) params.encodings = [{}];
-    params.encodings[0].maxBitrate = config.bitrate;
-    params.encodings[0].maxFramerate = config.fps;
-    params.encodings[0].scaleResolutionDownBy = config.scale;
+    Object.assign(params.encodings[0], encodingFor(quality.current()));
     params.degradationPreference = 'maintain-framerate';
     await videoSender.setParameters(params);
   }
+
+  const applyQuietly = () => applyEncoding().catch(err => send({ type: 'log', message: `setParameters: ${err.message}` }));
 
   /**
    * The client's keyboard and mouse. Two channels: mouse moves may be lost
@@ -132,6 +165,19 @@
     }
   }
 
+  /** The client's own view of the stream, once a second (see player.js). */
+  function openFeedbackChannel() {
+    const channel = pc.createDataChannel('feedback', { ordered: false, maxRetransmits: 0 });
+    channel.onmessage = (e) => {
+      if (typeof e.data !== 'string' || e.data.length > 500) return;
+      try {
+        const f = JSON.parse(e.data);
+        const num = v => (Number.isFinite(v) ? v : 0);
+        feedback = { fps: num(f.fps), jitterMs: num(f.jitterMs), freezes: num(f.freezes), at: performance.now() };
+      } catch { /* ignore */ }
+    };
+  }
+
   async function start(cfg) {
     config = cfg;
     stream = await capture(cfg);
@@ -139,33 +185,36 @@
     if (!videoTrack) throw new Error('The screen could not be captured');
     videoTrack.contentHint = 'motion';
     const settings = videoTrack.getSettings();
-    // Scale down to at most cfg.maxHeight lines (1080 by default).
-    config.scale = Math.max(1, (settings.height || cfg.height) / cfg.maxHeight);
+    sourceHeight = settings.height || cfg.height;
+    quality = new window.GsAdapt.QualityController(cfg.mode);
 
     pc = new RTCPeerConnection({ iceServers: [] }); // same network: direct connection only
     const transceiver = pc.addTransceiver(videoTrack, {
       direction: 'sendonly',
       streams: [new MediaStream([videoTrack])],
-      sendEncodings: [{ maxBitrate: config.bitrate, maxFramerate: config.fps, scaleResolutionDownBy: config.scale }],
+      sendEncodings: [encodingFor(quality.current())],
     });
     videoSender = transceiver.sender;
     preferCodecs(transceiver);
     // Sound goes in its own stream: in the same one, the client would hold the
     // picture back to keep it in sync with the sound, adding latency.
     for (const audioTrack of stream.getAudioTracks()) {
+      const a = audioTrack.getSettings();
+      send({ type: 'log', message: `sound: ${a.channelCount || '?'} channels, ${a.sampleRate || '?'} Hz, echo cancellation ${a.echoCancellation}, gain control ${a.autoGainControl}, noise suppression ${a.noiseSuppression}` });
       pc.addTransceiver(audioTrack, { direction: 'sendonly', streams: [new MediaStream([audioTrack])] });
     }
     if (cfg.input) openInputChannels();
+    openFeedbackChannel();
     pc.onicecandidate = (e) => {
       if (e.candidate) send({ type: 'candidate', candidate: e.candidate.toJSON() });
     };
     pc.onconnectionstatechange = () => {
       send({ type: 'state', state: pc.connectionState });
-      if (pc.connectionState === 'connected') applyEncoding().catch(err => send({ type: 'log', message: `setParameters: ${err.message}` }));
+      if (pc.connectionState === 'connected') applyQuietly();
     };
     const offer = await pc.createOffer();
     try {
-      await pc.setLocalDescription({ type: 'offer', sdp: withPlayoutDelay(offer.sdp) });
+      await pc.setLocalDescription({ type: 'offer', sdp: withStereoSound(withPlayoutDelay(offer.sdp)) });
     } catch (err) {
       send({ type: 'log', message: `playout-delay not accepted (${err.message}); streaming without it` });
       await pc.setLocalDescription(offer);
@@ -181,11 +230,17 @@
 
   async function reportStats() {
     if (!pc) return;
-    const report = await videoSender.getStats();
+    const report = await pc.getStats();
     let out = null;
+    let remote = null;
+    let pair = null;
+    let audioOut = null;
     let codec = null;
     report.forEach((s) => {
       if (s.type === 'outbound-rtp' && s.kind === 'video') out = s;
+      if (s.type === 'outbound-rtp' && s.kind === 'audio') audioOut = s;
+      if (s.type === 'remote-inbound-rtp' && s.kind === 'video') remote = s;
+      if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s;
     });
     if (out && out.codecId) {
       const c = report.get(out.codecId);
@@ -194,7 +249,25 @@
     if (!out) return;
     const now = out.timestamp;
     const kbps = last ? Math.round(((out.bytesSent - last.bytesSent) * 8) / (now - last.timestamp)) : 0;
-    last = { bytesSent: out.bytesSent, timestamp: now };
+    const audioKbps = last && audioOut && last.audioBytes !== undefined
+      ? Math.round(((audioOut.bytesSent - last.audioBytes) * 8) / (now - last.timestamp)) : 0;
+    last = { bytesSent: out.bytesSent, audioBytes: audioOut ? audioOut.bytesSent : undefined, timestamp: now };
+
+    const rtt = remote && typeof remote.roundTripTime === 'number' ? remote.roundTripTime * 1000
+      : pair && typeof pair.currentRoundTripTime === 'number' ? pair.currentRoundTripTime * 1000 : undefined;
+    const step = quality.tick({
+      rttMs: rtt,
+      lossFraction: remote && typeof remote.fractionLost === 'number' ? remote.fractionLost : 0,
+      availableKbps: pair && pair.availableOutgoingBitrate ? pair.availableOutgoingBitrate / 1000 : undefined,
+      limitedBy: out.qualityLimitationReason,
+      sentKbps: kbps,
+      client: feedback && { ...feedback, sentFps: out.framesPerSecond || 0 },
+      now: performance.now(),
+    });
+    if (step.changed) {
+      send({ type: 'log', message: `quality: ${step.height}p ${step.fps} fps ${step.kbps / 1000} Mbit/s (${step.reason})` });
+      applyQuietly();
+    }
     send({
       type: 'stats',
       encoder: out.encoderImplementation || null,
@@ -205,6 +278,9 @@
       height: out.frameHeight || 0,
       kbps,
       limitedBy: out.qualityLimitationReason || 'none',
+      estimateKbps: pair && pair.availableOutgoingBitrate ? Math.round(pair.availableOutgoingBitrate / 1000) : null,
+      audioKbps,
+      quality: { mode: step.mode, height: Math.min(step.height, config.maxHeight), fps: Math.min(step.fps, config.fps), kbps: step.kbps, reason: step.reason },
     });
   }
 
@@ -220,9 +296,13 @@
     try {
       if (msg.type === 'init') await start(msg);
       else if (msg.type === 'answer' && pc) {
-        await pc.setRemoteDescription({ type: 'answer', sdp: withBitrateHints(String(msg.sdp), Math.round(config.bitrate / 1000)) });
+        await pc.setRemoteDescription({ type: 'answer', sdp: withStereoSound(withBitrateHints(String(msg.sdp), Math.round(config.bitrate / 1000))) });
       } else if (msg.type === 'candidate' && pc && msg.candidate) {
         await pc.addIceCandidate(msg.candidate);
+      } else if (msg.type === 'quality' && quality) {
+        quality.setMode(String(msg.mode));
+        send({ type: 'log', message: `quality mode: ${quality.mode}` });
+        await applyEncoding();
       } else if (msg.type === 'stop') stop();
     } catch (err) {
       fail(err);

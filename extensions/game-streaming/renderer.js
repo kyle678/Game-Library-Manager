@@ -103,6 +103,18 @@
       <div class="gs-block">
         <h4 class="gs-heading">Client: play games from another PC</h4>
         <p class="setting-hint">Click <strong>📡</strong> at the top of the library to find PCs on your network, pair with one and browse its games.</p>
+        <div class="gs-fields">
+          <label class="gs-field">
+            <span>Stream quality</span>
+            <select id="gsQuality">
+              <option value="auto">Automatic: as sharp as the connection allows, without adding delay</option>
+              <option value="high">High: 1080p, 60 fps, up to 20 Mbit/s</option>
+              <option value="medium">Medium: 720p, 60 fps, up to 6.5 Mbit/s</option>
+              <option value="low">Low: 540p, 60 fps, up to 2.8 Mbit/s</option>
+            </select>
+          </label>
+        </div>
+        <p class="setting-hint">For new streams. During a stream, Ctrl+Alt+Shift+Q switches it for that stream.</p>
         <div id="gsHosts"></div>
       </div>`;
 
@@ -121,6 +133,7 @@
     });
     el.querySelector('#gsInput').addEventListener('change', e => save({ allowInput: e.target.checked }));
     el.querySelector('#gsCloseUnwatched').addEventListener('change', e => save({ closeUnwatched: e.target.checked }));
+    el.querySelector('#gsQuality').addEventListener('change', e => save({ quality: e.target.value }));
     el.querySelector('#gsName').addEventListener('change', e => save({ name: e.target.value }));
     el.querySelector('#gsPort').addEventListener('change', e => save({ port: Number(e.target.value) }));
     el.addEventListener('click', onSettingsClick);
@@ -177,6 +190,7 @@
     el.querySelector('#gsOutside').checked = settings.allowOutside;
     el.querySelector('#gsInput').checked = settings.allowInput;
     el.querySelector('#gsCloseUnwatched').checked = settings.closeUnwatched;
+    el.querySelector('#gsQuality').value = settings.quality;
     setValue(el.querySelector('#gsName'), settings.name);
     el.querySelector('#gsName').placeholder = current.defaultName;
     setValue(el.querySelector('#gsPort'), String(settings.port));

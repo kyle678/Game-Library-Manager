@@ -17,6 +17,9 @@
   let hostState = null;
   let last = null;
   let firstFrameShown = false;
+  let qualityMode = 'auto';
+  const QUALITY_NAMES = { auto: 'Automatic', high: 'High (1080p)', medium: 'Medium (720p)', low: 'Low (540p)' };
+  const QUALITY_ORDER = ['auto', 'high', 'medium', 'low'];
 
   function status(text, isError = false) {
     statusEl.textContent = text;
@@ -70,6 +73,7 @@
       switch (msg.type) {
         case 'init':
           document.title = `${msg.title} on ${msg.hostName}`;
+          if (QUALITY_NAMES[msg.quality]) qualityMode = msg.quality;
           break;
         case 'status':
           status(msg.text);
@@ -149,15 +153,52 @@
     if (pair && typeof pair.currentRoundTripTime === 'number') {
       lines.push(`Round trip ${Math.round(pair.currentRoundTripTime * 1000)} ms`);
     }
-    lines.push(`Sound      ${audioIn ? 'on' : 'none'}${audio.muted ? ' (muted here)' : ''}`);
+    if (audioIn) {
+      const ac = audioIn.codecId && report.get(audioIn.codecId);
+      const channels = ac && ac.channels ? (ac.channels > 1 ? 'stereo' : 'mono') : '';
+      const audioBufferMs = audioIn.jitterBufferEmittedCount ? Math.round((audioIn.jitterBufferDelay / audioIn.jitterBufferEmittedCount) * 1000) : 0;
+      const audioKbps = hostStats && hostStats.audioKbps ? `  ${hostStats.audioKbps} kbit/s` : '';
+      lines.push(`Sound      ${ac ? ac.mimeType.replace('audio/', '') : 'on'} ${channels}${audioKbps}  buffer ${audioBufferMs} ms${audio.muted ? '  (muted here)' : ''}`);
+    } else {
+      lines.push('Sound      none');
+    }
     if (hostStats) {
-      lines.push(`Host sends ${hostStats.width}×${hostStats.height}  ${Math.round(hostStats.fps)} fps  ${(hostStats.kbps / 1000).toFixed(1)} Mbit/s`);
+      lines.push(`Host sends ${hostStats.width}×${hostStats.height}  ${Math.round(hostStats.fps)} fps  ${(hostStats.kbps / 1000).toFixed(1)} Mbit/s${hostStats.estimateKbps ? `  (room for about ${(hostStats.estimateKbps / 1000).toFixed(1)})` : ''}`);
       lines.push(`Encoder    ${hostStats.encoder || '?'}${hostStats.hardware ? ' (graphics card)' : ''}   limited by ${hostStats.limitedBy}`);
+      const q = hostStats.quality;
+      if (q) lines.push(`Quality    ${QUALITY_NAMES[q.mode] || q.mode}: ${q.height}p ${q.fps} fps up to ${q.kbps / 1000} Mbit/s${q.mode === 'auto' ? `  (${q.reason})` : ''}   Ctrl+Alt+Shift+Q to change`);
     }
     statsEl.textContent = lines.join('\n');
   }
 
   setInterval(() => updateStats().catch(() => {}), 1000);
+
+  // ---------- feedback to the host ----------
+  // What this PC sees, once a second, so the host can lower the quality when
+  // the picture buffers, freezes or loses frames here (adapt.js).
+  let fbLast = null;
+  async function sendFeedback() {
+    const channel = channels.feedback;
+    if (!pc || !channel || channel.readyState !== 'open') return;
+    const report = await pc.getStats();
+    let v = null;
+    report.forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'video') v = s; });
+    if (!v) return;
+    let jitterMs = 0;
+    if (fbLast) {
+      const emitted = (v.jitterBufferEmittedCount || 0) - (fbLast.jitterBufferEmittedCount || 0);
+      if (emitted > 0) jitterMs = Math.round((((v.jitterBufferDelay || 0) - (fbLast.jitterBufferDelay || 0)) / emitted) * 1000);
+    }
+    fbLast = v;
+    channel.send(JSON.stringify({ fps: v.framesPerSecond || 0, jitterMs, freezes: v.freezeCount || 0 }));
+  }
+  setInterval(() => sendFeedback().catch(() => {}), 1000);
+
+  function nextQuality() {
+    qualityMode = QUALITY_ORDER[(QUALITY_ORDER.indexOf(qualityMode) + 1) % QUALITY_ORDER.length];
+    bridge.send({ type: 'quality', mode: qualityMode });
+    showHint(`Quality: ${QUALITY_NAMES[qualityMode]} (for this stream; the default is in Settings)`);
+  }
 
   // ---------- keyboard and mouse ----------
   //
@@ -183,7 +224,7 @@
   const sendKey = event => sendOn('input-keys', event);
 
   function controlHint() {
-    if (!canControl()) return 'Double-click or F11: full screen · Ctrl+Alt+Shift+S: stats · Ctrl+Alt+Shift+M: mute · Close the window to stop';
+    if (!canControl()) return 'Double-click or F11: full screen · Ctrl+Alt+Shift+S: stats · Ctrl+Alt+Shift+Q: quality · Ctrl+Alt+Shift+M: mute · Close the window to stop';
     if (captured) return `Ctrl+Alt+Shift+Z: let go of the mouse and keyboard · Ctrl+Alt+Shift+X: ${absolute ? 'locked' : 'free'} mouse · F11: full screen`;
     return 'Click the picture to play · Double-click or F11: full screen · Ctrl+Alt+Shift+S: stats · Ctrl+Alt+Shift+M: mute';
   }
@@ -394,6 +435,7 @@
       case 'KeyX': return toggleAbsolute;
       case 'KeyS': return () => { statsEl.hidden = !statsEl.hidden; updateStats().catch(() => {}); };
       case 'KeyM': return () => { audio.muted = !audio.muted; };
+      case 'KeyQ': return nextQuality;
       default: return null;
     }
   }

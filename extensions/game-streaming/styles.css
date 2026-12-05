@@ -53,6 +53,7 @@
 }
 
 .gs-field input,
+.gs-field select,
 .gs-pin-form input,
 .gs-search {
   min-width: 0;

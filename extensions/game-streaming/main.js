@@ -5,7 +5,7 @@
  *
  * Saved in storage:
  *   identity: { deviceId }                       this PC's random id
- *   settings: { hosting, name, port, allowOutside, allowInput, closeUnwatched }
+ *   settings: { hosting, name, port, allowOutside, allowInput, closeUnwatched, quality }
  *   clients:  [{ deviceId, name, pairedAt, lastSeen, lastAddress }]   PCs paired to stream from this one
  *   hosts:    [{ deviceId, name, address, port, pairedAt, lastConnected }] PCs this one streams from
  * The pairing secrets are kept apart, in ctx.dataPath\pairing-secrets.json
@@ -139,6 +139,7 @@ function settings() {
     allowOutside: s.allowOutside === true,
     allowInput: s.allowInput !== false,
     closeUnwatched: s.closeUnwatched !== false,
+    quality: ['auto', 'high', 'medium', 'low'].includes(s.quality) ? s.quality : 'auto', // as a client
   };
 }
 
@@ -293,7 +294,12 @@ function attachSession(channel) {
     pushState();
     return true;
   });
-  channel.handle('stream-start', gameId => startHostSession(channel, gameId));
+  channel.handle('stream-start', (gameId, opts) => startHostSession(channel, gameId, opts));
+  channel.handle('stream-quality', (sessionId, mode) => {
+    if (!hostSession || hostSession.channel !== channel || hostSession.id !== sessionId) return false;
+    hostSession.setQuality(String(mode));
+    return true;
+  });
   channel.handle('signal', (sessionId, msg) => {
     if (!hostSession || hostSession.channel !== channel || hostSession.id !== sessionId) return false;
     hostSession.signal(msg);
@@ -314,7 +320,7 @@ function attachSession(channel) {
 }
 
 /** A paired client asked to stream a game (gameId) or the desktop (null). */
-async function startHostSession(channel, gameId) {
+async function startHostSession(channel, gameId, opts) {
   let game = null;
   if (gameId !== null && gameId !== undefined) {
     game = typeof gameId === 'string' ? ctx.games.get(gameId) : null;
@@ -330,6 +336,7 @@ async function startHostSession(channel, gameId) {
     channel,
     game,
     allowInput: settings().allowInput,
+    quality: opts && typeof opts === 'object' ? String(opts.quality) : 'auto',
     onEnd: (ended, reason, local) => {
       if (hostSession === ended) hostSession = null;
       if (ctx && ended.game && !local) watchUnwatched(ended.game);
@@ -673,6 +680,7 @@ async function watch(hostId, gameId) {
     getChannel: () => remote(hostId),
     gameId,
     title,
+    quality: settings().quality,
     onClosed: (closed) => {
       if (streamWindow === closed) streamWindow = null;
       pushState();
@@ -707,6 +715,7 @@ function setSettings(patch) {
     if ('allowOutside' in patch) next.allowOutside = patch.allowOutside === true;
     if ('allowInput' in patch) next.allowInput = patch.allowInput === true;
     if ('closeUnwatched' in patch) next.closeUnwatched = patch.closeUnwatched === true;
+    if ('quality' in patch && ['auto', 'high', 'medium', 'low'].includes(patch.quality)) next.quality = patch.quality;
     if ('port' in patch) {
       const port = Number(patch.port);
       if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === DISCOVERY_PORT) {
