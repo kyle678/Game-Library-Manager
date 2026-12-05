@@ -1,6 +1,6 @@
 {
   "name": "game-library-manager",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "A sleek game launcher and library manager for HighCs games",
   "main": "src/main.js",
   "scripts": {
