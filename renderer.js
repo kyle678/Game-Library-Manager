@@ -87,13 +87,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     searchInput.focus();
   });
 
-  // A desktop shortcut launched a game through the app.
+  // A desktop shortcut (or an extension, `by`) launched a game through the app.
   window.api.onShortcutLaunch((info) => {
     if (!info.success) return; // the main process already showed the error
     addToRecentlyPlayed(info.id);
     const game = allGames.find(g => g.id === info.id);
     if (game && info.launchTarget !== undefined) game.launchTarget = info.launchTarget;
-    showNotification(`Launching ${game ? displayName(game) : info.name} from its desktop shortcut...`, 'success');
+    const name = game ? displayName(game) : info.name;
+    showNotification(info.by ? `Launching ${name} (started by ${info.by})...` : `Launching ${name} from its desktop shortcut...`, 'success');
   });
 
   document.querySelectorAll('.nav-btn').forEach(btn => {

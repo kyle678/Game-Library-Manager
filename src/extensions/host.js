@@ -288,8 +288,13 @@ class ExtensionHost {
    *   It checks game ids against the scan and tells the page.
    * @param {(toast: { id, message, type }) => void} [opts.notify] show a toast in the
    *   page, held until it has loaded (ctx.notify)
+   * @param {(gameId: string, byName: string) => Promise<object>} [opts.launchGame] launch an
+   *   installed game the way the app does (ctx.games.launch), for the extension named
+   *   byName: resolves to { success, error? }
+   * @param {(gameId: string, kind: 'cover'|'hero') => Promise<string|null>} [opts.gameImage]
+   *   the cover or banner the app shows for a game, as a data: URL, or null (ctx.games.image)
    */
-  constructor({ store, bundledDir, installedDir, dataDir, getGames, getPlayingIds = () => [], sendToRenderer, ipcMain, steamGenres = [], saves = null, library = null, notify = null }) {
+  constructor({ store, bundledDir, installedDir, dataDir, getGames, getPlayingIds = () => [], sendToRenderer, ipcMain, steamGenres = [], saves = null, library = null, notify = null, launchGame = null, gameImage = null }) {
     this.store = store;
     this.bundledDir = bundledDir;
     this.installedDir = installedDir;
@@ -302,6 +307,8 @@ class ExtensionHost {
     this.saves = saves;
     this.library = library;
     this.notify = notify;
+    this.launchGame = launchGame;
+    this.gameImage = gameImage;
     this.events = new EventEmitter();
     this.events.setMaxListeners(0);
     this.known = new Map();   // id -> { id, dir, source, manifest?, error?, shadowsBundled }
@@ -492,6 +499,33 @@ class ExtensionHost {
         /** Ids of the games launched from the app that are running right now. */
         playing() {
           return Object.freeze([...host.getPlayingIds()]);
+        },
+        /**
+         * Launch an installed game as the app's Play button does: its last-used
+         * target, before-launch handlers, play time and 'game-launched'.
+         * Resolves to { success, error? }. Refused after the extension is turned off.
+         */
+        async launch(gameId) {
+          if (!host.active.has(id)) return { success: false, error: 'Extension is not running' };
+          if (!host.launchGame) return { success: false, error: 'Launching is not available' };
+          if (typeof gameId !== 'string' || !host._games().some(g => g.id === gameId)) {
+            return { success: false, error: 'Game not found or not installed' };
+          }
+          try {
+            const result = await host.launchGame(gameId, ext.manifest.name || id);
+            return { success: Boolean(result && result.success), ...(result && result.error ? { error: String(result.error) } : {}) };
+          } catch (err) {
+            return { success: false, error: String((err && err.message) || err) };
+          }
+        },
+        /**
+         * The cover ('cover', default) or banner ('hero') the app shows for a game,
+         * as a data: URL, or null when there's none (the exe icon isn't included).
+         */
+        async image(gameId, kind = 'cover') {
+          if (!host.gameImage || typeof gameId !== 'string') return null;
+          if (kind !== 'cover' && kind !== 'hero') throw new Error("image(gameId, kind): kind is 'cover' or 'hero'");
+          return host.gameImage(gameId, kind);
         },
       }),
       genres: Object.freeze({

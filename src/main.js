@@ -919,6 +919,33 @@ async function launchGame(game, exePath = null) {
   return { ...result, launchTarget: game.launchTarget };
 }
 
+/**
+ * The cover ('cover') or banner ('hero') image shown for a game, as { dataUrl }
+ * or { error }: the user's pick, else an extension's suggestion, else the scan's art.
+ */
+async function loadCoverImage(gameId, kind = 'cover') {
+  // Remembered games too: Steam keeps its library art after an uninstall, and custom covers are the app's own.
+  const game = getKnownGame(gameId);
+  if (!game) return { error: 'Game not found' };
+  // A cover or banner suggested by an extension (ctx.metadata) is used unless the user picked their own.
+  if (extensions && !game.customCover) {
+    const suggested = await extensions.metadataImage(game.id, kind);
+    if (suggested) return { dataUrl: suggested };
+  }
+  const imagePath = kind === 'hero' ? game.heroImage : game.coverImage;
+  if (!imagePath) return { error: 'No image' };
+  if (!game.installed && !IMAGE_MIME_TYPES[path.extname(imagePath).toLowerCase()]) return { error: 'No image' };
+
+  try {
+    const buffer = await fs.promises.readFile(imagePath);
+    const mimeType = IMAGE_MIME_TYPES[path.extname(imagePath).toLowerCase()] || 'application/octet-stream';
+    return { dataUrl: `data:${mimeType};base64,${buffer.toString('base64')}` };
+  } catch (err) {
+    console.error(`Error loading image for ${game.name}:`, err.message);
+    return { error: err.message };
+  }
+}
+
 function registerIPCHandlers() {
   ipcMain.handle('scan-games', async () => {
     await extensionsStarted; // so genre suggestions from extensions are in the result
@@ -984,28 +1011,7 @@ function registerIPCHandlers() {
     return error ? { success: false, error } : { success: true };
   });
 
-  ipcMain.handle('load-cover-image', async (event, gameId, kind = 'cover') => {
-    // Remembered games too: Steam keeps its library art after an uninstall, and custom covers are the app's own.
-    const game = getKnownGame(gameId);
-    if (!game) return { error: 'Game not found' };
-    // A cover or banner suggested by an extension (ctx.metadata) is used unless the user picked their own.
-    if (extensions && !game.customCover) {
-      const suggested = await extensions.metadataImage(game.id, kind);
-      if (suggested) return { dataUrl: suggested };
-    }
-    const imagePath = kind === 'hero' ? game.heroImage : game.coverImage;
-    if (!imagePath) return { error: 'No image' };
-    if (!game.installed && !IMAGE_MIME_TYPES[path.extname(imagePath).toLowerCase()]) return { error: 'No image' };
-
-    try {
-      const buffer = await fs.promises.readFile(imagePath);
-      const mimeType = IMAGE_MIME_TYPES[path.extname(imagePath).toLowerCase()] || 'application/octet-stream';
-      return { dataUrl: `data:${mimeType};base64,${buffer.toString('base64')}` };
-    } catch (err) {
-      console.error(`Error loading image for ${game.name}:`, err.message);
-      return { error: err.message };
-    }
-  });
+  ipcMain.handle('load-cover-image', async (event, gameId, kind = 'cover') => loadCoverImage(gameId, kind));
 
   ipcMain.handle('load-exe-icon', async (event, gameId) => {
     const game = getGame(gameId);
@@ -1812,6 +1818,18 @@ function createExtensionHost() {
     saves: savesForExtensions(),
     library: libraryForExtensions(),
     notify: (toast) => sendWhenReady('ext-notify', toast),
+    launchGame: async (gameId, byName) => {
+      const game = getGame(gameId);
+      if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+      const result = await launchGame(game);
+      // Tell the window, as a shortcut launch does, so it shows the game as played.
+      sendWhenReady('shortcut-launch', { id: game.id, name: game.name, ...result, by: byName });
+      return result;
+    },
+    gameImage: async (gameId, kind) => {
+      const result = await loadCoverImage(gameId, kind);
+      return (result && result.dataUrl) || null;
+    },
   });
 
   protocol.handle(EXT_SCHEME, async (request) => {
