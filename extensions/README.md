@@ -1215,9 +1215,10 @@ remove it, from the game's panel or its right-click menu.
 ### `game-streaming/`: Game Streaming
 
 Pairs two PCs that both run the app, so one (the client) can browse the
-other's (the host's) library. *Version 0.1.0 is the first of four steps:
-pairing and browsing. Launching a game and streaming its video, then
-keyboard, mouse and controller input, then adaptive quality are still to come.*
+other's (the host's) library, start a game there and watch it with its sound.
+*Version 0.2.0 has two of four steps: pairing and browsing, then launching
+and streaming at a fixed quality. Keyboard, mouse and controller input, then
+adaptive quality, are still to come.*
 
 - Uses `ctx.games.launch` and `ctx.games.image` (added for it in 1.5.0).
 - `secure-channel.js`: the connection between the two PCs, with no extra
@@ -1260,12 +1261,47 @@ keyboard, mouse and controller input, then adaptive quality are still to come.*
     that side. Forget also asks the host to drop it.
   - `deactivate()` closes the server, the discovery socket and every
     connection.
+- **Streaming** (`streams.js`, `capture.*`, `player.*`, `window-preload.js`):
+  - The client asks for a game (or the desktop) with `'stream-start'`. The
+    host launches it with `ctx.games.launch` unless it's already running, then
+    opens a hidden window (`capture.html`) that captures the main display and
+    the PC's sound (Windows loopback) with `getUserMedia` and a
+    `desktopCapturer` source, and sends them over WebRTC. The client shows them
+    in its own window (`player.html`). One stream per host and per client.
+  - WebRTC signaling (offer, answer, ICE candidates) and the host's encoder
+    stats travel over the paired, encrypted connection; the media goes
+    directly between the two PCs (no STUN or TURN servers: same network). The
+    host accepts only an answer and candidates from the client that started
+    the session.
+  - Fixed quality for now: up to 1080p (scaled down with
+    `scaleResolutionDownBy`), 60 fps, 20 Mbit/s, H.264 first (on the graphics
+    card where Windows offers it, Media Foundation), else VP8; the track is
+    marked `contentHint = 'motion'` and keeps its frame rate before its
+    resolution. The answer gets `x-google-start-bitrate` hints so the picture
+    is sharp within a second or two instead of ramping up over many.
+  - Latency: the client asks for no playout delay (`playoutDelayHint = 0`),
+    the host offers the `playout-delay` RTP header extension (measured on one
+    PC: about 45 ms of buffering with it, about 100 ms without), and the sound
+    travels in its own stream so the picture isn't held back to stay in sync
+    with it.
+  - Both windows are sandboxed, with their own in-memory sessions
+    (`gs-capture`, `gs-player`) and their own `webContents.ipc`, so the app's
+    session and IPC are untouched; both are destroyed when the stream ends or
+    the extension turns off.
+  - The stream window: double-click or F11 for full screen, Ctrl+Shift+S for
+    stats (resolution, frame rate, bitrate, codec, buffer, decode time, round
+    trip, losses, and the host's encoder and what limits it), Ctrl+Shift+M to
+    mute. Closing it stops the stream on the host. The host shows a toast and
+    a "Streaming *X* to *Y* · Stop" line in Settings.
+  - Not yet: input, choosing the display, adaptive quality.
 - `renderer.js`: the Settings section (hosting, PC name, port, outside
   connections, the PIN with a countdown, the lists of paired PCs) and a
   toolbar button (**📡**) that opens the browser. The browser is an overlay
   with paired PCs, PCs found on the network, pairing by PIN or by address,
   and the host's library as a grid of covers (loaded a few at a time, as they
-  scroll into view) with search and a detail pane.
+  scroll into view) with search and a detail pane: **▶ Stream** for a game,
+  **🖥 Stream desktop** for the whole screen.
 - Shows: a TCP server and UDP sockets in an extension, closed in
-  `deactivate()`; secrets kept out of exported storage; images from another
-  PC sent to the page as `data:` URLs.
+  `deactivate()`; extension windows with their own preload, session and IPC;
+  secrets kept out of exported storage; images from another PC sent to the
+  page as `data:` URLs.

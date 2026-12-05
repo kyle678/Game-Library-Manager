@@ -86,6 +86,7 @@
           <span>Accept connections from outside my network</span>
         </label>
         <p class="setting-hint" id="gsOutsideHint"></p>
+        <div id="gsStreaming"></div>
         <div id="gsPairing" class="gs-pairing"></div>
         <div id="gsClients"></div>
       </div>
@@ -138,6 +139,8 @@
         const name = btn.dataset.name;
         if (!await confirmBox(`Remove ${name}?`, `It won't be able to connect to this PC until it is paired again.`, 'Remove')) return;
         apply(await call('revoke-client', btn.dataset.id));
+      } else if (action === 'stop-stream') {
+        apply(await call('stop-hosting-stream'));
       } else if (action === 'forget') {
         const name = btn.dataset.name;
         if (!await confirmBox(`Forget ${name}?`, `To play its games again you'll need to pair with it again.`, 'Forget')) return;
@@ -179,6 +182,16 @@
       : 'Off: only PCs on your home network can connect. Nothing is opened on your router.';
 
     // Pairing
+    const streamingEl = el.querySelector('#gsStreaming');
+    streamingEl.innerHTML = current.streaming ? `
+      <div class="gs-row gs-streaming">
+        <span class="gs-row-main">
+          <span class="gs-row-name"><span class="gs-dot"></span>Streaming ${escapeHtml(current.streaming.title)} to ${escapeHtml(current.streaming.to)}</span>
+          <span class="gs-row-meta">${current.streaming.state === 'connected' ? `Since ${escapeHtml(new Date(current.streaming.since).toLocaleTimeString())}` : 'Connecting…'}</span>
+        </span>
+        <button type="button" class="action-btn secondary small" data-gs="stop-stream">Stop</button>
+      </div>` : '';
+
     const pairingEl = el.querySelector('#gsPairing');
     clearInterval(countdown);
     countdown = null;
@@ -402,6 +415,7 @@
         <div class="gs-lib-head">
           <button type="button" class="action-btn secondary small" data-gs-act="back">← PCs</button>
           <h2>${escapeHtml(view.hostName)}</h2>
+          <button type="button" class="action-btn secondary small" data-gs-act="desktop" title="Stream ${escapeHtml(view.hostName)}'s whole screen without starting a game">🖥 Stream desktop</button>
           ${view.games ? `<input type="search" class="gs-search" placeholder="Search ${view.games.length} games" value="${escapeHtml(view.filter)}" aria-label="Search">` : ''}
         </div>`;
       if (view.error) {
@@ -454,8 +468,8 @@
         <h3>${game.favorite ? '<span title="Favorite">★</span> ' : ''}${escapeHtml(game.name)}</h3>
         ${game.genres.length ? `<p class="gs-genres">${game.genres.map(escapeHtml).join(' · ')}</p>` : ''}
         <p class="setting-hint">${facts.map(escapeHtml).join('<br>')}</p>
-        <button type="button" class="primary-btn gs-stream-btn" disabled title="Streaming isn't built yet">▶ Stream</button>
-        <p class="setting-hint">Streaming isn't built yet: for now you can browse ${escapeHtml(view.hostName)}'s library.</p>`;
+        <button type="button" class="primary-btn gs-stream-btn" data-gs-act="stream"${game.launchable ? '' : ' disabled title="No program to start was found for this game"'}>▶ Stream</button>
+        <p class="setting-hint">Starts it on ${escapeHtml(view.hostName)} and shows it here in its own window. Keyboard, mouse and controller don't reach the game yet.</p>`;
       if (!covers.has(coverKey(game.id))) queueCover(game.id);
     }
 
@@ -507,6 +521,16 @@
       }
     }
 
+    // ---------- streaming ----------
+
+    async function watch(hostId, gameId) {
+      try {
+        await call('watch', hostId, gameId);
+      } catch (err) {
+        glm.notify(errorText(err), 'error');
+      }
+    }
+
     // ---------- events ----------
 
     function render() {
@@ -532,6 +556,8 @@
       else if (act === 'open') openLibrary(btn.dataset.id);
       else if (act === 'back') { view = { name: 'hosts' }; message = null; render(); }
       else if (act === 'retry') openLibrary(view.hostId);
+      else if (act === 'stream') watch(view.hostId, view.selected);
+      else if (act === 'desktop') watch(view.hostId, null);
     });
     root.addEventListener('submit', (e) => {
       e.preventDefault();

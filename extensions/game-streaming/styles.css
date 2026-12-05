@@ -201,6 +201,8 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0; /* a grid item is as wide as its text otherwise: long titles spilled into the next tile */
+  overflow: hidden;
   padding: 0;
   color: var(--text-secondary);
   text-align: left;
@@ -239,6 +241,8 @@
 }
 
 .gs-tile-name {
+  display: block;
+  max-width: 100%;
   padding: 0 4px 4px;
   overflow: hidden;
   font-size: 12px;
@@ -274,4 +278,9 @@
 .gs-stream-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.gs-streaming {
+  margin: 10px 0;
+  border-left: 3px solid var(--accent);
 }

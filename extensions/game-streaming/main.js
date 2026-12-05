@@ -19,6 +19,7 @@ const os = require('os');
 const path = require('path');
 const { clientHandshake, serverHandshake } = require('./secure-channel');
 const network = require('./network');
+const { HostSession, StreamWindow } = require('./streams');
 
 const DEFAULT_PORT = 47700;
 const DISCOVERY_PORT = 47701;
@@ -38,6 +39,8 @@ let handshakes = 0;
 const ipFailures = new Map(); // address -> { count, until }
 const sessions = new Set();   // host side: open channels from clients
 const remotes = new Map();    // client side: host deviceId -> { channel } | { connecting: Promise }
+let hostSession = null;       // host side: the stream being sent (one at a time)
+let streamWindow = null;      // client side: the stream being watched (one at a time)
 
 // -----------------------------------------------------------------
 // Storage
@@ -188,6 +191,10 @@ function state() {
       connected: Boolean(remotes.get(h.deviceId) && remotes.get(h.deviceId).channel),
       usable: Boolean(getSecret(`host:${h.deviceId}`)),
     })),
+    streaming: hostSession ? {
+      title: hostSession.title, to: hostSession.channel.peer.name, state: hostSession.state, since: hostSession.startedAt,
+    } : null,
+    watching: streamWindow ? { hostId: streamWindow.hostId, title: streamWindow.title } : null,
   };
 }
 
@@ -279,13 +286,59 @@ function attachSession(channel) {
     pushState();
     return true;
   });
+  channel.handle('stream-start', gameId => startHostSession(channel, gameId));
+  channel.handle('signal', (sessionId, msg) => {
+    if (!hostSession || hostSession.channel !== channel || hostSession.id !== sessionId) return false;
+    hostSession.signal(msg);
+    return true;
+  });
+  channel.handle('stream-stop', (sessionId) => {
+    if (hostSession && hostSession.channel === channel && hostSession.id === sessionId) hostSession.end('Stopped by the other PC');
+    return true;
+  });
   channel.on('close', () => {
     sessions.delete(channel);
+    if (hostSession && hostSession.channel === channel) hostSession.end('The other PC disconnected');
     if (ctx) updateClient(deviceId, { lastSeen: Date.now() });
     pushState();
   });
   ctx.log.info(`${channel.peer.name} connected from ${channel.remoteAddress}`);
   pushState();
+}
+
+/** A paired client asked to stream a game (gameId) or the desktop (null). */
+async function startHostSession(channel, gameId) {
+  let game = null;
+  if (gameId !== null && gameId !== undefined) {
+    game = typeof gameId === 'string' ? ctx.games.get(gameId) : null;
+    if (!game || new Set(ctx.library.hidden()).has(gameId)) throw new Error('That game is not installed on this PC');
+  }
+  if (hostSession) {
+    if (hostSession.channel !== channel) throw new Error(`${deviceName()} is already streaming to ${hostSession.channel.peer.name}`);
+    hostSession.end('Replaced by a new stream');
+  }
+  const session = new HostSession({
+    ctx,
+    channel,
+    game,
+    onEnd: (ended, reason) => {
+      if (hostSession === ended) hostSession = null;
+      if (ctx) {
+        ctx.notify(`Game Streaming: stopped streaming to ${channel.peer.name}. ${reason}`, 'info');
+        pushState();
+      }
+    },
+  });
+  hostSession = session;
+  pushState();
+  try {
+    await session.start();
+  } catch (err) {
+    session.end(err.message);
+    throw err;
+  }
+  ctx.notify(`Game Streaming: streaming ${session.title} to ${channel.peer.name}`, 'info');
+  return { sessionId: session.id, title: session.title };
 }
 
 async function onConnection(socket) {
@@ -356,6 +409,7 @@ async function onConnection(socket) {
 
 function stopHosting() {
   cancelPairing();
+  if (hostSession) hostSession.end('Hosting turned off');
   if (responder) responder.close();
   responder = null;
   if (server) server.close();
@@ -422,11 +476,15 @@ function connectSocket(host, port) {
 
 function adoptRemote(hostId, channel) {
   remotes.set(hostId, { channel });
-  channel.on('push', (type) => {
+  channel.on('push', (type, payload) => {
     if (type === 'library-changed' && ctx) ctx.ipc.send('library-changed', { hostId });
+    if ((type === 'signal' || type === 'stream-ended') && streamWindow && streamWindow.hostId === hostId) {
+      streamWindow.fromHost(type, payload);
+    }
   });
   channel.on('close', (reason) => {
     if (remotes.get(hostId) && remotes.get(hostId).channel === channel) remotes.delete(hostId);
+    if (streamWindow && streamWindow.hostId === hostId && streamWindow.channel === channel) streamWindow.hostGone(reason);
     if (ctx) {
       ctx.ipc.send('disconnected', { hostId, reason });
       pushState();
@@ -529,8 +587,47 @@ function revokeClient(deviceId) {
   pushState();
 }
 
-function disconnectAll() {
+/** Open a stream window for a game on a paired host (gameId null: its desktop). */
+async function watch(hostId, gameId) {
+  const saved = hosts().find(h => h.deviceId === hostId);
+  if (!saved) throw new Error('That PC is not paired');
+  if (streamWindow && streamWindow.ended) streamWindow.close(); // a finished stream: start again
+  if (streamWindow) {
+    if (streamWindow.hostId === hostId && streamWindow.gameId === gameId) {
+      streamWindow.focus();
+      return true;
+    }
+    throw new Error(`Already streaming ${streamWindow.title}. Close its window first.`);
+  }
+  let title = 'Desktop';
+  if (gameId !== null) {
+    const lib = await (await remote(hostId)).request('library');
+    const game = (lib.games || []).find(g => g.id === gameId);
+    if (!game) throw new Error('That game is no longer on the other PC');
+    title = game.name;
+  }
+  const win = new StreamWindow({
+    ctx,
+    hostId,
+    hostName: saved.name,
+    getChannel: () => remote(hostId),
+    gameId,
+    title,
+    onClosed: (closed) => {
+      if (streamWindow === closed) streamWindow = null;
+      pushState();
+    },
+  });
+  streamWindow = win;
+  pushState();
+  await win.open();
+  return true;
+}
+
+/** Close connections to hosts, except one a stream window is using (unless everything). */
+function disconnectAll(everything = false) {
   for (const [hostId, entry] of remotes) {
+    if (!everything && streamWindow && streamWindow.hostId === hostId) continue;
     if (entry.channel) entry.channel.close('Closed');
     remotes.delete(hostId);
   }
@@ -587,6 +684,11 @@ function activate(context) {
   ctx.ipc.handle('library', async (hostId) => (await remote(String(hostId))).request('library'));
   ctx.ipc.handle('image', async (hostId, gameId, kind) => (await remote(String(hostId))).request('image', gameId, kind));
   ctx.ipc.handle('disconnect', () => { disconnectAll(); return true; });
+  ctx.ipc.handle('watch', (hostId, gameId) => watch(String(hostId), typeof gameId === 'string' ? gameId : null));
+  ctx.ipc.handle('stop-hosting-stream', () => {
+    if (hostSession) hostSession.end(`Stopped on ${deviceName()}`);
+    return state();
+  });
 
   // Tell connected clients when the library changes, so an open browser refreshes.
   const libraryChanged = () => {
@@ -600,7 +702,8 @@ function activate(context) {
 
 function deactivate() {
   if (!ctx) return;
-  disconnectAll();
+  if (streamWindow) streamWindow.close();
+  disconnectAll(true);
   stopHosting();
   clearTimeout(stateTimer);
   stateTimer = null;
