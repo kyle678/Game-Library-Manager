@@ -1216,7 +1216,7 @@ remove it, from the game's panel or its right-click menu.
 
 Pairs two PCs that both run the app, so one (the client) can browse the
 other's (the host's) library, start a game there and watch it with its sound.
-*Version 0.3.1 has three of four steps: pairing and browsing, launching and
+*Version 0.3.2 has three of four steps: pairing and browsing, launching and
 streaming at a fixed quality, then the client's keyboard, mouse and
 controllers. Adaptive quality is still to come.*
 

@@ -89,6 +89,7 @@ static class GlmStreamInput {
   static IntPtr bus = IntPtr.Zero;
   static bool busFailed;
   static readonly int[] padSerial = new int[4]; // 0: not plugged in
+  static readonly bool[] padFresh = new bool[4]; // plugged in, no report taken yet
 
   static string BusPath() {
     Guid guid = VIGEM_BUS;
@@ -161,6 +162,7 @@ static class GlmStreamInput {
         return false;
       }
       padSerial[pad] = serial;
+      padFresh[pad] = true;
       return true;
     }
     PadError("no free virtual controller slot");
@@ -186,7 +188,15 @@ static class GlmStreamInput {
     BitConverter.GetBytes((short)ly).CopyTo(report, 14);
     BitConverter.GetBytes((short)rx).CopyTo(report, 16);
     BitConverter.GetBytes((short)ry).CopyTo(report, 18);
-    if (!Ioctl(IOCTL_XUSB_SUBMIT_REPORT, report)) padSerial[pad] = 0; // unplugged meanwhile: plug in again next time
+    // Access denied: the pad was unplugged meanwhile, plug it in again next time. Other errors
+    // (such as right after plugging in, before Windows has started the pad) are passing.
+    bool fresh = padFresh[pad];
+    padFresh[pad] = false;
+    for (int tries = fresh ? 25 : 1; tries > 0; tries--) {
+      if (Ioctl(IOCTL_XUSB_SUBMIT_REPORT, report)) return;
+      if (Marshal.GetLastWin32Error() == 5) { padSerial[pad] = 0; return; }
+      if (tries > 1) Thread.Sleep(20); // just plugged in: give Windows a moment to start it
+    }
   }
 
   static void NeutralPads() {
