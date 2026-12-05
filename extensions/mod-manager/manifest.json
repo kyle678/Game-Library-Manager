@@ -1,0 +1,10 @@
+{
+  "id": "mod-manager",
+  "name": "Mod Manager",
+  "version": "1.0.0",
+  "description": "Add mods to a game from a folder, files or a .zip, then turn them on and off from the game's panel. Files a mod replaces are backed up, so turning it off puts the originals back.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}

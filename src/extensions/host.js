@@ -507,6 +507,8 @@ class ExtensionHost {
          * show Windows' admin prompt (for launches nobody at this PC can approve,
          * such as a stream); a game that asks for admin only out of habit runs
          * anyway, one that really needs it may fail or exit.
+         * options.exe: start this one of game.executables instead, without making
+         * it the target of the app's Launch button (e.g. a mod loader).
          * Resolves to { success, error? }. Refused after the extension is turned off.
          */
         async launch(gameId, options = {}) {
@@ -517,7 +519,8 @@ class ExtensionHost {
           }
           try {
             const noElevation = Boolean(options && options.noElevation === true);
-            const result = await host.launchGame(gameId, ext.manifest.name || id, { noElevation });
+            const exe = options && typeof options.exe === 'string' ? options.exe : null;
+            const result = await host.launchGame(gameId, ext.manifest.name || id, { noElevation, exe });
             return { success: Boolean(result && result.success), ...(result && result.error ? { error: String(result.error) } : {}) };
           } catch (err) {
             return { success: false, error: String((err && err.message) || err) };

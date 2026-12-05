@@ -13,6 +13,7 @@ const EXT_REOPEN_KEY = 'glmReopenSettings';
 const extSettingsSections = new Map(); // section id -> { id, title, render, onOpen, el }
 const extDetailSections = new Map();   // section id -> { id, render, onClick, onChange, onInput }
 const extGenreActions = new Map();     // action id -> { id, render, onClick }
+const extLaunchActions = new Map();    // action id -> { id, label, title, when, onClick } (buttons under Launch)
 const extDetailOpenListeners = new Map(); // cb -> { includeUninstalled }
 const extOverlayStack = [];            // open glm overlays, last = top
 const extLoadedAssets = new Set();     // extension ids whose script/styles are in this page
@@ -158,7 +159,51 @@ function refreshExtensionDetailSlot() {
   const slot = document.getElementById('modalExtensions');
   const game = allGames.find(g => g.id === modalGameId);
   if (slot && game) slot.innerHTML = extensionDetailSlotHTML(game);
+  const launchSlot = document.getElementById('modalLaunchActions');
+  if (launchSlot && game) {
+    launchSlot.innerHTML = extensionLaunchActionsHTML(game);
+    launchSlot.hidden = !launchSlot.innerHTML;
+  }
   if (game) refreshModalGenres(game); // genre buttons from extensions (left alone while editing)
+}
+
+// ===================================
+// Launch buttons (under the game panel's Launch button)
+// ===================================
+
+/** Called by renderGameDetail() in renderer.js: extensions' other ways to start the game. */
+function extensionLaunchActionsHTML(game) {
+  if (!game || game.installed === false) return '';
+  const view = glmGameView(game);
+  return [...extLaunchActions.values()].map((action) => {
+    try {
+      if (typeof action.when === 'function' && !action.when(view)) return '';
+      const label = typeof action.label === 'function' ? action.label(view) : action.label;
+      if (typeof label !== 'string' || !label.trim()) return '';
+      const title = typeof action.title === 'function' ? action.title(view) : action.title;
+      return `<button type="button" class="action-btn secondary ext-launch-action" data-ext-launch-action="${escapeHtml(action.id)}"
+        ${typeof title === 'string' && title ? `title="${escapeHtml(title.slice(0, 200))}"` : ''}>▶ ${escapeHtml(label.trim().slice(0, 40))}</button>`;
+    } catch (err) {
+      extLog(action.id, 'launch button failed to render:', err);
+      return '';
+    }
+  }).join('');
+}
+
+function setupExtensionLaunchActionEvents() {
+  modalContent.addEventListener('click', (e) => {
+    const button = e.target.closest('[data-ext-launch-action]');
+    if (!button) return;
+    const action = extLaunchActions.get(button.dataset.extLaunchAction);
+    const game = allGames.find(g => g.id === modalGameId);
+    if (!action || !game || game.installed === false) return;
+    try {
+      const result = action.onClick(glmGameView(game));
+      if (result && typeof result.catch === 'function') result.catch(err => extLog(action.id, 'launch button failed:', err));
+    } catch (err) {
+      extLog(action.id, 'launch button failed:', err);
+    }
+  });
 }
 
 // ===================================
@@ -369,6 +414,7 @@ const GLM_FEATURES = new Set([
   'displayName', 'effectiveGenres', 'invoke', 'on',
   'has', 'registerSortOption', 'registerFilter', 'registerTileBadge', 'registerToolbarButton',
   'registerGameMenuItem', 'onGamesChanged', 'refreshLibrary', 'getCollections',
+  'registerLaunchAction', // 1.5.6
 ]);
 
 function glmUnregister(map, id) {
@@ -377,7 +423,7 @@ function glmUnregister(map, id) {
     if (!entry) return;
     map.delete(id);
     if (entry.el) entry.el.remove();
-    if (map === extDetailSections || map === extGenreActions) refreshExtensionDetailSlot();
+    if (map === extDetailSections || map === extGenreActions || map === extLaunchActions) refreshExtensionDetailSlot();
   };
 }
 
@@ -440,6 +486,26 @@ window.glm = Object.freeze({
     extGenreActions.set(action.id, { ...action, includeUninstalled: action.includeUninstalled === true });
     refreshExtensionDetailSlot();
     return glmUnregister(extGenreActions, action.id);
+  },
+
+  /**
+   * Add a button under the game panel's Launch button, for another way to
+   * start the game (a mod loader, say). Installed games only. label is a
+   * string or (game) => string (shown after "▶ ", at most 40 characters);
+   * when(game) falsy leaves the button out; title is its tooltip. The app's
+   * own Launch button is unchanged by it.
+   * @param {{ id: string, label: string|Function, title?: string|Function, when?: Function, onClick: (game: object) => void }} action
+   * @returns {() => void} unregister
+   */
+  registerLaunchAction(action) {
+    if (!action || typeof action.id !== 'string' || typeof action.onClick !== 'function'
+      || (typeof action.label !== 'string' && typeof action.label !== 'function')) {
+      throw new Error('registerLaunchAction needs { id, label, onClick }');
+    }
+    if (extLaunchActions.has(action.id)) throw new Error(`Launch action "${action.id}" already exists`);
+    extLaunchActions.set(action.id, { ...action });
+    refreshExtensionDetailSlot();
+    return glmUnregister(extLaunchActions, action.id);
   },
 
   /** The genres the app shows for a game: hand-edited, else Steam's, else a suggestion. */
@@ -836,6 +902,7 @@ function setupExtensionSettings() {
 document.addEventListener('DOMContentLoaded', async () => {
   setupExtensionDetailEvents();
   setupExtensionGenreActionEvents();
+  setupExtensionLaunchActionEvents();
   setupExtensionSettings();
   setupExtensionSettingsToggles();
 

@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('api', {
   accentSet: (color) => ipcRenderer.invoke('accent-set', color),
   scanGames: (force = false) => ipcRenderer.invoke('scan-games', force),
   launchGame: (gameId, exePath = null) => ipcRenderer.invoke('launch-game', gameId, exePath),
+  setLaunchTarget: (gameId, target) => ipcRenderer.invoke('set-launch-target', gameId, target),
   openGameFolder: (gameId) => ipcRenderer.invoke('open-game-folder', gameId),
   loadCoverImage: (gameId, kind = 'cover') => ipcRenderer.invoke('load-cover-image', gameId, kind),
   loadExeIcon: (gameId) => ipcRenderer.invoke('load-exe-icon', gameId),

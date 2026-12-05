@@ -896,8 +896,10 @@ async function beforeLaunch(game, target) {
 /**
  * Launches a scanned game: the given exe, 'steam', or (by default) whatever was
  * launched last time. Starts play time tracking on success.
+ * remember: false starts it without making it the Launch button's target
+ * (an extension's alternative launch, such as a mod loader).
  */
-async function launchGame(game, exePath = null, { noElevation = false } = {}) {
+async function launchGame(game, exePath = null, { noElevation = false, remember = true } = {}) {
   const target = exePath || resolveLaunchTarget(game);
   if (!target) return { success: false, error: 'No executable found for this game' };
 
@@ -919,7 +921,7 @@ async function launchGame(game, exePath = null, { noElevation = false } = {}) {
   }
 
   if (result.success) {
-    rememberLaunchTarget(game, target);
+    if (remember) rememberLaunchTarget(game, target);
     playtime.track(game);
     if (extensions) extensions.emit('game-launched', { ...game, launchedWith: target });
   } else {
@@ -1012,6 +1014,21 @@ function registerIPCHandlers() {
     const game = getGame(gameId);
     if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
     return launchGame(game, exePath);
+  });
+
+  // Choose what the Launch button starts, without starting it.
+  ipcMain.handle('set-launch-target', async (event, gameId, target) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    if (target === STEAM_TARGET) {
+      if (!game.appid) return { success: false, error: 'This game is not from Steam' };
+    } else if (!game.executables.includes(target)) {
+      return { success: false, error: 'Unknown executable' };
+    } else if (!fs.existsSync(target)) {
+      return { success: false, error: `Executable not found: ${target}` };
+    }
+    rememberLaunchTarget(game, target);
+    return { success: true, launchTarget: game.launchTarget };
   });
 
   ipcMain.handle('open-game-folder', async (event, gameId) => {
@@ -1828,10 +1845,12 @@ function createExtensionHost() {
     saves: savesForExtensions(),
     library: libraryForExtensions(),
     notify: (toast) => sendWhenReady('ext-notify', toast),
-    launchGame: async (gameId, byName, { noElevation = false } = {}) => {
+    launchGame: async (gameId, byName, { noElevation = false, exe = null } = {}) => {
       const game = getGame(gameId);
       if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
-      const result = await launchGame(game, null, { noElevation });
+      if (exe !== null && !game.executables.includes(exe)) return { success: false, error: 'That program is not one of the game\'s executables' };
+      // An exe chosen by the extension is a one-off: the Launch button keeps its own target.
+      const result = await launchGame(game, exe, { noElevation, remember: exe === null });
       // Tell the window, as a shortcut launch does, so it shows the game as played.
       sendWhenReady('shortcut-launch', { id: game.id, name: game.name, ...result, by: byName });
       return result;

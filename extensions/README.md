@@ -255,7 +255,7 @@ few MB at most) and put big data in files under `ctx.dataPath`.
 | `ctx.games.list(options?)` | Deep-frozen copies of the **installed** games from the last scan (empty before the first scan). *1.3.0:* with `{ includeUninstalled: true }`, also the [games that aren't installed](#games-that-arent-installed) any more. |
 | `ctx.games.get(id, options?)` | One installed game, or `null`. A game's `id` is its folder path. *1.3.0:* with `{ includeUninstalled: true }`, also a game that isn't installed. |
 | `ctx.games.playing()` | Frozen array of the ids of games started from the app (or a desktop shortcut) that are running right now. Empty when none are. Games started some other way aren't tracked. |
-| `ctx.games.launch(gameId, options?)` | *1.5.0.* Start an installed game the way its **Play** button does: the target it was last launched with, every extension's [before-launch handlers](#ctx-reference), play time, `'game-launched'` and, when it's over, the after-exit handlers. The window shows a toast "Launching *name* (started by *your extension's name*)…". *1.5.3:* `options.noElevation: true` starts it as the current user even when it asks for administrator rights (Windows' `RunAsInvoker` compatibility layer, which programs it starts inherit) and never shows Windows' admin prompt: for launches nobody at the PC can approve, such as a stream. A game that asks for admin only out of habit then runs; one that really needs it may fail. Resolves to `{ success: true }` or `{ success: false, error }`; never throws. Refused for games that aren't installed or aren't in the last scan, and after the extension is turned off. Only launch when the user asked for it (a click in your UI, a request from a PC they paired). |
+| `ctx.games.launch(gameId, options?)` | *1.5.0.* Start an installed game the way its **Play** button does: the target it was last launched with, every extension's [before-launch handlers](#ctx-reference), play time, `'game-launched'` and, when it's over, the after-exit handlers. The window shows a toast "Launching *name* (started by *your extension's name*)…". *1.5.3:* `options.noElevation: true` starts it as the current user even when it asks for administrator rights (Windows' `RunAsInvoker` compatibility layer, which programs it starts inherit) and never shows Windows' admin prompt: for launches nobody at the PC can approve, such as a stream. A game that asks for admin only out of habit then runs; one that really needs it may fail. Resolves to `{ success: true }` or `{ success: false, error }`; never throws. Refused for games that aren't installed or aren't in the last scan, and after the extension is turned off. *1.5.6:* `options.exe` (one of `game.executables`) starts that program instead, as a one-off: the app's Launch button keeps its own target (for a mod loader, say). Only launch when the user asked for it (a click in your UI, a request from a PC they paired). |
 | `ctx.games.image(gameId, kind?)` | *1.5.0.* The image the app shows for a game, as a `data:` URL, or `null` when there's none: `kind` `'cover'` (default, the tile image) or `'hero'` (the panel banner). Same choice as the app: the user's cover, else an extension's suggestion, else the art the scan found. The exe icon isn't included. Works for remembered games that aren't installed too. |
 
 Game fields: `id`, `name` (as scanned), `folderName`, `path`, `source`
@@ -583,6 +583,7 @@ if (glm.has && glm.has('registerTileBadge')) {
 | `glm.registerGameMenuItem({ id, label, when?, onClick })` | *1.2.0.* As above. |
 | `glm.onGamesChanged(cb)` | *1.2.0.* `cb()` after the games change: a scan, a name or genres edited, genre or metadata suggestions, play time, favorites, hidden games or collections (by the user or through `ctx.library`). Called once per batch of changes, a moment after them. Returns an unsubscribe function. |
 | `glm.refreshLibrary()` | *1.2.0.* Re-render the library (tiles and their badges, filter options, toolbar buttons) on the next frame. Call it after your data changes; many calls in a row cost one render. |
+| `glm.registerLaunchAction({ id, label, title?, when?(game), onClick(game) })` | *1.5.6.* A button under the game panel's **Launch** button, for another way to start the game (the Mod Manager's **Play modded**). Installed games only. `label` is a string or `(game) => string`, shown after "▶ " (at most 40 characters, text only); `title` (string or function) is its tooltip; the button is left out while `when(game)` is falsy. The app's own Launch button and its target are untouched. Pair it with `ctx.games.launch(gameId, { exe })`. Re-rendered with `glm.refreshGameDetail()`. Returns an unregister function. |
 | `glm.getCollections()` | *1.2.0.* The user's collections, frozen: `[{ id, name, gameIds }]`. To change them, use `ctx.library` in the main script. |
 
 The `game` passed to `render` and event callbacks is one of these frozen views.
@@ -1751,3 +1752,67 @@ landscape, screen kept on, the stream menu, the controller in the library).*
   presses, and the rotate note in portrait. Not yet tested on a real phone,
   with a real controller, on a second network device, or full screen,
   landscape and the wake lock (they need a real tap).
+
+### `mod-manager/`: Mod Manager
+
+Mods for each installed game, managed from the **Mods** section of its panel
+(or **Manage mods…** in its right-click menu, which opens the same list in an
+overlay). Off by default, like every bundled extension.
+
+- **Adding** a mod copies it into the mod store, from a folder, from loose
+  files or from a `.zip` (unpacked with Windows' own `tar.exe`, which refuses
+  entries with `..` or absolute paths). The files the user picked are never
+  changed, and the game folder doesn't change until the mod is turned on. Each
+  mod has a name and a target subfolder of the game folder (for example
+  `BepInEx\plugins`; empty means the game folder itself). The row shows what
+  is at the top of the mod. When that is a single folder that the game doesn't
+  have there (a `.zip` that wraps everything in `ModName\`), **Unwrap** moves
+  its contents up a level.
+- **Turning on and off.** The list is in order, and when two mods that are on
+  have the same file, the lower one wins. Every change (on, off, order, target)
+  brings the game folder in line with the list. A game file that a mod
+  replaces is copied to the backups first and copied back when no mod that's
+  on has it any more. Files a mod adds are deleted again, and so are folders it
+  made once they're empty. A modded file that changed since it was copied in
+  (a game update, the user) is left as it is and the user is told; its backup,
+  if any, is set aside in `backups\<game>\_kept\<date>\`, never deleted.
+  Changes that touch the game folder are refused while the game is running
+  (as far as the app knows: games started from it), and only one change per
+  game runs at a time.
+- **Play modded**: a second button under the panel's **Launch** button (and "Play modded" in the right-click menu) that starts the game's mod loader, such as `StardewModdingAPI.exe` (SMAPI). The Launch button keeps starting the game as before, so playing with or without mods is one click either way. **Play modded with** in the Mods section chooses the program: *Found* (a loader recognised by its name: SMAPI, `*ModLoader*`, `*ModLauncher*`, the SKSE/F4SE/SFSE/NVSE/FOSE/OBSE loaders; no button when none is found), any of the game's executables, or no button. The launch goes through `ctx.games.launch(gameId, { exe })`, so play time and the other extensions' launch handlers work as usual. This works with mods installed by another tool too (Vortex deploys Stardew's mods, SMAPI loads them). Don't let the Mod Manager and another manager change the same files: Vortex links its files into the game folder, and overwriting one could change Vortex's own copy.
+- **Remove** (clicked twice) turns the mod off first and then deletes its copy.
+  If some of its files can't be taken out (in use, read-only), it stays in
+  the list, turned off.
+- **Settings**: the number of mods, the size of the mod store and of the
+  backups, **Turn off all mods** (every installed game that isn't running) and
+  **Open mod store**. Turning the extension off leaves mods that are on in
+  the game folders. To put the originals back, turn the mods off first.
+- `main.js`: the list of each game's mods is in storage (`games`: game id →
+  `{ mods: [{ id, name, target, enabled, addedAt, bytes, files, source }] }`).
+  The files are under `ctx.dataPath`, by a hash of the game id:
+  `mods\<game>\<mod id>\` (the mod), `backups\<game>\` (the game's originals,
+  at their paths in the game folder) and `state\<game>.json` (each file a mod
+  put in the game folder: which mod, its size and modified time, whether
+  there is a backup, plus the folders it made). `sync()` works out which mod
+  should own each file, takes out what shouldn't be there, then copies in
+  what's missing. The state file is written every 50 file changes and at the
+  end. Every path is checked to stay inside the game folder. Links in a mod
+  are skipped. A game removed from the library (`'game-removed'`) loses its
+  mods, backups and state. The native file pickers are Electron's
+  `dialog.showOpenDialog` in the main script.
+- `renderer.js`: the list (`registerGameDetailSection`, whose summary is
+  "2 mods, 1 on"), the same list in `glm.openOverlay` from
+  `registerGameMenuItem`, and a Settings section. Names and targets are saved
+  when the box loses focus or on Enter. While a change runs, the controls are
+  disabled and a line says what's happening. Problems and kept files are shown
+  under the buttons.
+- The play choice is in storage too (`play`: game id → exe path, or `''` for no button; no entry means the loader found). `counts` (per installed game: mods, mods on and the Play modded program) is what the button, menu item and section summary read, refreshed after every change and each rescan.
+- Not in this version: downloads (Nexus and others), load-order files such as
+  `plugins.txt`, `.7z` / `.rar`, links instead of copies, and profiles.
+- Tested with an isolated copy of the app driven over CDP, with the file
+  pickers stubbed: adding from a folder, files and a `.zip`, unwrapping,
+  targets (one leaving the game folder refused), on/off with backups and
+  restore, order deciding which mod's file wins, made folders removed, a file
+  changed after modding kept and reported, rename, remove while on, the
+  overlay from the game menu and **Turn off all mods**. Play modded: the loader found by name, the button starting it while **Launch** still starts the game's own exe and keeps its target, choosing another exe or none, and the menu item. The "game is running"
+  refusal wasn't exercised.

@@ -1402,6 +1402,31 @@ body {
   font-weight: 600;
 }
 
+/* Makes a launch option the default without launching it */
+.exe-set-default {
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+  opacity: 0.6;
+  transition: opacity 0.15s ease;
+}
+
+.exe-item:hover .exe-set-default,
+.exe-set-default:focus-visible {
+  opacity: 1;
+}
+
+.exe-set-default:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
 .game-playtime {
   margin-left: auto;
   margin-right: 6px;
@@ -2538,4 +2563,25 @@ body {
 /* Install / Open folder sit above the extension list */
 .ext-actions {
   margin-bottom: 14px;
+}
+
+/* Launch buttons added by extensions (glm.registerLaunchAction), under the Launch button */
+.ext-launch-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 6px;
+}
+
+.ext-launch-actions[hidden] {
+  display: none;
+}
+
+.ext-launch-actions .ext-launch-action {
+  flex: 1;
+  min-width: 0;
+  justify-content: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
 }

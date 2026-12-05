@@ -1,0 +1,225 @@
+/* Mod Manager: the mod list in the game panel and its overlay */
+
+.mm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mm-add {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mm-add-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-right: 2px;
+}
+
+.mm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mm-mod {
+  padding: 8px 10px;
+  background: var(--bg-tertiary);
+  border: 1px solid transparent;
+}
+
+.mm-mod.is-on {
+  border-color: rgba(95, 191, 122, 0.45);
+}
+
+.mm-mod-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mm-toggle {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.mm-toggle input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+
+.mm-name {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 0;
+}
+
+.mm-name:hover:not(:disabled),
+.mm-name:focus {
+  border-color: var(--border-color);
+  background: var(--bg-primary);
+  outline: none;
+}
+
+.mm-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.mm-add-btn {
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.mm-add-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.mm-add-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.mm-icon-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.mm-icon-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.mm-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.mm-mod-body {
+  margin: 6px 0 0 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mm-target {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.mm-target-root {
+  margin-left: 4px;
+  color: var(--text-muted);
+}
+
+.mm-target input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 0;
+}
+
+.mm-top {
+  margin: 0;
+  word-break: break-all;
+}
+
+.mm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.mm-actions .link-btn {
+  padding: 0;
+  font-size: 12px;
+}
+
+.mm-remove.is-confirming {
+  color: var(--accent-red, #e5484d);
+}
+
+.mm-working::before {
+  content: '⏳ ';
+}
+
+.mm-notice {
+  margin: 0;
+}
+
+.mm-overlay {
+  width: min(640px, 92vw);
+}
+
+.mm-play {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mm-play-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.mm-play-label select {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 0;
+}
+
+.mm-play-hint {
+  margin: 0;
+}

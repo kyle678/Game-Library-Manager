@@ -1362,18 +1362,23 @@ function showPanelMoreMenu(game, button) {
 function launchOptionsSectionHTML(game) {
   const isSteam = game.source === 'steam';
   const defaultBadge = '<span class="exe-default-badge">Launch button</span>';
+  // The default gets a badge; every other option a button that makes it the default without starting it.
+  const marker = (target, index) => game.launchTarget === target
+    ? defaultBadge
+    : `<button type="button" class="exe-set-default" data-action="set-launch-target"${index === undefined ? ' data-steam="1"' : ` data-index="${index}"`}
+          title="Use this for the Launch button without starting the game">Set as Launch button</button>`;
   const launchOptions = [
     ...(isSteam ? [`
         <div class="exe-item${game.launchTarget === 'steam' ? ' is-default' : ''}" data-action="launch-steam" title="Start through Steam">
           <span>▶</span>
           <span>Steam</span>
-          ${game.launchTarget === 'steam' ? defaultBadge : ''}
+          ${marker('steam')}
         </div>`] : []),
     ...game.executables.map((exe, i) => `
         <div class="exe-item${game.launchTarget === exe ? ' is-default' : ''}" data-action="launch-exe" data-index="${i}" title="${escapeHtml(exe)}">
           <span>▶</span>
           <span>${escapeHtml(exe.slice(game.path.length + 1) || exe)}</span>
-          ${game.launchTarget === exe ? defaultBadge : ''}
+          ${marker(exe, i)}
         </div>`),
   ];
   if (launchOptions.length < 2) return '';
@@ -1382,7 +1387,7 @@ function launchOptionsSectionHTML(game) {
     title: 'Launch options',
     meta: `${launchOptions.length} options`,
     bodyClass: 'game-detail-exe-list',
-    body: `<p class="exe-list-title">The one you use becomes the Launch button.</p>${launchOptions.join('')}`,
+    body: `<p class="exe-list-title">Click one to play it; it then becomes the Launch button. Or set the Launch button without playing.</p>${launchOptions.join('')}`,
   });
 }
 
@@ -1437,6 +1442,7 @@ function renderGameDetail(game) {
     <div class="game-detail-body">
       <div class="game-detail-actions">
         ${canLaunch ? `<button class="action-btn launch" data-action="launch">▶ ${launchLabel}</button>` : ''}
+        ${(() => { const extra = extensionLaunchActionsHTML(game); return `<div class="ext-launch-actions" id="modalLaunchActions"${extra ? '' : ' hidden'}>${extra}</div>`; })()}
         <button class="action-btn secondary" data-action="favorite">${favoriteLabel(game)}</button>
         <button class="action-btn secondary" data-action="open-folder">↗ Open Folder</button>
         <button class="action-btn secondary icon-only" data-action="more" title="More actions" aria-label="More actions">⋯</button>
@@ -1595,6 +1601,9 @@ function handleModalAction(e) {
     case 'launch-steam':
       launchGame(game, 'steam');
       break;
+    case 'set-launch-target':
+      setLaunchTarget(game, target.dataset.steam ? 'steam' : game.executables[Number(target.dataset.index)]);
+      break;
     case 'open-folder':
       openGameFolder(game);
       break;
@@ -1714,6 +1723,27 @@ async function launchGame(game, exePath = null) {
   } catch (err) {
     console.error('Launch error:', err);
     showNotification('Error launching game', 'error');
+  }
+}
+
+/** Makes a launch option the Launch button's target without starting the game. */
+async function setLaunchTarget(game, target) {
+  try {
+    const result = await window.api.setLaunchTarget(game.id, target);
+    if (!result.success) {
+      showNotification(result.error || 'Could not set the Launch button', 'error');
+      return;
+    }
+    game.launchTarget = result.launchTarget;
+    if (modalGameId === game.id) {
+      renderGameDetail(game);
+      loadModalHeader(game);
+    }
+    const name = result.launchTarget === 'steam' ? 'Steam' : result.launchTarget.split(/[\\/]/).pop();
+    showNotification(`Launch button now starts ${name}`, 'success');
+  } catch (err) {
+    console.error('Set launch target error:', err);
+    showNotification('Error setting the Launch button', 'error');
   }
 }
 
