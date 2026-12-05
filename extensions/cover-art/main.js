@@ -4,7 +4,10 @@
 // For games with no cover (no Steam library art, no image in the game folder,
 // no cover the user picked) it looks one up on SteamGridDB with the user's own
 // API key, saves it in ctx.dataPath\covers and suggests it with ctx.metadata.
-// The user can pick another cover, or remove it, from the game's panel.
+// Folder-style names are tried in cleaned-up forms too (names.js). When
+// SteamGridDB has no cover for the game, the game's own library cover from
+// Steam's store is used (steam.js). The user can pick another cover, or remove
+// it, from the game's panel.
 //
 // All network calls are made here (never from the page), one API call at a
 // time about a second apart, and cancelled when the extension is turned off.
@@ -18,13 +21,17 @@
 // Storage:
 //   settings: { auto: true }
 //   covers:   { [gameId]: { file, sgdbId, sgdbName, gridId, at, picked } }
-//   misses:   { [gameId]: at }      no match on SteamGridDB
+//             or, from Steam: { file, source: 'Steam', steamAppId, name, at, picked: false }
+//   misses:   { [gameId]: at }      no match on SteamGridDB or Steam
+//   lookupVersion: LOOKUP_VERSION   misses from older lookups are tried again
 //   off:      [gameId]              the user removed the cover: don't look again
 // ===================================
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { SteamGridDB } = require('./sgdb');
+const { Steam } = require('./steam');
+const { nameVariants, bestMatch } = require('./names');
 
 const SOURCE = 'SteamGridDB';
 const KEY_PAGE = 'https://www.steamgriddb.com/profile/preferences/api';
@@ -33,9 +40,11 @@ const RETRY_ERROR_MS = 60 * 60 * 1000;
 const THUMB_BYTES = 512 * 1024;
 const THUMB_PARALLEL = 3;
 const GRID_CACHE = 30;
+const LOOKUP_VERSION = 2; // 2: name variants and Steam's store
 
 let ctx = null;
 let sgdb = null;
+let steam = null;
 let queue = [];               // game ids waiting for a lookup
 let working = false;
 let keyProblem = null;        // set when SteamGridDB refused the key
@@ -114,7 +123,7 @@ function suggestSaved(gameId, entry) {
   const file = path.join(coversDir(), path.basename(entry.file || ''));
   try {
     if (!entry.file || !fs.existsSync(file)) throw new Error('file missing');
-    ctx.metadata.suggest(gameId, { source: SOURCE, cover: file });
+    ctx.metadata.suggest(gameId, { source: entry.source === 'Steam' ? 'Steam' : SOURCE, cover: file });
     return true;
   } catch (err) {
     ctx.log.warn(`Saved cover for ${gameId} can't be used (${err.message}); forgetting it`);
@@ -130,13 +139,12 @@ function deleteFile(entry) {
   fs.promises.rm(path.join(coversDir(), path.basename(entry.file)), { force: true }).catch(() => {});
 }
 
-/** Download grid `grid` for a game, save it and suggest it. */
-async function saveCover(gameId, sgdbGame, grid, picked) {
-  const { buffer, ext } = await sgdb.image(grid.url);
+/** Save a downloaded cover for a game, remember it as `entry` and suggest it. */
+async function keepCover(gameId, { buffer, ext }, tag, entry) {
   if (!ctx) return; // turned off meanwhile
   ctx.ensureDataPath();
   await fs.promises.mkdir(coversDir(), { recursive: true });
-  const name = `${fileBase(gameId)}-${grid.id}${ext}`;
+  const name = `${fileBase(gameId)}-${tag}${ext}`;
   const file = path.join(coversDir(), name);
   const temp = `${file}.tmp`;
   await fs.promises.writeFile(temp, buffer);
@@ -144,10 +152,22 @@ async function saveCover(gameId, sgdbGame, grid, picked) {
   if (!ctx) return;
   const covers = readMap('covers');
   const old = covers[gameId];
-  covers[gameId] = { file: name, sgdbId: sgdbGame.id, sgdbName: sgdbGame.name, gridId: grid.id, at: Date.now(), picked: Boolean(picked) };
+  covers[gameId] = { file: name, ...entry, at: Date.now() };
   ctx.storage.set('covers', covers);
   if (old && old.file !== name) deleteFile(old);
   suggestSaved(gameId, covers[gameId]);
+}
+
+/** Download grid `grid` for a game, save it and suggest it. */
+async function saveCover(gameId, sgdbGame, grid, picked) {
+  const image = await sgdb.image(grid.url);
+  await keepCover(gameId, image, grid.id, { sgdbId: sgdbGame.id, sgdbName: sgdbGame.name, gridId: grid.id, picked: Boolean(picked) });
+}
+
+/** Download a Steam store game's cover, save it and suggest it. */
+async function saveSteamCover(gameId, steamGame) {
+  const image = await steam.image(steamGame.cover);
+  await keepCover(gameId, image, `steam${steamGame.appid}`, { source: 'Steam', steamAppId: steamGame.appid, name: steamGame.name, picked: false });
 }
 
 // -----------------------------------------------------------------
@@ -159,19 +179,57 @@ function wantsCover(game) {
   return Boolean(game) && game.installed !== false && !game.customCover && !game.foundCoverImage;
 }
 
-const normalize = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '');
-
-/** SteamGridDB's game for one of ours: by Steam app id, else by name. Null when none. */
+/**
+ * SteamGridDB's game for one of ours: { match, guess }. `match` is found by
+ * Steam app id or by name (or a cleaned-up form of it, names.js); `guess` is
+ * SteamGridDB's first answer for the name as it is, for when nothing matches.
+ */
 async function findGame(game) {
   if (game.appid) {
     const byId = await sgdb.gameBySteamId(game.appid);
-    if (byId && Number.isInteger(byId.id)) return { id: byId.id, name: byId.name };
+    if (byId && Number.isInteger(byId.id)) return { match: { id: byId.id, name: byId.name }, guess: null };
   }
-  const name = game.customName || game.name;
-  const results = await sgdb.search(name);
-  if (results.length === 0) return null;
-  // An exact name match if there is one; else the best match SteamGridDB returns first.
-  return results.find(r => normalize(r.name) === normalize(name)) || results[0];
+  let guess = null;
+  for (const variant of nameVariants(game.customName || game.name)) {
+    const results = await sgdb.search(variant.text);
+    const match = bestMatch(results, variant.text, variant.kind);
+    if (match) return { match, guess: null };
+    if (!guess && variant.kind === 'name' && results.length > 0) guess = results[0];
+  }
+  return { match: null, guess };
+}
+
+/** The game in Steam's store with a cover, by app id or by name; null when none. */
+async function findSteamGame(game) {
+  if (game.appid) {
+    const [byId] = await steam.games([game.appid]);
+    if (byId) return byId;
+  }
+  for (const variant of nameVariants(game.customName || game.name)) {
+    const results = await steam.search(variant.text);
+    if (results.length === 0) continue;
+    const games = await steam.games(results.map(r => r.appid));
+    const match = bestMatch(games, variant.text, variant.kind);
+    if (match) return match;
+  }
+  return null;
+}
+
+/** Save the first of a SteamGridDB game's best few covers that downloads; false if it has none. */
+async function trySgdbGame(gameId, sgdbGame) {
+  const grids = await gridsFor(sgdbGame.id);
+  let lastErr = null;
+  for (const grid of grids.slice(0, 3)) { // the best few; skip any too big or broken
+    try {
+      await saveCover(gameId, sgdbGame, grid, false);
+      return true;
+    } catch (err) {
+      if (err.code === 'cancelled') throw err;
+      lastErr = err;
+    }
+  }
+  if (lastErr) throw lastErr;
+  return false;
 }
 
 async function gridsFor(sgdbId) {
@@ -201,28 +259,36 @@ function queueDue() {
   work().catch(err => ctx && ctx.log.error("Cover lookups stopped:", err.message));
 }
 
+/**
+ * Find a game a cover: SteamGridDB's game that matches, else Steam's store,
+ * else SteamGridDB's best guess for the name. Records a miss when none has one.
+ */
 async function lookUp(gameId) {
   const game = ctx.games.get(gameId);
   if (!isDue(game)) return;
-  const found = await findGame(game);
-  if (!ctx) return;
-  if (!found) {
-    const misses = readMap('misses');
-    misses[gameId] = Date.now();
-    ctx.storage.set('misses', misses);
-    return;
-  }
-  const grids = await gridsFor(found.id);
   let lastErr = null;
-  for (const grid of grids.slice(0, 3)) { // the best few; skip any too big or broken
+  const attempt = async (find) => {
     try {
-      await saveCover(gameId, found, grid, false);
-      return;
+      return await find();
     } catch (err) {
-      if (err.code === 'cancelled') throw err;
+      if (err.code === 'cancelled' || err.code === 'bad-key') throw err;
       lastErr = err;
+      return false;
     }
-  }
+  };
+  const { match, guess } = await findGame(game);
+  if (!ctx) return;
+  if (match && await attempt(() => trySgdbGame(gameId, match))) return;
+  if (!ctx) return;
+  if (await attempt(async () => {
+    const steamGame = await findSteamGame(game);
+    if (!steamGame || !ctx) return false;
+    await saveSteamCover(gameId, steamGame);
+    return true;
+  })) return;
+  if (!ctx) return;
+  if (guess && await attempt(() => trySgdbGame(gameId, guess))) return;
+  if (!ctx) return;
   if (lastErr) throw lastErr;
   const misses = readMap('misses');
   misses[gameId] = Date.now();
@@ -281,7 +347,11 @@ function status() {
     found: Object.keys(covers).length,
     misses: Object.keys(misses).length,
     waiting: queue.length + (working ? 1 : 0),
-    covers: Object.fromEntries(Object.entries(covers).map(([id, c]) => [id, { sgdbName: c.sgdbName, picked: c.picked }])),
+    covers: Object.fromEntries(Object.entries(covers).map(([id, c]) => [id, {
+      source: c.source === 'Steam' ? 'Steam' : SOURCE,
+      name: c.source === 'Steam' ? c.name : c.sgdbName,
+      picked: c.picked,
+    }])),
     off: [...offSet()],
   };
 }
@@ -330,6 +400,13 @@ function activate(context) {
   ctx = context;
   sgdb = new SteamGridDB();
   sgdb.setKey(readKey());
+  steam = new Steam();
+
+  // Games older lookups found nothing for get another try with the newer one.
+  if (ctx.storage.get('lookupVersion', 1) < LOOKUP_VERSION) {
+    ctx.storage.set('misses', {});
+    ctx.storage.set('lookupVersion', LOOKUP_VERSION);
+  }
 
   // Covers found before: shown right away, no network.
   for (const [gameId, entry] of Object.entries(readMap('covers'))) suggestSaved(gameId, entry);
@@ -369,6 +446,7 @@ function activate(context) {
 
   ctx.ipc.handle('clear-key', () => {
     sgdb.cancelAll();
+    steam.cancelAll();
     sgdb.setKey(null);
     queue = [];
     keyProblem = null;
@@ -401,8 +479,8 @@ function activate(context) {
     const name = game.customName || game.name;
     if (saved && saved.sgdbId) return { term: name, game: { id: saved.sgdbId, name: saved.sgdbName }, currentGrid: saved.gridId };
     needKey();
-    const found = await findGame(game);
-    return { term: name, game: found || null, currentGrid: null };
+    const { match, guess } = await findGame(game);
+    return { term: name, game: match || guess || null, currentGrid: null };
   });
 
   ctx.ipc.handle('search', async (term) => {
@@ -453,6 +531,7 @@ function activate(context) {
 
 function deactivate() {
   if (sgdb) sgdb.cancelAll(); // stops lookups and downloads in flight
+  if (steam) steam.cancelAll();
   queue = [];
   clearTimeout(changeTimer);
   changeTimer = null;

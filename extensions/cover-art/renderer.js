@@ -63,7 +63,8 @@
       <p class="setting-hint">
         Only games without Steam art, an image in their folder, or a cover you chose get one. Pick another
         cover, or remove it, from the game's panel. The key is kept on this PC, encrypted, and isn't in
-        library exports. Covers are made by the SteamGridDB community.
+        library exports. Covers are made by the SteamGridDB community; when it has none for a game, the
+        game's own cover from Steam's store is used.
       </p>`;
     el.querySelector('#caKeyPage').addEventListener('click', () => call('open-key-page').catch(() => {}));
     el.querySelector('#caSaveKey').addEventListener('click', saveKey);
@@ -134,7 +135,7 @@
     if (cover) {
       return `
         <div class="ca-line">
-          <span>Cover from SteamGridDB${cover.sgdbName ? ` (${escapeHtml(cover.sgdbName)})` : ''}</span>
+          <span>Cover from ${escapeHtml(cover.source)}${cover.name ? ` (${escapeHtml(cover.name)})` : ''}</span>
           <button type="button" class="ca-link" data-ca="pick">Pick another…</button>
           <button type="button" class="ca-link" data-ca="remove">Remove</button>
         </div>`;
@@ -273,7 +274,7 @@
   glm.registerGameDetailSection({
     id: EXT,
     title: 'Cover art',
-    summary: game => (status && status.covers[game.id] ? 'From SteamGridDB' : ''),
+    summary: game => (status && status.covers[game.id] ? `From ${status.covers[game.id].source}` : ''),
     render: sectionHTML,
     onClick: onSectionClick,
   });

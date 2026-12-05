@@ -1,8 +1,8 @@
 {
   "id": "cover-art",
   "name": "Cover Art (SteamGridDB)",
-  "version": "1.1.0",
-  "description": "Finds covers on SteamGridDB for games that have none, using your own free API key. Pick another cover from the game's panel.",
+  "version": "1.2.0",
+  "description": "Finds covers on SteamGridDB for games that have none, using your own free API key, or the game's cover from Steam's store when SteamGridDB has none. Pick another cover from the game's panel.",
   "apiVersion": 1,
   "main": "main.js",
   "renderer": "renderer.js",

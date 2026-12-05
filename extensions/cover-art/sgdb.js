@@ -39,35 +39,8 @@ class SteamGridDB {
     this.chain = Promise.resolve();
   }
 
-  /**
-   * fetch, body included, cancelled by `cancel` or after TIMEOUT_MS:
-   * { status, ok, type, length, buffer }. Refuses bodies over maxBytes when the
-   * server says how long they are.
-   */
-  async _request(url, options = {}, cancel = this.controller.signal, maxBytes = Infinity) {
-    if (cancel.aborted) throw new SgdbError('Cancelled', 'cancelled');
-    const local = new AbortController(); // (AbortSignal.any needs a newer Node than Electron 28's)
-    const onCancel = () => local.abort();
-    cancel.addEventListener('abort', onCancel, { once: true });
-    const timer = setTimeout(() => local.abort(), TIMEOUT_MS);
-    try {
-      const res = await fetch(url, { ...options, signal: local.signal, redirect: 'follow' });
-      const type = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-      const length = Number(res.headers.get('content-length')) || null;
-      if (length && length > maxBytes) {
-        local.abort();
-        return { status: res.status, ok: res.ok, type, length, buffer: null };
-      }
-      const buffer = Buffer.from(await res.arrayBuffer());
-      return { status: res.status, ok: res.ok, type, length: buffer.length, buffer };
-    } catch (err) {
-      if (cancel.aborted) throw new SgdbError('Cancelled', 'cancelled');
-      if (local.signal.aborted) throw new SgdbError('SteamGridDB took too long to answer', 'failed');
-      throw new SgdbError(`SteamGridDB can't be reached (${err.cause ? err.cause.code || err.cause.message : err.message})`, 'failed');
-    } finally {
-      clearTimeout(timer);
-      cancel.removeEventListener('abort', onCancel);
-    }
+  _request(url, options = {}, cancel = this.controller.signal, maxBytes = Infinity) {
+    return request(url, options, cancel, maxBytes, 'SteamGridDB');
   }
 
   /** One API call, queued behind the others with MIN_GAP_MS between them. Resolves to `data`. */
@@ -168,6 +141,37 @@ class SteamGridDB {
   }
 }
 
+/**
+ * fetch, body included, cancelled by `cancel` or after TIMEOUT_MS:
+ * { status, ok, type, length, buffer }. Refuses bodies over maxBytes when the
+ * server says how long they are. `site` names the server in errors.
+ */
+async function request(url, options, cancel, maxBytes, site) {
+  if (cancel.aborted) throw new SgdbError('Cancelled', 'cancelled');
+  const local = new AbortController(); // (AbortSignal.any needs a newer Node than Electron 28's)
+  const onCancel = () => local.abort();
+  cancel.addEventListener('abort', onCancel, { once: true });
+  const timer = setTimeout(() => local.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { ...options, signal: local.signal, redirect: 'follow' });
+    const type = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const length = Number(res.headers.get('content-length')) || null;
+    if (length && length > maxBytes) {
+      local.abort();
+      return { status: res.status, ok: res.ok, type, length, buffer: null };
+    }
+    const buffer = Buffer.from(await res.arrayBuffer());
+    return { status: res.status, ok: res.ok, type, length: buffer.length, buffer };
+  } catch (err) {
+    if (cancel.aborted) throw new SgdbError('Cancelled', 'cancelled');
+    if (local.signal.aborted) throw new SgdbError(`${site} took too long to answer`, 'failed');
+    throw new SgdbError(`${site} can't be reached (${err.cause ? err.cause.code || err.cause.message : err.message})`, 'failed');
+  } finally {
+    clearTimeout(timer);
+    cancel.removeEventListener('abort', onCancel);
+  }
+}
+
 /** https URLs on steamgriddb.com (its CDN is cdn2.steamgriddb.com). */
 function isImageUrl(url) {
   try {
@@ -192,4 +196,4 @@ function sleep(ms, signal) {
   });
 }
 
-module.exports = { SteamGridDB, SgdbError, isImageUrl, MAX_IMAGE_BYTES };
+module.exports = { SteamGridDB, SgdbError, isImageUrl, MAX_IMAGE_BYTES, IMAGE_TYPES, request, looksLike, sleep };
