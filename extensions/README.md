@@ -1093,3 +1093,23 @@ games of all time or of the last 4 weeks. Uninstalled games are included.
   time changes (`glm.onGamesChanged`).
 - Shows: an append-only data file, combining it with the app's own totals, a
   chart without scripts or libraries, a toolbar button that opens an overlay.
+
+### `disk-cleanup/`: Disk Cleanup Helper
+
+Lists big installed games that haven't been played for a while, so the user
+can decide what to uninstall. It never deletes, moves or uninstalls anything:
+each row only has **Open folder**.
+
+- `main.js`: settings (`settings`: `months`, one of 1, 3, 6, 12, 24; `minGB`,
+  one of 1, 5, 10, 20, 50) in storage. The last time a game was played is the
+  later of Steam's last-played time and the app's play time; a game never
+  played is dated by its folder's creation time (about when it was installed).
+  Games are ranked by size in GB × days since then. Installed games only
+  (`ctx.games.list()`), games being played are left out, and games whose
+  size is still being measured are counted but not listed. **Open folder**
+  checks the id with `ctx.games.get` before `shell.openPath`.
+- `renderer.js`: a Settings section with a one-line summary and a button that
+  opens the list (`glm.openOverlay`) with the two settings at the top.
+- Shows: read-only use of the game list, opening a game's folder safely from
+  an extension, controls in an overlay styled like the app's
+  (`action-btn secondary small`).

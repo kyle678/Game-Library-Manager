@@ -1,0 +1,10 @@
+{
+  "id": "disk-cleanup",
+  "name": "Disk Cleanup Helper",
+  "version": "1.0.0",
+  "description": "Lists big installed games you haven't played in a while, biggest and longest-unplayed first, so you can decide what to uninstall. It never deletes anything.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}
