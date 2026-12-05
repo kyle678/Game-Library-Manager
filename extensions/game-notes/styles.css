@@ -1,0 +1,49 @@
+/* Game Notes: the notes box in the game panel */
+
+.notes-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.notes-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.notes-label {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.notes-status {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.notes-status.error {
+  color: var(--accent-red, #e5484d);
+}
+
+.notes-text {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 80px;
+  max-height: 420px;
+  padding: 8px 10px;
+  resize: vertical;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+}
+
+.notes-text:focus {
+  outline: none;
+  border-color: var(--accent);
+}

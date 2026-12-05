@@ -1,0 +1,10 @@
+{
+  "id": "game-notes",
+  "name": "Game Notes",
+  "version": "1.0.0",
+  "description": "Write notes for each game in its panel: where you left off, codes, mods, anything. Saved as you type, also for games that aren't installed any more.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}

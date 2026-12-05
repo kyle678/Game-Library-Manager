@@ -1046,3 +1046,25 @@ that aren't installed any more.
 - Shows: every library registry together behind `glm.has` checks,
   `includeUninstalled`, `'game-removed'`, keeping page data in a `Map` so badge,
   filter and sort callbacks are plain lookups.
+
+### `game-notes/`: Game Notes
+
+A notes box in every game's panel (installed or not), saved as you type.
+
+- `main.js`: each game's notes are a text file in `ctx.dataPath\notes\`, named
+  by a hash of the game id (ids are folder paths), written to a temporary file
+  and renamed so a crash can't leave half a note. Storage keeps only a small
+  index (`index`: game id → `{ file, updatedAt, chars, preview }`) and
+  `settings.badge`. Saves of one game are queued so an older text can't land
+  last; `deactivate()` waits for saves in progress. At most 200,000 characters
+  per game. Deletes a game's notes on `'game-removed'`. Notes files aren't part
+  of the library export (only the index is, in the extension's storage).
+- `renderer.js`: the textarea (`registerGameDetailSection` with
+  `includeUninstalled`), saved 0.7 seconds after the last keystroke, when it
+  loses focus, when another game's panel opens and when the window unloads.
+  When the panel is re-rendered under the user (by the app or another
+  extension's `glm.refreshGameDetail()`), the new textarea gets the focus and
+  caret back. A "✎ Notes" tile badge with the start of the notes as its
+  tooltip, a "Has notes" toggle filter, and a Settings section.
+- Shows: data files in `ctx.dataPath` with an index in storage, debounced saves
+  through `glm.invoke`, keeping an input usable across panel re-renders.
