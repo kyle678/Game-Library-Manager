@@ -249,6 +249,8 @@ few MB at most) and put big data in files under `ctx.dataPath`.
 | `ctx.games.list(options?)` | Deep-frozen copies of the **installed** games from the last scan (empty before the first scan). *1.3.0:* with `{ includeUninstalled: true }`, also the [games that aren't installed](#games-that-arent-installed) any more. |
 | `ctx.games.get(id, options?)` | One installed game, or `null`. A game's `id` is its folder path. *1.3.0:* with `{ includeUninstalled: true }`, also a game that isn't installed. |
 | `ctx.games.playing()` | Frozen array of the ids of games started from the app (or a desktop shortcut) that are running right now. Empty when none are. Games started some other way aren't tracked. |
+| `ctx.games.launch(gameId)` | *1.5.0.* Start an installed game the way its **Play** button does: the target it was last launched with, every extension's [before-launch handlers](#ctx-reference), play time, `'game-launched'` and, when it's over, the after-exit handlers. The window shows a toast "Launching *name* (started by *your extension's name*)…". Resolves to `{ success: true }` or `{ success: false, error }`; never throws. Refused for games that aren't installed or aren't in the last scan, and after the extension is turned off. Only launch when the user asked for it (a click in your UI, a request from a PC they paired). |
+| `ctx.games.image(gameId, kind?)` | *1.5.0.* The image the app shows for a game, as a `data:` URL, or `null` when there's none: `kind` `'cover'` (default, the tile image) or `'hero'` (the panel banner). Same choice as the app: the user's cover, else an extension's suggestion, else the art the scan found. The exe icon isn't included. Works for remembered games that aren't installed too. |
 
 Game fields: `id`, `name` (as scanned), `folderName`, `path`, `source`
 (`'steam'` or `'folder'`), `appid` (Steam games, else `null`), `executables`
@@ -1209,3 +1211,61 @@ remove it, from the game's panel or its right-click menu.
 - Shows: network calls from the main script only, rate-limited and
   cancellable; keeping a secret out of exported storage; images in
   `ctx.dataPath` suggested through `ctx.metadata`.
+
+### `game-streaming/`: Game Streaming
+
+Pairs two PCs that both run the app, so one (the client) can browse the
+other's (the host's) library. *Version 0.1.0 is the first of four steps:
+pairing and browsing. Launching a game and streaming its video, then
+keyboard, mouse and controller input, then adaptive quality are still to come.*
+
+- Uses `ctx.games.launch` and `ctx.games.image` (added for it in 1.5.0).
+- `secure-channel.js`: the connection between the two PCs, with no extra
+  packages. Length-prefixed frames over TCP: two plain hello frames with
+  X25519 keys made for this connection only, then AES-256-GCM in both
+  directions. The keys come from HKDF over the X25519 result and either the
+  256-bit pairing secret or, while pairing, `scrypt(PIN)`. Each side proves it
+  has the same secret or PIN by decrypting the other's first message.
+  Requests and answers, pushes from the host, a ping every 15 s, and the
+  connection closes after 45 s of silence or on any message that fails its
+  integrity check.
+- `network.js`: the "private network" check (loopback, 10/8, 172.16/12,
+  192.168/16, 169.254/16, IPv6 fc00::/7 and fe80::/10), and discovery. A
+  client broadcasts `GLMSTREAM?` on UDP port 47701 to each network it's on
+  (and 127.0.0.1); hosts answer private addresses with their name, id and port.
+- `main.js`:
+  - **Hosting** is off until the user turns it on. Then it listens on TCP
+    47700 (it can be changed) and answers discovery. Connections from outside
+    the private ranges are dropped unless **Accept connections from outside my
+    network** is on (off by default, with a confirmation). The app never opens
+    ports on the router.
+  - **Pairing**: **Pair a device…** shows a 6-digit PIN that works once, for
+    2 minutes, and is cancelled after 3 wrong tries. The host then sends the
+    client a new random 256-bit secret over the encrypted connection, and both
+    sides save it.
+  - **Later connections** prove the secret both ways. An address that fails 5
+    times is refused for 10 minutes. If a paired host isn't found
+    at its saved address, the client looks for it on the network and saves the
+    new address.
+  - The host sends the client its installed games that aren't hidden: name,
+    genres, play time, last played, size, whether it's a favorite. Covers come
+    one at a time, as the client asks for them.
+  - Saved in storage: `identity` (this PC's random id), `settings`, `clients`
+    (PCs that can connect to this one) and `hosts` (PCs this one connects to).
+    The pairing secrets are in `ctx.dataPath\pairing-secrets.json`, sealed
+    with `safeStorage` when Windows offers it, so they're never in a library
+    export. A pairing restored from a backup without its secret shows as
+    "pair again".
+  - **Remove** on the host and **Forget** on the client drop the pairing on
+    that side. Forget also asks the host to drop it.
+  - `deactivate()` closes the server, the discovery socket and every
+    connection.
+- `renderer.js`: the Settings section (hosting, PC name, port, outside
+  connections, the PIN with a countdown, the lists of paired PCs) and a
+  toolbar button (**📡**) that opens the browser. The browser is an overlay
+  with paired PCs, PCs found on the network, pairing by PIN or by address,
+  and the host's library as a grid of covers (loaded a few at a time, as they
+  scroll into view) with search and a detail pane.
+- Shows: a TCP server and UDP sockets in an extension, closed in
+  `deactivate()`; secrets kept out of exported storage; images from another
+  PC sent to the page as `data:` URLs.

@@ -1,0 +1,277 @@
+/* Game Streaming: the Settings section and the remote library browser. Classes start with gs-. */
+
+.gs-block + .gs-block {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-color);
+}
+
+.gs-heading {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.gs-subheading {
+  margin: 14px 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.gs-subheading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.gs-subheading-row .link-btn {
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.gs-fields {
+  display: flex;
+  gap: 10px;
+  margin: 8px 0;
+}
+
+.gs-field {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.gs-field-port {
+  flex: 0 0 110px;
+}
+
+.gs-field input,
+.gs-pin-form input,
+.gs-search {
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 0;
+  outline: none;
+}
+
+.gs-field input:focus,
+.gs-pin-form input:focus,
+.gs-search:focus {
+  border-color: var(--accent);
+}
+
+.gs-pairing {
+  margin: 10px 0;
+}
+
+.gs-pin {
+  margin: 6px 0;
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.gs-row,
+.gs-host-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  background: var(--bg-tertiary);
+}
+
+.gs-row + .gs-row,
+.gs-host + .gs-host {
+  margin-top: 4px;
+}
+
+.gs-row-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.gs-row-name {
+  overflow: hidden;
+  font-size: 14px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gs-row-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.gs-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  vertical-align: 1px;
+  background: #4caf50;
+  border-radius: 50%;
+}
+
+.gs-pin-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.gs-pin-form input {
+  flex: 1;
+}
+
+.gs-pin-form .gs-pin-input {
+  flex: 0 0 110px;
+}
+
+.gs-host .gs-pin-form {
+  padding: 0 10px;
+}
+
+.gs-host .setting-hint {
+  padding: 0 10px;
+}
+
+/* The browser overlay */
+
+.gs-browser {
+  width: min(1000px, 94vw);
+  max-width: none;
+}
+
+.gs-browser h2 {
+  margin: 0 0 10px;
+}
+
+.gs-lib-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 44px 10px 0; /* room for the overlay's close button */
+}
+
+.gs-lib-head h2 {
+  flex: 1;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gs-lib-head .gs-search {
+  width: 240px;
+}
+
+.gs-lib {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.gs-grid {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 10px;
+  align-content: start;
+  max-height: 64vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.gs-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0;
+  color: var(--text-secondary);
+  text-align: left;
+  background: none;
+  border: 2px solid transparent;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.gs-tile:hover,
+.gs-tile:focus-visible {
+  border-color: var(--text-muted);
+  outline: none;
+}
+
+.gs-tile.selected {
+  border-color: var(--accent);
+}
+
+.gs-tile-cover,
+.gs-detail-cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  background: var(--bg-tertiary);
+}
+
+.gs-cover-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 32px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.gs-tile-name {
+  padding: 0 4px 4px;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gs-detail {
+  flex: 0 0 240px;
+}
+
+.gs-detail h3 {
+  margin: 10px 0 4px;
+  font-size: 16px;
+  color: var(--text-primary);
+}
+
+.gs-genres {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.gs-stream-btn {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.gs-confirm {
+  width: min(460px, 92vw);
+}
+
+.gs-stream-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

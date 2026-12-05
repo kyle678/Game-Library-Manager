@@ -1,0 +1,592 @@
+// ===================================
+// Game Streaming, page side: the Settings section (hosting, pairing, paired
+// PCs) and the "Stream from another PC" browser opened from the toolbar.
+// ===================================
+(() => {
+  const EXT = 'game-streaming';
+  const glm = window.glm;
+  const { escapeHtml } = glm;
+  const call = (channel, ...args) => glm.invoke(EXT, channel, ...args);
+
+  let current = null; // state from main.js
+  let settingsEl = null;
+  let countdown = null;
+  const errorText = err => String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+
+  function apply(next) {
+    current = next;
+    fillSettings();
+    if (browser) browser.stateChanged();
+  }
+
+  async function load() {
+    try {
+      apply(await call('state'));
+    } catch (err) {
+      console.error(`[ext:${EXT}] Could not load:`, err);
+    }
+  }
+
+  /** Resolves true if the user clicks okLabel, false if they close the box. */
+  function confirmBox(title, text, okLabel) {
+    return new Promise((resolve) => {
+      let answer = false;
+      const box = glm.openOverlay({
+        className: 'gs-confirm',
+        html: `
+          <h2>${escapeHtml(title)}</h2>
+          <p class="setting-hint">${escapeHtml(text)}</p>
+          <div class="backup-row">
+            <button type="button" class="primary-btn" data-ok>${escapeHtml(okLabel)}</button>
+            <button type="button" class="action-btn secondary small" data-cancel>Cancel</button>
+          </div>`,
+        onClose: () => resolve(answer),
+      });
+      box.body.querySelector('[data-ok]').addEventListener('click', () => { answer = true; box.close(); });
+      box.body.querySelector('[data-cancel]').addEventListener('click', () => box.close());
+      box.body.querySelector('[data-cancel]').focus();
+    });
+  }
+
+  function ago(ms) {
+    if (!ms) return 'never';
+    const s = Math.round((Date.now() - ms) / 1000);
+    if (s < 60) return 'just now';
+    if (s < 3600) return `${Math.round(s / 60)} min ago`;
+    if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+    return new Date(ms).toLocaleDateString();
+  }
+
+  // ===================================
+  // Settings
+  // ===================================
+
+  function renderSettings(el) {
+    settingsEl = el;
+    el.innerHTML = `
+      <div class="gs-block">
+        <h4 class="gs-heading">Host: let paired PCs play games from this PC</h4>
+        <label class="toggle-row">
+          <input type="checkbox" id="gsHosting">
+          <span>Allow streaming from this PC</span>
+        </label>
+        <p class="setting-hint" id="gsHostStatus"></p>
+        <div class="gs-fields">
+          <label class="gs-field">
+            <span>PC name</span>
+            <input type="text" id="gsName" maxlength="64" spellcheck="false">
+          </label>
+          <label class="gs-field gs-field-port">
+            <span>Port</span>
+            <input type="number" id="gsPort" min="1024" max="65535">
+          </label>
+        </div>
+        <label class="toggle-row">
+          <input type="checkbox" id="gsOutside">
+          <span>Accept connections from outside my network</span>
+        </label>
+        <p class="setting-hint" id="gsOutsideHint"></p>
+        <div id="gsPairing" class="gs-pairing"></div>
+        <div id="gsClients"></div>
+      </div>
+      <div class="gs-block">
+        <h4 class="gs-heading">Client: play games from another PC</h4>
+        <p class="setting-hint">Click <strong>📡</strong> at the top of the library to find PCs on your network, pair with one and browse its games.</p>
+        <div id="gsHosts"></div>
+      </div>`;
+
+    el.querySelector('#gsHosting').addEventListener('change', e => save({ hosting: e.target.checked }));
+    el.querySelector('#gsOutside').addEventListener('change', async (e) => {
+      const box = e.target;
+      if (!box.checked) {
+        save({ allowOutside: false });
+        return;
+      }
+      box.checked = false; // until confirmed
+      const ok = await confirmBox('Accept connections from outside your network?',
+        'Only PCs you paired can connect, but this PC will answer anyone who can reach its port. Leave this off unless you use a VPN such as Tailscale or have set up port forwarding yourself.',
+        'Accept outside connections');
+      if (ok) save({ allowOutside: true });
+    });
+    el.querySelector('#gsName').addEventListener('change', e => save({ name: e.target.value }));
+    el.querySelector('#gsPort').addEventListener('change', e => save({ port: Number(e.target.value) }));
+    el.addEventListener('click', onSettingsClick);
+    fillSettings();
+  }
+
+  async function save(patch) {
+    try {
+      apply(await call('set-settings', patch));
+    } catch (err) {
+      glm.notify(errorText(err), 'error');
+      load();
+    }
+  }
+
+  async function onSettingsClick(e) {
+    const btn = e.target.closest('button[data-gs]');
+    if (!btn) return;
+    const action = btn.dataset.gs;
+    try {
+      if (action === 'pair-start') {
+        await call('start-pairing');
+        await load();
+      } else if (action === 'pair-cancel') {
+        await call('cancel-pairing');
+        await load();
+      } else if (action === 'revoke') {
+        const name = btn.dataset.name;
+        if (!await confirmBox(`Remove ${name}?`, `It won't be able to connect to this PC until it is paired again.`, 'Remove')) return;
+        apply(await call('revoke-client', btn.dataset.id));
+      } else if (action === 'forget') {
+        const name = btn.dataset.name;
+        if (!await confirmBox(`Forget ${name}?`, `To play its games again you'll need to pair with it again.`, 'Forget')) return;
+        apply(await call('forget-host', btn.dataset.id));
+      }
+    } catch (err) {
+      glm.notify(errorText(err), 'error');
+    }
+  }
+
+  function setValue(input, value) {
+    if (document.activeElement !== input) input.value = value;
+  }
+
+  function fillSettings() {
+    if (!settingsEl || !current) return;
+    const el = settingsEl;
+    const { settings, hosting } = current;
+    el.querySelector('#gsHosting').checked = settings.hosting;
+    el.querySelector('#gsOutside').checked = settings.allowOutside;
+    setValue(el.querySelector('#gsName'), settings.name);
+    el.querySelector('#gsName').placeholder = current.defaultName;
+    setValue(el.querySelector('#gsPort'), String(settings.port));
+
+    const status = el.querySelector('#gsHostStatus');
+    status.classList.toggle('error', Boolean(hosting.error));
+    status.classList.toggle('ok', hosting.listening);
+    if (hosting.error) {
+      status.textContent = hosting.error;
+    } else if (hosting.listening) {
+      const where = hosting.addresses.length ? hosting.addresses.map(a => `${a}:${hosting.port}`).join(', ') : `port ${hosting.port}`;
+      status.textContent = `Hosting as "${current.name}" on ${where}. If Windows asks whether to allow Game Library Manager on private networks, allow it.`;
+    } else {
+      status.textContent = 'Off. Nothing on this PC is listening.';
+      status.classList.remove('ok');
+    }
+    el.querySelector('#gsOutsideHint').textContent = settings.allowOutside
+      ? 'On: paired PCs can connect from any address that reaches this PC. Nothing is opened on your router by this app.'
+      : 'Off: only PCs on your home network can connect. Nothing is opened on your router.';
+
+    // Pairing
+    const pairingEl = el.querySelector('#gsPairing');
+    clearInterval(countdown);
+    countdown = null;
+    if (current.pairing) {
+      const pin = current.pairing.pin;
+      pairingEl.innerHTML = `
+        <p class="setting-hint">On the other PC, click <strong>📡</strong> in the library, choose "${escapeHtml(current.name)}" and enter this PIN:</p>
+        <div class="gs-pin" aria-label="PIN">${escapeHtml(pin.slice(0, 3))} ${escapeHtml(pin.slice(3))}</div>
+        <p class="setting-hint" id="gsPinTimer"></p>
+        <div class="backup-row"><button type="button" class="action-btn secondary small" data-gs="pair-cancel">Cancel</button></div>`;
+      const tick = () => {
+        const left = Math.max(0, Math.round((current.pairing ? current.pairing.expiresAt - Date.now() : 0) / 1000));
+        const timer = pairingEl.querySelector('#gsPinTimer');
+        if (timer) timer.textContent = `Works once, for ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} more.`;
+        if (left <= 0) load();
+      };
+      tick();
+      countdown = setInterval(tick, 1000);
+    } else {
+      pairingEl.innerHTML = `
+        <div class="backup-row">
+          <button type="button" class="action-btn secondary small" data-gs="pair-start"${hosting.listening ? '' : ' disabled'}>Pair a device…</button>
+        </div>`;
+    }
+
+    // Paired clients
+    const clientsEl = el.querySelector('#gsClients');
+    clientsEl.innerHTML = current.clients.length ? `
+      <div class="gs-subheading">PCs that can play from this one</div>
+      ${current.clients.map(c => `
+        <div class="gs-row">
+          <span class="gs-row-main">
+            <span class="gs-row-name">${escapeHtml(c.name)}</span>
+            <span class="gs-row-meta">${c.connected ? '<span class="gs-dot"></span>Connected' : `Last seen ${escapeHtml(ago(c.lastSeen))}`}</span>
+          </span>
+          <button type="button" class="action-btn secondary small" data-gs="revoke" data-id="${escapeHtml(c.deviceId)}" data-name="${escapeHtml(c.name)}">Remove</button>
+        </div>`).join('')}` : '';
+
+    // Paired hosts
+    const hostsEl = el.querySelector('#gsHosts');
+    hostsEl.innerHTML = current.hosts.length ? `
+      <div class="gs-subheading">PCs this one can play from</div>
+      ${current.hosts.map(h => `
+        <div class="gs-row">
+          <span class="gs-row-main">
+            <span class="gs-row-name">${escapeHtml(h.name)}</span>
+            <span class="gs-row-meta">${escapeHtml(h.address)}:${h.port}${h.usable ? '' : ' · pairing unreadable, pair again'}</span>
+          </span>
+          <button type="button" class="action-btn secondary small" data-gs="forget" data-id="${escapeHtml(h.deviceId)}" data-name="${escapeHtml(h.name)}">Forget</button>
+        </div>`).join('')}` : '';
+  }
+
+  // ===================================
+  // Remote library browser
+  // ===================================
+
+  let browser = null;
+
+  function formatPlaytime(ms) {
+    if (!ms) return 'Not played';
+    const minutes = Math.round(ms / 60000);
+    return minutes < 60 ? `${minutes} min played` : `${(minutes / 60).toFixed(minutes < 600 ? 1 : 0)} h played`;
+  }
+
+  function formatSize(bytes) {
+    if (typeof bytes !== 'number') return '';
+    return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
+  }
+
+  function isImageUrl(value) {
+    return typeof value === 'string' && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(value);
+  }
+
+  function openBrowser() {
+    if (browser) return;
+    const overlay = glm.openOverlay({
+      className: 'gs-browser',
+      html: '<div class="gs-browser-body"></div>',
+      onClose: () => {
+        if (browser) browser.dispose();
+        browser = null;
+        call('disconnect').catch(() => {});
+      },
+    });
+    const root = overlay.body.querySelector('.gs-browser-body');
+    const covers = new Map(); // `${hostId}|${gameId}` -> data URL | null
+    const queue = [];
+    let loadingCovers = 0;
+    let observer = null;
+    let view = { name: 'hosts' };
+    let found = null; // discovered hosts, or null while searching
+    let searching = false;
+    let pairFor = null; // deviceId (or 'manual') whose PIN form is open
+    let busy = false;
+    let message = null; // { text, error }
+    let unsubs = [];
+
+    // ---------- hosts view ----------
+
+    async function search() {
+      searching = true;
+      render();
+      try {
+        found = await call('discover');
+      } catch (err) {
+        found = [];
+        message = { text: errorText(err), error: true };
+      }
+      searching = false;
+      render();
+    }
+
+    function hostRow(h, paired) {
+      const id = h.deviceId;
+      const pinForm = pairFor === id ? `
+        <form class="gs-pin-form" data-pair="${escapeHtml(id)}" data-address="${escapeHtml(`${h.address}:${h.port}`)}">
+          <input type="text" name="pin" inputmode="numeric" maxlength="7" placeholder="6-digit PIN" autocomplete="off" aria-label="PIN shown on ${escapeHtml(h.name)}">
+          <button type="submit" class="primary-btn"${busy ? ' disabled' : ''}>Pair</button>
+          <button type="button" class="action-btn secondary small" data-gs-act="pair-cancel">Cancel</button>
+        </form>
+        <p class="setting-hint">On ${escapeHtml(h.name)}, open Settings → Extensions → Game Streaming and click "Pair a device" to see the PIN.</p>` : '';
+      return `
+        <div class="gs-host">
+          <div class="gs-host-line">
+            <span class="gs-row-main">
+              <span class="gs-row-name">${escapeHtml(h.name)}</span>
+              <span class="gs-row-meta">${escapeHtml(h.address)}:${h.port}${paired && h.connected ? ' · <span class="gs-dot"></span>connected' : ''}</span>
+            </span>
+            ${paired
+              ? `<button type="button" class="primary-btn" data-gs-act="open" data-id="${escapeHtml(id)}">Browse games</button>`
+              : `<button type="button" class="action-btn secondary small" data-gs-act="pair" data-id="${escapeHtml(id)}">Pair…</button>`}
+          </div>
+          ${pinForm}
+        </div>`;
+    }
+
+    function renderHosts() {
+      const paired = current ? current.hosts : [];
+      const pairedIds = new Set(paired.map(h => h.deviceId));
+      const others = (found || []).filter(h => !pairedIds.has(h.deviceId));
+      root.innerHTML = `
+        <h2>Play games from another PC</h2>
+        ${message ? `<p class="setting-hint ${message.error ? 'error' : 'ok'}">${escapeHtml(message.text)}</p>` : ''}
+        <div class="gs-subheading">Paired PCs</div>
+        ${paired.length ? paired.map(h => hostRow(h, true)).join('') : '<p class="setting-hint">None yet. Pair with a PC below.</p>'}
+        <div class="gs-subheading gs-subheading-row">
+          <span>On your network</span>
+          <button type="button" class="link-btn" data-gs-act="search"${searching ? ' disabled' : ''}>${searching ? 'Searching…' : 'Search again'}</button>
+        </div>
+        ${found === null ? '<p class="setting-hint">Searching…</p>'
+          : others.length ? others.map(h => hostRow(h, false)).join('')
+            : `<p class="setting-hint">${found.length ? 'No other PCs.' : 'No PCs found. On the other PC, turn on "Allow streaming from this PC" in Settings → Extensions → Game Streaming, or add it by address.'}</p>`}
+        <div class="gs-subheading">Add by address</div>
+        <form class="gs-pin-form" data-pair="manual">
+          <input type="text" name="address" placeholder="192.168.1.20 or 192.168.1.20:47700" spellcheck="false" aria-label="Address of the other PC">
+          <input type="text" name="pin" inputmode="numeric" maxlength="7" placeholder="PIN" autocomplete="off" aria-label="PIN" class="gs-pin-input">
+          <button type="submit" class="primary-btn"${busy ? ' disabled' : ''}>Pair</button>
+        </form>`;
+      const pinInput = root.querySelector(`form[data-pair="${CSS.escape(pairFor || '')}"] input[name="pin"]`);
+      if (pinInput && pairFor !== 'manual') pinInput.focus();
+    }
+
+    async function submitPair(form) {
+      const address = form.dataset.pair === 'manual' ? form.elements.address.value : form.dataset.address;
+      const pin = form.elements.pin.value.replace(/\s/g, '');
+      busy = true;
+      message = { text: 'Pairing…', error: false };
+      render();
+      try {
+        const result = await call('pair', address, pin);
+        message = null;
+        pairFor = null;
+        busy = false;
+        await load();
+        glm.notify(`Paired with ${result.name}`, 'success');
+        openLibrary(result.hostId);
+        return;
+      } catch (err) {
+        message = { text: errorText(err), error: true };
+      }
+      busy = false;
+      render();
+    }
+
+    // ---------- library view ----------
+
+    async function openLibrary(hostId) {
+      const host = current && current.hosts.find(h => h.deviceId === hostId);
+      view = { name: 'library', hostId, hostName: host ? host.name : 'PC', games: null, error: null, filter: '', selected: null };
+      render();
+      try {
+        const lib = await call('library', hostId);
+        if (view.hostId !== hostId) return;
+        view.hostName = lib.hostName || view.hostName;
+        view.games = (lib.games || []).slice().sort((a, b) => a.name.localeCompare(b.name));
+        load();
+      } catch (err) {
+        if (view.hostId !== hostId) return;
+        view.error = errorText(err);
+      }
+      render();
+    }
+
+    function coverKey(gameId) {
+      return `${view.hostId}|${gameId}`;
+    }
+
+    function coverHtml(game, cls) {
+      const url = covers.get(coverKey(game.id));
+      if (isImageUrl(url)) return `<img class="${cls}" src="${url}" alt="">`;
+      return `<span class="${cls} gs-cover-empty">${escapeHtml(game.name.slice(0, 1).toUpperCase())}</span>`;
+    }
+
+    function visibleGames() {
+      const q = view.filter.trim().toLowerCase();
+      return q ? view.games.filter(g => g.name.toLowerCase().includes(q)) : view.games;
+    }
+
+    function renderLibrary() {
+      const header = `
+        <div class="gs-lib-head">
+          <button type="button" class="action-btn secondary small" data-gs-act="back">← PCs</button>
+          <h2>${escapeHtml(view.hostName)}</h2>
+          ${view.games ? `<input type="search" class="gs-search" placeholder="Search ${view.games.length} games" value="${escapeHtml(view.filter)}" aria-label="Search">` : ''}
+        </div>`;
+      if (view.error) {
+        root.innerHTML = `${header}<p class="setting-hint error">${escapeHtml(view.error)}</p>
+          <div class="backup-row"><button type="button" class="action-btn secondary small" data-gs-act="retry">Try again</button></div>`;
+        return;
+      }
+      if (!view.games) {
+        root.innerHTML = `${header}<p class="setting-hint">Connecting to ${escapeHtml(view.hostName)}…</p>`;
+        return;
+      }
+      root.innerHTML = `${header}
+        <div class="gs-lib">
+          <div class="gs-grid" role="list"></div>
+          <aside class="gs-detail"></aside>
+        </div>`;
+      renderGrid();
+      renderDetail();
+    }
+
+    function renderGrid() {
+      const grid = root.querySelector('.gs-grid');
+      if (!grid) return;
+      const games = visibleGames();
+      grid.innerHTML = games.length ? games.map(g => `
+        <button type="button" class="gs-tile${view.selected === g.id ? ' selected' : ''}" role="listitem" data-game="${escapeHtml(g.id)}" title="${escapeHtml(g.name)}">
+          ${coverHtml(g, 'gs-tile-cover')}
+          <span class="gs-tile-name">${escapeHtml(g.name)}</span>
+        </button>`).join('')
+        : `<p class="setting-hint">${view.games.length ? 'No games match.' : `${escapeHtml(view.hostName)} has no games to show.`}</p>`;
+      watchCovers(grid);
+    }
+
+    function renderDetail() {
+      const aside = root.querySelector('.gs-detail');
+      if (!aside) return;
+      const game = view.games.find(g => g.id === view.selected);
+      if (!game) {
+        aside.innerHTML = '<p class="setting-hint">Pick a game to see it here.</p>';
+        return;
+      }
+      const facts = [
+        formatPlaytime(game.playtimeMs),
+        game.lastPlayed ? `Last played ${new Date(game.lastPlayed).toLocaleDateString()}` : '',
+        formatSize(game.folderSize),
+        game.source === 'steam' ? 'Steam' : '',
+      ].filter(Boolean);
+      aside.innerHTML = `
+        ${coverHtml(game, 'gs-detail-cover')}
+        <h3>${game.favorite ? '<span title="Favorite">★</span> ' : ''}${escapeHtml(game.name)}</h3>
+        ${game.genres.length ? `<p class="gs-genres">${game.genres.map(escapeHtml).join(' · ')}</p>` : ''}
+        <p class="setting-hint">${facts.map(escapeHtml).join('<br>')}</p>
+        <button type="button" class="primary-btn gs-stream-btn" disabled title="Streaming isn't built yet">▶ Stream</button>
+        <p class="setting-hint">Streaming isn't built yet: for now you can browse ${escapeHtml(view.hostName)}'s library.</p>`;
+      if (!covers.has(coverKey(game.id))) queueCover(game.id);
+    }
+
+    function watchCovers(grid) {
+      if (observer) observer.disconnect();
+      observer = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          observer.unobserve(entry.target);
+          queueCover(entry.target.dataset.game);
+        }
+      }, { root: grid, rootMargin: '200px' });
+      for (const tile of grid.querySelectorAll('.gs-tile')) {
+        if (!covers.has(coverKey(tile.dataset.game))) observer.observe(tile);
+      }
+    }
+
+    function queueCover(gameId) {
+      const key = coverKey(gameId);
+      if (covers.has(key) || queue.some(q => q.key === key)) return;
+      queue.push({ key, hostId: view.hostId, gameId });
+      pumpCovers();
+    }
+
+    function pumpCovers() {
+      while (loadingCovers < 4 && queue.length) {
+        const job = queue.shift();
+        loadingCovers += 1;
+        call('image', job.hostId, job.gameId, 'cover')
+          .then(url => covers.set(job.key, isImageUrl(url) ? url : null))
+          .catch(() => covers.set(job.key, null))
+          .finally(() => {
+            loadingCovers -= 1;
+            if (!browser) return;
+            if (view.name === 'library' && view.hostId === job.hostId) showCover(job.gameId);
+            pumpCovers();
+          });
+      }
+    }
+
+    function showCover(gameId) {
+      const game = view.games && view.games.find(g => g.id === gameId);
+      if (!game) return;
+      const tile = root.querySelector(`.gs-tile[data-game="${CSS.escape(gameId)}"] .gs-tile-cover`);
+      if (tile) tile.outerHTML = coverHtml(game, 'gs-tile-cover');
+      if (view.selected === gameId) {
+        const big = root.querySelector('.gs-detail-cover');
+        if (big) big.outerHTML = coverHtml(game, 'gs-detail-cover');
+      }
+    }
+
+    // ---------- events ----------
+
+    function render() {
+      if (view.name === 'library') renderLibrary();
+      else renderHosts();
+    }
+
+    root.addEventListener('click', (e) => {
+      const tile = e.target.closest('.gs-tile');
+      if (tile) {
+        view.selected = tile.dataset.game;
+        for (const t of root.querySelectorAll('.gs-tile.selected')) t.classList.remove('selected');
+        tile.classList.add('selected');
+        renderDetail();
+        return;
+      }
+      const btn = e.target.closest('[data-gs-act]');
+      if (!btn || btn.disabled) return;
+      const act = btn.dataset.gsAct;
+      if (act === 'search') search();
+      else if (act === 'pair') { pairFor = btn.dataset.id; message = null; render(); }
+      else if (act === 'pair-cancel') { pairFor = null; render(); }
+      else if (act === 'open') openLibrary(btn.dataset.id);
+      else if (act === 'back') { view = { name: 'hosts' }; message = null; render(); }
+      else if (act === 'retry') openLibrary(view.hostId);
+    });
+    root.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!busy) submitPair(e.target);
+    });
+    root.addEventListener('input', (e) => {
+      if (e.target.classList.contains('gs-search')) {
+        view.filter = e.target.value;
+        renderGrid();
+      }
+    });
+
+    unsubs.push(glm.on(EXT, 'library-changed', ({ hostId }) => {
+      if (view.name === 'library' && view.hostId === hostId && view.games) {
+        call('library', hostId).then((lib) => {
+          if (view.hostId !== hostId) return;
+          view.games = (lib.games || []).slice().sort((a, b) => a.name.localeCompare(b.name));
+          renderGrid();
+          renderDetail();
+        }).catch(() => {});
+      }
+    }));
+    unsubs.push(glm.on(EXT, 'disconnected', ({ hostId, reason }) => {
+      if (view.name === 'library' && view.hostId === hostId && view.games) {
+        view.games = null;
+        view.error = `Disconnected from ${view.hostName}: ${reason}`;
+        render();
+      }
+    }));
+
+    browser = {
+      stateChanged() {
+        // Don't wipe a PIN or address being typed.
+        const typing = [...root.querySelectorAll('input')].some(i => i.value || i === document.activeElement);
+        if (view.name === 'hosts' && !busy && !typing) render();
+      },
+      dispose() {
+        if (observer) observer.disconnect();
+        for (const off of unsubs) off();
+        unsubs = [];
+        queue.length = 0;
+      },
+    };
+    render();
+    search();
+  }
+
+  // ===================================
+  // Registration
+  // ===================================
+
+  glm.registerSettingsSection({ id: EXT, title: 'Game Streaming', render: renderSettings, onOpen: load });
+  if (glm.has && glm.has('registerToolbarButton')) {
+    glm.registerToolbarButton({ id: `${EXT}:browse`, title: 'Play games from another PC', icon: '📡', onClick: openBrowser });
+  }
+  glm.on(EXT, 'state', apply);
+  load();
+})();
