@@ -24,7 +24,8 @@
 //                                     moves, the pointer kept inside the game's window and
 //                                     clicks only on the game's own windows (see WatchGame);
 //                                     and the standard arrow blank while it isn't the pointer
-//                                     shown, so the capture can't draw it (see StartArrowGuard)
+//                                     shown, so the capture can't draw it (see StartArrowGuard);
+//                                     it reports fg, procs, rects (see GameRegion) and uac lines
 // Writes "ready" once started, and "pad-error <text>" if controllers can't be
 // made (ViGEmBus missing).
 //
@@ -412,10 +413,105 @@ static class GlmStreamInput {
     }
   }
 
+  // ---------- what of the screen is the game ----------
+  // Every 100 ms: the parts of the streamed display covered by the game's own
+  // windows and by nothing else on top of them, as "rects full" (the game
+  // fills the display), "rects 0" (none of it) or "rects <n> x0 y0 x1 y1 ..."
+  // (pixels from the display's top left). capture.js blacks out the rest, so
+  // a windowed launcher doesn't show the desktop around it.
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT value, int size);
+  [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] static extern int DwmGetWindowAttributeInt(IntPtr h, int attr, out int value, int size);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT rect);
+  const int WS_EX_TRANSPARENT = 0x20;
+
+  static readonly Dictionary<int, bool> gamePidCache = new Dictionary<int, bool>();
+  static bool IsGamePidCached(int pid) {
+    bool game;
+    if (!gamePidCache.TryGetValue(pid, out game)) gamePidCache[pid] = game = IsGamePid(pid);
+    return game;
+  }
+
+  /** The window as drawn (without Windows 10/11's invisible resize border). */
+  static bool VisibleBounds(IntPtr h, out RECT r) {
+    if (DwmGetWindowAttribute(h, 9, out r, Marshal.SizeOf(typeof(RECT))) == 0) return true; // DWMWA_EXTENDED_FRAME_BOUNDS
+    return GetWindowRect(h, out r);
+  }
+
+  static bool Overlaps(RECT a, RECT b) {
+    return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  }
+
+  static RECT Intersect(RECT a, RECT b) {
+    return new RECT { left = Math.Max(a.left, b.left), top = Math.Max(a.top, b.top), right = Math.Min(a.right, b.right), bottom = Math.Min(a.bottom, b.bottom) };
+  }
+
+  /** a minus b: up to four pieces. */
+  static IEnumerable<RECT> Minus(RECT a, RECT b) {
+    if (!Overlaps(a, b)) { yield return a; yield break; }
+    if (b.top > a.top) yield return new RECT { left = a.left, top = a.top, right = a.right, bottom = b.top };
+    if (b.bottom < a.bottom) yield return new RECT { left = a.left, top = b.bottom, right = a.right, bottom = a.bottom };
+    int top = Math.Max(a.top, b.top), bottom = Math.Min(a.bottom, b.bottom);
+    if (b.left > a.left) yield return new RECT { left = a.left, top = top, right = b.left, bottom = bottom };
+    if (b.right < a.right) yield return new RECT { left = b.right, top = top, right = a.right, bottom = bottom };
+  }
+
+  static string GameRegion() {
+    if (!haveDisplay) return "rects 0";
+    RECT disp = DisplayRect();
+    var covered = new List<RECT>(); // windows above, in front-to-back order
+    var shown = new List<RECT>();
+    bool tooMany = false;
+    EnumWindows((h, param) => { // top of the Z order first
+      if (!IsWindowVisible(h) || IsIconic(h)) return true;
+      int cloaked;
+      if (DwmGetWindowAttributeInt(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true; // DWMWA_CLOAKED
+      RECT r;
+      if (!VisibleBounds(h, out r)) return true;
+      r = Intersect(r, disp);
+      if (r.right <= r.left || r.bottom <= r.top) return true;
+      int pid;
+      GetWindowThreadProcessId(h, out pid);
+      if (IsGamePidCached(pid)) {
+        var pieces = new List<RECT> { r };
+        foreach (RECT c in covered) {
+          var next = new List<RECT>();
+          foreach (RECT piece in pieces) next.AddRange(Minus(piece, c));
+          pieces = next;
+          if (pieces.Count == 0) break;
+        }
+        shown.AddRange(pieces);
+        if (shown.Count > 64) { tooMany = true; return false; }
+        covered.Add(r); // game windows further back are behind this one
+      } else if ((GetWindowLong(h, -20) & WS_EX_TRANSPARENT) == 0) {
+        covered.Add(r); // click-through overlays (drawn over the game) don't hide it
+      }
+      return true;
+    }, IntPtr.Zero);
+    if (tooMany) shown = new List<RECT>(); // can't tell what's what: show nothing
+    long area = 0;
+    foreach (RECT r in shown) area += (long)(r.right - r.left) * (r.bottom - r.top);
+    if (area >= (long)dispWidth * dispHeight) return "rects full";
+    var sb = new StringBuilder("rects " + shown.Count);
+    foreach (RECT r in shown) {
+      sb.Append(' ').Append(r.left - disp.left).Append(' ').Append(r.top - disp.top)
+        .Append(' ').Append(r.right - disp.left).Append(' ').Append(r.bottom - disp.top);
+    }
+    return sb.ToString();
+  }
+
+  /** Windows' admin prompt is up (consent.exe): it can't be seen or answered from the stream. */
+  static bool AdminPromptShown() {
+    var found = Process.GetProcessesByName("consent");
+    foreach (var p in found) p.Dispose();
+    return found.Length > 0;
+  }
+
   static void WatchGame() {
     IntPtr lastWindow = new IntPtr(-1);
-    bool lastFront = false, reported = false, focusedOnce = false;
+    bool lastFront = false, reported = false, focusedOnce = false, lastPrompt = false;
     int lastCount = -1, tick = 0;
+    string lastRegion = null;
     while (true) {
       IntPtr h = GetForegroundWindow();
       if (h != lastWindow) {
@@ -432,7 +528,22 @@ static class GlmStreamInput {
           Console.Out.Flush();
         }
       }
-      if (tick++ % 8 == 0) { // every 2 s
+      string region = GameRegion();
+      if (region != lastRegion) {
+        lastRegion = region;
+        Console.WriteLine(region);
+        Console.Out.Flush();
+      }
+      if (tick % 5 == 0) { // every 0.5 s
+        bool prompt = AdminPromptShown();
+        if (prompt != lastPrompt) {
+          lastPrompt = prompt;
+          Console.WriteLine(prompt ? "uac 1" : "uac 0");
+          Console.Out.Flush();
+        }
+      }
+      if (tick++ % 20 == 0) { // every 2 s
+        gamePidCache.Clear(); // process ids get reused
         int n = CountGameProcesses();
         if (n != lastCount) {
           lastCount = n;
@@ -446,7 +557,7 @@ static class GlmStreamInput {
           lastWindow = new IntPtr(-1);
         }
       }
-      Thread.Sleep(250);
+      Thread.Sleep(100);
     }
   }
 

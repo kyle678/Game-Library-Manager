@@ -809,23 +809,32 @@ function getKnownGame(gameId) {
  * keeps running if the launcher closes, and output can't fill a buffer.
  * Programs that need elevation (common for uninstallers) fall back to the
  * shell, which shows the UAC prompt.
+ *
+ * noElevation: start it as the current user even if it asks for admin
+ * (Windows' RunAsInvoker compatibility layer, inherited by what it starts)
+ * and never fall back to the shell's prompt. For launches nobody at this PC
+ * can approve, such as a stream.
  */
-function startDetached(file) {
+function startDetached(file, { noElevation = false } = {}) {
   return new Promise((resolve) => {
     let child;
     const fallback = async (err) => {
+      if (noElevation) {
+        resolve({ success: false, error: `It needs administrator approval on this PC (${err.message})` });
+        return;
+      }
       const shellError = await shell.openPath(file);
       if (shellError) resolve({ success: false, error: shellError || err.message });
       else resolve({ success: true });
     };
 
     try {
-      child = spawn(file, [], {
-        cwd: path.dirname(file),
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: false,
-      });
+      const options = { cwd: path.dirname(file), detached: true, stdio: 'ignore', windowsHide: false };
+      if (noElevation) {
+        const layers = String(process.env.__COMPAT_LAYER || '').split(/\s+/).filter(l => l && l !== 'RunAsInvoker');
+        options.env = { ...process.env, __COMPAT_LAYER: [...layers, 'RunAsInvoker'].join(' ') };
+      }
+      child = spawn(file, [], options);
     } catch (err) {
       fallback(err);
       return;
@@ -888,7 +897,7 @@ async function beforeLaunch(game, target) {
  * Launches a scanned game: the given exe, 'steam', or (by default) whatever was
  * launched last time. Starts play time tracking on success.
  */
-async function launchGame(game, exePath = null) {
+async function launchGame(game, exePath = null, { noElevation = false } = {}) {
   const target = exePath || resolveLaunchTarget(game);
   if (!target) return { success: false, error: 'No executable found for this game' };
 
@@ -906,7 +915,7 @@ async function launchGame(game, exePath = null) {
       return { success: false, error: `Executable not found: ${target}` };
     }
     await beforeLaunch(game, target);
-    result = await startDetached(target);
+    result = await startDetached(target, { noElevation });
   }
 
   if (result.success) {
@@ -1819,10 +1828,10 @@ function createExtensionHost() {
     saves: savesForExtensions(),
     library: libraryForExtensions(),
     notify: (toast) => sendWhenReady('ext-notify', toast),
-    launchGame: async (gameId, byName) => {
+    launchGame: async (gameId, byName, { noElevation = false } = {}) => {
       const game = getGame(gameId);
       if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
-      const result = await launchGame(game);
+      const result = await launchGame(game, null, { noElevation });
       // Tell the window, as a shortcut launch does, so it shows the game as played.
       sendWhenReady('shortcut-launch', { id: game.id, name: game.name, ...result, by: byName });
       return result;

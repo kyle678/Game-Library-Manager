@@ -117,6 +117,22 @@ function buildHelper(dir) {
   return promise;
 }
 
+/**
+ * The helper's "rects" line: 'full' (the game fills the display) or a list of
+ * [x0, y0, x1, y1] pixel boxes on the display that show the game (may be empty).
+ */
+function parseRegion(line) {
+  const parts = line.split(' ').slice(1);
+  if (parts[0] === 'full') return 'full';
+  const n = Number(parts[0]);
+  if (!Number.isInteger(n) || n < 0 || n > 64 || parts.length !== 1 + n * 4) return null;
+  const nums = parts.slice(1).map(Number);
+  if (nums.some(v => !Number.isFinite(v))) return null;
+  const boxes = [];
+  for (let i = 0; i < n; i++) boxes.push(nums.slice(i * 4, i * 4 + 4));
+  return boxes;
+}
+
 const int = (v, min, max) => (Number.isFinite(v) ? Math.max(min, Math.min(max, Math.round(v))) : null);
 
 /** Turns checked input events into helper commands. Exported for testing. */
@@ -174,7 +190,7 @@ class InputSink {
    * @param {object} [opts]
    * @param {(text: string) => void} [opts.onNotice] something the person watching should know
    * @param {string} [opts.gameDir] the game's folder: input only reaches the game (see input-helper.cs)
-   * @param {(e: { front?: boolean, procs?: number, failed?: string }) => void} [opts.onGame]
+   * @param {(e: { front?: boolean, procs?: number, failed?: string, adminPrompt?: boolean, region?: 'full'|number[][] }) => void} [opts.onGame]
    *        whether the game is in front, how many of its programs run, or that the helper failed
    */
   constructor(helperDir, rect, log, { onNotice = () => {}, gameDir = null, onGame = () => {} } = {}) {
@@ -199,6 +215,11 @@ class InputSink {
           out = out.slice(nl + 1);
           if (line === 'fg 1' || line === 'fg 0') this.onGame({ front: line === 'fg 1' });
           else if (/^procs \d+$/.test(line)) this.onGame({ procs: Number(line.slice(6)) });
+          else if (line === 'uac 1' || line === 'uac 0') this.onGame({ adminPrompt: line === 'uac 1' });
+          else if (line.startsWith('rects ')) {
+            const region = parseRegion(line);
+            if (region) this.onGame({ region });
+          }
           else if (line.startsWith('pad-error ')) {
             const why = line.slice(10);
             this.log.info(`input helper: controller: ${why}`);
@@ -358,4 +379,4 @@ async function closeGame(helperDir, dir, graceSeconds = 20) {
   return { asked: Number(m[1]), ended: Number(m[2]), failed: Number(m[3]), found: Number(m[4]) };
 }
 
-module.exports = { InputSink, CursorHider, toCommand, closeGame, idleMs, safeGameFolder, KEYS };
+module.exports = { InputSink, CursorHider, parseRegion, toCommand, closeGame, idleMs, safeGameFolder, KEYS };

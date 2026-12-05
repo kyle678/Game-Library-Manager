@@ -19,6 +19,7 @@
   let sourceHeight = 0;
   let feedback = null;      // the client's latest view of the stream
   let capturedFps = 0;
+  let masker = null;        // a game: blacks out everything but the game's windows
 
   const send = msg => bridge.send(msg);
   const fail = (err) => send({ type: 'error', message: String((err && err.message) || err) });
@@ -223,6 +224,58 @@
     for (const track of stream.getTracks()) track.enabled = !paused;
   }
 
+  // ---------- only the game ----------
+  //
+  // The whole display is captured, but a game stream must show nothing but
+  // the game. main.js passes the parts of the display its windows cover (from
+  // the input helper, every 100 ms): 'full' passes the picture through as it
+  // is; otherwise each frame is redrawn with everything else black. Until the
+  // first report, and when the game has no window, the picture is all black.
+  function makeMasker(rawTrack, displayW, displayH, region) {
+    if (typeof MediaStreamTrackProcessor !== 'function' || typeof MediaStreamTrackGenerator !== 'function') return null;
+    const processor = new MediaStreamTrackProcessor({ track: rawTrack });
+    const generator = new MediaStreamTrackGenerator({ kind: 'video' });
+    let current = region || [];
+    let canvas = null;
+    let g = null;
+    const transformer = new TransformStream({
+      transform(frame, controller) {
+        const r = current;
+        if (r === 'full') {
+          controller.enqueue(frame);
+          return;
+        }
+        const w = frame.displayWidth;
+        const h = frame.displayHeight;
+        if (!canvas || canvas.width !== w || canvas.height !== h) {
+          canvas = new OffscreenCanvas(w, h);
+          g = canvas.getContext('2d', { alpha: false });
+        }
+        g.fillStyle = '#000';
+        g.fillRect(0, 0, w, h);
+        if (r.length) {
+          const sx = w / displayW;
+          const sy = h / displayH;
+          g.save();
+          g.beginPath();
+          for (const [x0, y0, x1, y1] of r) g.rect(x0 * sx, y0 * sy, (x1 - x0) * sx, (y1 - y0) * sy);
+          g.clip();
+          g.drawImage(frame, 0, 0, w, h);
+          g.restore();
+        }
+        const out = new VideoFrame(canvas, { timestamp: frame.timestamp });
+        frame.close();
+        controller.enqueue(out);
+      },
+    });
+    processor.readable.pipeThrough(transformer).pipeTo(generator.writable)
+      .catch(err => send({ type: 'log', message: `mask stopped: ${err.message}` }));
+    return {
+      track: generator,
+      set(next) { current = next === 'full' ? 'full' : Array.isArray(next) ? next : []; },
+    };
+  }
+
   async function start(cfg) {
     config = { ...cfg, fps: cfg.fps || 60 };
     stream = await capture(config);
@@ -233,12 +286,19 @@
     setPaused(cfg.paused);
     const settings = videoTrack.getSettings();
     sourceHeight = settings.height || cfg.height;
+    let sendTrack = videoTrack;
+    if (cfg.mask) {
+      masker = makeMasker(videoTrack, cfg.width || settings.width, cfg.height || settings.height, cfg.region);
+      if (!masker) throw new Error('This version can’t limit the picture to the game, so it isn’t streamed');
+      masker.track.contentHint = 'motion';
+      sendTrack = masker.track;
+    }
     quality = new window.GsAdapt.QualityController(cfg.mode, { priority: cfg.priority, fps: cfg.fpsCap });
 
     pc = new RTCPeerConnection({ iceServers: [] }); // same network: direct connection only
-    const transceiver = pc.addTransceiver(videoTrack, {
+    const transceiver = pc.addTransceiver(sendTrack, {
       direction: 'sendonly',
-      streams: [new MediaStream([videoTrack])],
+      streams: [new MediaStream([sendTrack])],
       sendEncodings: [encodingFor(quality.current())],
     });
     videoSender = transceiver.sender;
@@ -341,6 +401,8 @@
     pc = null;
     if (stream) for (const t of stream.getTracks()) t.stop();
     stream = null;
+    if (masker) masker.track.stop();
+    masker = null;
   }
 
   bridge.on(async (msg) => {
@@ -352,6 +414,8 @@
         await pc.addIceCandidate(msg.candidate);
       } else if (msg.type === 'paused') {
         setPaused(msg.paused !== false);
+      } else if (msg.type === 'mask') {
+        if (masker) masker.set(msg.region);
       } else if (msg.type === 'quality' && quality) {
         // Older clients send only the mode: keep the cap and priority then.
         if (msg.priority !== undefined) quality.setPriority(String(msg.priority));

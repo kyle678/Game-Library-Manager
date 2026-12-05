@@ -135,6 +135,9 @@ class HostSession {
     this.timers = [];
     this.lastStats = null;
     this.paused = this.kind === 'game'; // a game's picture is hidden until the game is in front
+    // A game: the parts of the display that show it ('full', or pixel boxes);
+    // everything else is blacked out (capture.js). null until the helper reports.
+    this.region = null;
     this.gameSeen = false;     // its programs have been seen running
   }
 
@@ -147,7 +150,9 @@ class HostSession {
     if (!safeGameFolder(this.game.path)) throw new Error(`${this.title} can't be streamed: its folder (${this.game.path}) is too broad to tell the game apart from other programs`);
     const running = this.ctx.games.playing().includes(this.game.id);
     if (!running) {
-      const result = await this.ctx.games.launch(this.game.id);
+      // Nobody at this PC can answer an admin prompt: start the game as the
+      // current user (a launcher that asks for admin out of habit runs anyway).
+      const result = await this.ctx.games.launch(this.game.id, { noElevation: true });
       if (!result.success) throw new Error(`Could not start ${this.title}: ${result.error || 'unknown error'}`);
     }
     const { rect, ...source } = await screenSource();
@@ -198,6 +203,7 @@ class HostSession {
         this._toCapture({
           type: 'init', ...source, ...VIDEO, mode: this.quality, fpsCap: this.fps, priority: this.priority,
           input: this.allowInput, paused: this.paused,
+          mask: this.kind === 'game', region: this.region,
         });
         if (this.kind === 'game') this._toClient({ type: 'paused', paused: this.paused, starting: !this.gameSeen });
         break;
@@ -246,6 +252,15 @@ class HostSession {
     if (this.ended) return;
     if (e.failed) {
       this.end(`The host couldn't follow the game window: ${e.failed}`);
+    } else if (e.region) {
+      this.region = e.region;
+      this._toCapture({ type: 'mask', region: e.region });
+    } else if (typeof e.adminPrompt === 'boolean') {
+      if (!e.adminPrompt) return;
+      // Windows' admin prompt is on its own secure screen: it can't be seen or
+      // answered from the stream (and is never shown in it).
+      // The stream can't go on past it: stop, and say why.
+      this.end(`${this.title} (or something else on the host PC) asked for administrator approval. That can only be given at the host PC, where the prompt is waiting, so the stream stopped.`, { local: true });
     } else if (typeof e.front === 'boolean') {
       this.paused = !e.front;
       this._toCapture({ type: 'paused', paused: this.paused });

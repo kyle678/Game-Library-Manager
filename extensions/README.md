@@ -255,7 +255,7 @@ few MB at most) and put big data in files under `ctx.dataPath`.
 | `ctx.games.list(options?)` | Deep-frozen copies of the **installed** games from the last scan (empty before the first scan). *1.3.0:* with `{ includeUninstalled: true }`, also the [games that aren't installed](#games-that-arent-installed) any more. |
 | `ctx.games.get(id, options?)` | One installed game, or `null`. A game's `id` is its folder path. *1.3.0:* with `{ includeUninstalled: true }`, also a game that isn't installed. |
 | `ctx.games.playing()` | Frozen array of the ids of games started from the app (or a desktop shortcut) that are running right now. Empty when none are. Games started some other way aren't tracked. |
-| `ctx.games.launch(gameId)` | *1.5.0.* Start an installed game the way its **Play** button does: the target it was last launched with, every extension's [before-launch handlers](#ctx-reference), play time, `'game-launched'` and, when it's over, the after-exit handlers. The window shows a toast "Launching *name* (started by *your extension's name*)…". Resolves to `{ success: true }` or `{ success: false, error }`; never throws. Refused for games that aren't installed or aren't in the last scan, and after the extension is turned off. Only launch when the user asked for it (a click in your UI, a request from a PC they paired). |
+| `ctx.games.launch(gameId, options?)` | *1.5.0.* Start an installed game the way its **Play** button does: the target it was last launched with, every extension's [before-launch handlers](#ctx-reference), play time, `'game-launched'` and, when it's over, the after-exit handlers. The window shows a toast "Launching *name* (started by *your extension's name*)…". *1.5.3:* `options.noElevation: true` starts it as the current user even when it asks for administrator rights (Windows' `RunAsInvoker` compatibility layer, which programs it starts inherit) and never shows Windows' admin prompt: for launches nobody at the PC can approve, such as a stream. A game that asks for admin only out of habit then runs; one that really needs it may fail. Resolves to `{ success: true }` or `{ success: false, error }`; never throws. Refused for games that aren't installed or aren't in the last scan, and after the extension is turned off. Only launch when the user asked for it (a click in your UI, a request from a PC they paired). |
 | `ctx.games.image(gameId, kind?)` | *1.5.0.* The image the app shows for a game, as a `data:` URL, or `null` when there's none: `kind` `'cover'` (default, the tile image) or `'hero'` (the panel banner). Same choice as the app: the user's cover, else an extension's suggestion, else the art the scan found. The exe icon isn't included. Works for remembered games that aren't installed too. |
 
 Game fields: `id`, `name` (as scanned), `folderName`, `path`, `source`
@@ -1287,7 +1287,8 @@ the stream window (see the Streaming notes below).*
 - **Streaming** (`streams.js`, `capture.*`, `player.*`, `window-preload.js`):
   - The client asks for a game with `'stream-start'`; the host refuses
     anything else (there is no desktop streaming: see **Games only**). The
-    host launches it with `ctx.games.launch` unless it's already running, then
+    host launches it with `ctx.games.launch(id, { noElevation: true })` (no
+    admin prompt nobody could answer) unless it's already running, then
     opens a hidden window (`capture.html`) that captures the main display and
     the PC's sound (Windows loopback) with `getUserMedia` and a
     `desktopCapturer` source, and sends them over WebRTC. The client shows them
@@ -1468,6 +1469,18 @@ the stream window (see the Streaming notes below).*
     Keys that would leave the game are never sent: the Windows keys,
     Alt+Tab, Alt+Esc, Ctrl+Esc, Ctrl+Shift+Esc, and the controller's Guide
     button (it opens the Xbox Game Bar).
+  - Only the game is ever in the picture. The input helper reports, every
+    100 ms, which parts of the display the game's own windows cover with
+    nothing else on top (`rects full`, `rects 0` or pixel boxes; click-through
+    overlays don't count as on top). `capture.js` passes the picture through
+    when the game fills the display and otherwise redraws each frame
+    (`MediaStreamTrackProcessor` → `OffscreenCanvas` →
+    `MediaStreamTrackGenerator`) with everything else black, so a windowed
+    launcher doesn't show the desktop around it. Until the first report the
+    picture is black; without those APIs the game isn't streamed at all.
+  - If Windows' admin prompt (`consent.exe`) comes up, the stream stops with
+    a message saying it can only be answered at the host PC: it's on a
+    secure screen the stream can't show or click.
   - While the game isn't in front (minimized, or another window took its
     place) the capture sends black frames and silence
     (`track.enabled = false`), and the client says why; clicking that

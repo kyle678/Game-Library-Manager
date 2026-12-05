@@ -503,16 +503,21 @@ class ExtensionHost {
         /**
          * Launch an installed game as the app's Play button does: its last-used
          * target, before-launch handlers, play time and 'game-launched'.
+         * options.noElevation: start it without administrator rights and never
+         * show Windows' admin prompt (for launches nobody at this PC can approve,
+         * such as a stream); a game that asks for admin only out of habit runs
+         * anyway, one that really needs it may fail or exit.
          * Resolves to { success, error? }. Refused after the extension is turned off.
          */
-        async launch(gameId) {
+        async launch(gameId, options = {}) {
           if (!host.active.has(id)) return { success: false, error: 'Extension is not running' };
           if (!host.launchGame) return { success: false, error: 'Launching is not available' };
           if (typeof gameId !== 'string' || !host._games().some(g => g.id === gameId)) {
             return { success: false, error: 'Game not found or not installed' };
           }
           try {
-            const result = await host.launchGame(gameId, ext.manifest.name || id);
+            const noElevation = Boolean(options && options.noElevation === true);
+            const result = await host.launchGame(gameId, ext.manifest.name || id, { noElevation });
             return { success: Boolean(result && result.success), ...(result && result.error ? { error: String(result.error) } : {}) };
           } catch (err) {
             return { success: false, error: String((err && err.message) || err) };
