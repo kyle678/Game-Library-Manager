@@ -145,6 +145,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (e.target === settingsOverlay) closeSettings();
   });
   setupSettingsPages();
+  setupUpdates();
   document.getElementById('addFolderBtn').addEventListener('click', addFolder);
   document.getElementById('exportLibraryBtn').addEventListener('click', exportLibrary);
   document.getElementById('importLibraryBtn').addEventListener('click', importLibrary);
@@ -466,6 +467,107 @@ function setupSettingsPages() {
     renderGames();
   });
   showSettingsPage(settingsPage);
+}
+
+// ===================================
+// Updates (Settings → General, and a banner once one is downloaded)
+// ===================================
+
+let updateState = null;
+let updateBannerDismissed = null; // the version whose banner was closed
+
+function updateStatusText(s) {
+  const pct = Math.round((s.progress || 0) * 100);
+  switch (s.status) {
+    case 'checking': return 'Checking for updates…';
+    case 'current': return `You have the latest version${s.lastChecked ? ` (checked ${new Date(s.lastChecked).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})` : ''}.`;
+    case 'available': return `Version ${s.latest} is available.`;
+    case 'downloading': return `Downloading version ${s.latest}… ${pct}%`;
+    case 'ready': return s.canInstall
+      ? `Version ${s.latest} is downloaded and ready to install.`
+      : `Version ${s.latest} is downloaded. Updates install only in the installed app.`;
+    case 'error': return s.error;
+    default: return s.hasToken ? '' : 'Add a GitHub token to check for updates.';
+  }
+}
+
+function renderUpdateState(s) {
+  updateState = s;
+  const status = document.getElementById('updateStatus');
+  document.getElementById('updateVersion').textContent = `Version ${s.current}`;
+  status.textContent = updateStatusText(s);
+  status.classList.toggle('error', s.status === 'error');
+  status.classList.toggle('ok', s.status === 'current' || s.status === 'ready');
+
+  const working = s.status === 'checking' || s.status === 'downloading';
+  const checkBtn = document.getElementById('updateCheckBtn');
+  checkBtn.disabled = working || !s.hasToken;
+  checkBtn.textContent = s.status === 'checking' ? 'Checking…' : 'Check for updates';
+  document.getElementById('updateInstallBtn').hidden = !(s.status === 'ready' && s.canInstall);
+
+  const progress = document.getElementById('updateProgress');
+  progress.hidden = s.status !== 'downloading';
+  document.getElementById('updateProgressBar').style.width = `${Math.round((s.progress || 0) * 100)}%`;
+
+  document.getElementById('updateCheckOnStart').checked = s.checkOnStart;
+  document.getElementById('updateTokenClear').hidden = !s.hasToken;
+  document.getElementById('updateToken').placeholder = s.hasToken ? 'Token saved. Paste a new one to replace it' : 'GitHub token';
+  document.getElementById('updateTokenHint').textContent = s.hasToken
+    ? `Releases come from the private repo ${s.repo}. The token is encrypted and kept only on this PC.`
+    : `Releases come from the private repo ${s.repo}, so a token is needed. On GitHub: Settings → Developer settings → Fine-grained tokens, give it read-only Contents access to that repo, then paste it here.`;
+
+  const banner = document.getElementById('updateBanner');
+  const showBanner = s.status === 'ready' && s.canInstall && updateBannerDismissed !== s.latest;
+  banner.hidden = !showBanner;
+  if (showBanner) document.getElementById('updateBannerText').textContent = `Version ${s.latest} is ready to install.`;
+}
+
+async function installUpdate() {
+  try {
+    await window.api.updateInstall();
+    showNotification('Installing the update. The app will reopen when it’s done.', 'info');
+  } catch (err) {
+    showNotification(String(err.message || err).replace(/^Error invoking remote method[^:]*: (Error: )?/, ''), 'error');
+  }
+}
+
+async function saveUpdateToken(token) {
+  try {
+    renderUpdateState(await window.api.updateSetToken(token));
+    document.getElementById('updateToken').value = '';
+    if (token) {
+      showNotification('Token saved', 'success');
+      renderUpdateState(await window.api.updateCheck());
+    }
+  } catch (err) {
+    showNotification(String(err.message || err).replace(/^Error invoking remote method[^:]*: (Error: )?/, ''), 'error');
+  }
+}
+
+function setupUpdates() {
+  window.api.onUpdateState(renderUpdateState);
+  window.api.updateState().then(renderUpdateState).catch(err => console.error('Update state failed:', err));
+  document.getElementById('updateCheckBtn').addEventListener('click', async () => {
+    updateBannerDismissed = null;
+    renderUpdateState(await window.api.updateCheck());
+  });
+  document.getElementById('updateInstallBtn').addEventListener('click', installUpdate);
+  document.getElementById('updateBannerInstall').addEventListener('click', installUpdate);
+  document.getElementById('updateBannerClose').addEventListener('click', () => {
+    updateBannerDismissed = updateState && updateState.latest;
+    document.getElementById('updateBanner').hidden = true;
+  });
+  document.getElementById('updateCheckOnStart').addEventListener('change', async (e) => {
+    renderUpdateState(await window.api.updateSetCheckOnStart(e.target.checked));
+  });
+  const tokenInput = document.getElementById('updateToken');
+  document.getElementById('updateTokenSave').addEventListener('click', () => {
+    if (tokenInput.value.trim()) saveUpdateToken(tokenInput.value);
+  });
+  tokenInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && tokenInput.value.trim()) saveUpdateToken(tokenInput.value);
+  });
+  document.getElementById('updateTokenClear').addEventListener('click', () => saveUpdateToken(''));
 }
 
 function openSettings(page = settingsPage) {

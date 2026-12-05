@@ -3,6 +3,7 @@
   "version": "1.4.0",
   "description": "A sleek game launcher and library manager for HighCs games",
   "main": "src/main.js",
+  "updateRepo": "kyle678/Game-Library-Manager",
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",

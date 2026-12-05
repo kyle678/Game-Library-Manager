@@ -52,6 +52,17 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('shortcut-launch', listener);
     return () => ipcRenderer.removeListener('shortcut-launch', listener);
   },
+  // Updates (src/updater.js)
+  updateState: () => ipcRenderer.invoke('update-state'),
+  updateCheck: () => ipcRenderer.invoke('update-check'),
+  updateInstall: () => ipcRenderer.invoke('update-install'),
+  updateSetToken: (token) => ipcRenderer.invoke('update-set-token', token),
+  updateSetCheckOnStart: (on) => ipcRenderer.invoke('update-set-check-on-start', on),
+  onUpdateState: (callback) => {
+    const listener = (event, payload) => callback(payload);
+    ipcRenderer.on('update-state', listener);
+    return () => ipcRenderer.removeListener('update-state', listener);
+  },
   listsGet: () => ipcRenderer.invoke('lists-get'),
   listsSave: (lists) => ipcRenderer.invoke('lists-save', lists),
   exportLibrary: (uiSettings) => ipcRenderer.invoke('library-export', uiSettings),

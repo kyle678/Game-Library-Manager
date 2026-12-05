@@ -151,6 +151,29 @@
               </div>
             </div>
             <p class="setting-hint">Saved as soon as you change them.</p>
+
+            <div class="setting-group update-group">
+              <label>Updates</label>
+              <div class="update-status-row">
+                <div class="update-status">
+                  <span class="update-version" id="updateVersion"></span>
+                  <span class="setting-hint" id="updateStatus"></span>
+                </div>
+                <button type="button" class="field-btn" id="updateCheckBtn">Check for updates</button>
+                <button type="button" class="primary-btn update-install-btn" id="updateInstallBtn" hidden>Restart and update</button>
+              </div>
+              <div class="update-progress" id="updateProgress" hidden><div class="update-progress-bar" id="updateProgressBar"></div></div>
+              <label class="toggle-row">
+                <input type="checkbox" id="updateCheckOnStart">
+                <span>Check for updates and download them when the app opens</span>
+              </label>
+              <div class="update-token-row">
+                <input type="password" id="updateToken" placeholder="GitHub token" autocomplete="off" spellcheck="false" aria-label="GitHub token">
+                <button type="button" class="field-btn" id="updateTokenSave">Save</button>
+                <button type="button" class="field-btn" id="updateTokenClear" hidden>Remove</button>
+              </div>
+              <p class="setting-hint" id="updateTokenHint"></p>
+            </div>
           </section>
 
           <section class="settings-page" data-settings-page="library" role="tabpanel">
@@ -207,6 +230,11 @@
 
   <!-- Notification -->
   <div class="notification" id="notification"></div>
+  <div class="update-banner" id="updateBanner" role="status" hidden>
+    <span id="updateBannerText"></span>
+    <button type="button" class="primary-btn" id="updateBannerInstall">Restart and update</button>
+    <button type="button" class="update-banner-close" id="updateBannerClose" aria-label="Later" title="Later">×</button>
+  </div>
 
   <script src="contributions.js"></script>
   <script src="renderer.js"></script>

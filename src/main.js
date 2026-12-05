@@ -13,6 +13,7 @@ const saveLocator = require('./save-locator');
 const accent = require('./accent-icon');
 const { ExtensionHost } = require('./extensions/host');
 const { createExtensionLibrary } = require('./extensions/library');
+const updater = require('./updater');
 
 // Project root is one level above src/. In an installed build this is inside
 // the read-only app.asar archive, so nothing may be written here.
@@ -1949,6 +1950,13 @@ if (!app.requestSingleInstanceLock()) {
     }, {}, (ended) => afterExit(ended));
     registerIPCHandlers();
     registerAccentHandlers();
+    updater.setup({
+      store,
+      ipcMain,
+      sendToRenderer,
+      canQuit: () => !playtime.isTracking(),
+      quit: () => { quitting = true; app.quit(); },
+    });
     createExtensionHost();
     adoptInstallerAccent();
     const gameId = launchArgFrom(process.argv);
