@@ -1,0 +1,10 @@
+{
+  "id": "playtime-stats",
+  "name": "Play Time Stats",
+  "version": "1.0.0",
+  "description": "A stats page for your play time: totals, your most played games and a chart of hours per week. Weekly history starts when you turn it on.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}

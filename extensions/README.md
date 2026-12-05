@@ -1068,3 +1068,28 @@ A notes box in every game's panel (installed or not), saved as you type.
   tooltip, a "Has notes" toggle filter, and a Settings section.
 - Shows: data files in `ctx.dataPath` with an index in storage, debounced saves
   through `glm.invoke`, keeping an input usable across panel re-renders.
+
+### `playtime-stats/`: Play Time Stats
+
+A stats page: total play time, the last 7 and 30 days, a bar chart of hours
+per week for the last 26 weeks (with a table view), and the 10 most played
+games of all time or of the last 4 weeks. Uninstalled games are included.
+
+- `main.js`: appends every counted session (`'session-ended'`) to
+  `ctx.dataPath\sessions.jsonl`, one short JSON line per session
+  (`{ g, s, d }`: game id, start, duration). Lines cut short by a crash are
+  skipped. The log is the history for the chart; play time from before the
+  extension was on (or while it was off) is only in `game.playtime.totalMs`,
+  so each game's total is the larger of the two and the difference is shown as
+  "counted in the totals only". `'stats'` adds the log up by local day and by
+  game, over `ctx.games.list({ includeUninstalled: true })`. A game's sessions
+  are taken out of the log on `'game-removed'`. The log isn't part of the
+  library export.
+- `renderer.js`: the page in `glm.openOverlay`, opened from a ◔ toolbar button
+  (`glm.registerToolbarButton`) and a Settings section; built from plain HTML and
+  CSS (bar heights are inline `style` attributes, which the page CSP allows).
+  Weeks run Monday to Sunday; weeks before the log started are marked. Each
+  bar's tooltip gives the week and its hours. Refreshes while open when play
+  time changes (`glm.onGamesChanged`).
+- Shows: an append-only data file, combining it with the app's own totals, a
+  chart without scripts or libraries, a toolbar button that opens an overlay.
