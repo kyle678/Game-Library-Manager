@@ -11,6 +11,8 @@
 //   b <button 0-4> <down 1|0>         left, right, middle, back, forward
 //   w <vertical> <horizontal>         wheel, in WHEEL_DELTA units (120 = one notch)
 //   r                                 release every key and button held
+//                                     and let the pointer go (mouse commands keep it on the
+//                                     streamed display until the helper exits)
 //   g <pad 0-3> <buttons> <lt> <rt> <lx> <ly> <rx> <ry>
 //                                     a virtual Xbox 360 controller's state (XUSB_REPORT
 //                                     values); the pad is plugged in on first use
@@ -206,6 +208,43 @@ static class GlmStreamInput {
   static readonly HashSet<int> heldKeys = new HashSet<int>();   // scancode | extended << 8
   static readonly HashSet<int> heldButtons = new HashSet<int>();
   static int dispLeft, dispTop, dispWidth = 1, dispHeight = 1;
+  static bool haveDisplay;
+
+  // ---------- keeping the pointer on the streamed display ----------
+  // The person watching sees only this display, so the pointer mustn't wander
+  // onto another one. ClipCursor before each mouse command: Windows drops a
+  // clip when the foreground window changes, and a game may set its own. A
+  // game's own clip inside the display is left alone.
+  [StructLayout(LayoutKind.Sequential)]
+  struct RECT { public int left, top, right, bottom; }
+  [DllImport("user32.dll")] static extern bool ClipCursor(ref RECT rect);
+  [DllImport("user32.dll", EntryPoint = "ClipCursor")] static extern bool ClipCursorNone(IntPtr none);
+  [DllImport("user32.dll")] static extern bool GetClipCursor(out RECT rect);
+  static bool clipped;
+
+  static RECT DisplayRect() {
+    return new RECT { left = dispLeft, top = dispTop, right = dispLeft + dispWidth, bottom = dispTop + dispHeight };
+  }
+
+  static void KeepOnDisplay() {
+    if (!haveDisplay) return;
+    RECT want = DisplayRect(), now;
+    if (!GetClipCursor(out now)) return;
+    bool inside = now.left >= want.left && now.top >= want.top && now.right <= want.right && now.bottom <= want.bottom;
+    if (inside) return;
+    ClipCursor(ref want);
+    clipped = true;
+  }
+
+  /** Let the pointer go again, unless someone else has clipped it since. */
+  static void LetGo() {
+    if (!clipped) return;
+    clipped = false;
+    RECT want = DisplayRect(), now;
+    if (GetClipCursor(out now) && now.left == want.left && now.top == want.top && now.right == want.right && now.bottom == want.bottom) {
+      ClipCursorNone(IntPtr.Zero);
+    }
+  }
 
   static void Send(INPUT input) {
     SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT)));
@@ -263,18 +302,19 @@ static class GlmStreamInput {
       case "d":
         dispLeft = Int(p, 1, -100000, 100000); dispTop = Int(p, 2, -100000, 100000);
         dispWidth = Math.Max(1, Int(p, 3, 1, 100000)); dispHeight = Math.Max(1, Int(p, 4, 1, 100000));
+        haveDisplay = true;
         break;
       case "k": Key(Int(p, 1, 1, 0xFF), Int(p, 2, 0, 1) == 1, Int(p, 3, 0, 1) == 1); break;
-      case "m": Mouse(Int(p, 1, -10000, 10000), Int(p, 2, -10000, 10000), 0, MOUSEEVENTF_MOVE); break;
-      case "a": Absolute(Int(p, 1, 0, 65535), Int(p, 2, 0, 65535)); break;
-      case "b": Button(Int(p, 1, 0, 4), Int(p, 2, 0, 1) == 1); break;
+      case "m": KeepOnDisplay(); Mouse(Int(p, 1, -10000, 10000), Int(p, 2, -10000, 10000), 0, MOUSEEVENTF_MOVE); break;
+      case "a": KeepOnDisplay(); Absolute(Int(p, 1, 0, 65535), Int(p, 2, 0, 65535)); break;
+      case "b": KeepOnDisplay(); Button(Int(p, 1, 0, 4), Int(p, 2, 0, 1) == 1); break;
       case "w": {
         int v = Int(p, 1, -12000, 12000), h = Int(p, 2, -12000, 12000);
         if (v != 0) Mouse(0, 0, unchecked((uint)v), MOUSEEVENTF_WHEEL);
         if (h != 0) Mouse(0, 0, unchecked((uint)h), MOUSEEVENTF_HWHEEL);
         break;
       }
-      case "r": ReleaseAll(); NeutralPads(); break;
+      case "r": ReleaseAll(); NeutralPads(); LetGo(); break;
       case "g":
         Pad(Int(p, 1, 0, 3), Int(p, 2, 0, 0xFFFF), Int(p, 3, 0, 255), Int(p, 4, 0, 255),
           Int(p, 5, -32768, 32767), Int(p, 6, -32768, 32767), Int(p, 7, -32768, 32767), Int(p, 8, -32768, 32767));
@@ -342,6 +382,7 @@ static class GlmStreamInput {
       }
     } finally {
       ReleaseAll(); // the stream ended: never leave a key held down
+      LetGo();
       for (int i = 0; i < 4; i++) Unplug(i);
       if (bus != IntPtr.Zero) CloseHandle(bus);
     }

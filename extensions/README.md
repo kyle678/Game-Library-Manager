@@ -1216,7 +1216,7 @@ remove it, from the game's panel or its right-click menu.
 
 Pairs two PCs that both run the app, so one (the client) can browse the
 other's (the host's) library, start a game there and watch it with its sound.
-*Version 0.4.0 has all four planned steps: pairing and browsing, launching
+*Version 0.4.1 has all four planned steps: pairing and browsing, launching
 and streaming, the client's keyboard, mouse and controllers, and quality that
 adapts to the connection. Tested on one PC (both ends); not yet between two.*
 
@@ -1335,6 +1335,12 @@ adapts to the connection. Tested on one PC (both ends); not yet between two.*
     switches to a free mouse (the host's pointer goes where this one is on
     the picture, for menus and desktop use). Leaving the window, losing the
     pointer lock or the stream ending lets go of every key and button.
+  - While the client has control, the host's pointer is kept on the streamed
+    display (`ClipCursor`, renewed before each mouse command since Windows
+    drops it when the foreground window changes), so it can't slide onto
+    another monitor the viewer can't see. A game's own tighter clip is left
+    alone. Letting go of control (Ctrl+Alt+Shift+Z, leaving the window, a
+    lost connection) or the stream ending frees the pointer.
   - The host opens two WebRTC data channels: `input` (unordered, no
     retransmits) for mouse moves, `input-keys` (reliable, ordered) for keys,
     buttons and the wheel. Events are small JSON objects (`{ t: 'k', c:
