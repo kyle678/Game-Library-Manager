@@ -80,14 +80,30 @@
 
   // Hide this PC's pointer over a game while this window is in front, also
   // before it's clicked (a click anywhere on the picture starts playing). The
-  // pointer comes back when the window loses focus, the picture is hidden, the
-  // menu is open or the stream ends. A shared desktop keeps it until it's clicked.
+  // pointer comes back when it leaves the picture, the window loses focus, the
+  // picture is hidden, the menu is open or the stream ends. A shared desktop
+  // keeps it until it's clicked.
+  //
+  // Two ways at once: cursor: none on the page, and (because some PCs keep
+  // showing the pointer anyway) main.js swaps Windows' pointers for blank ones
+  // while the page asks for it (input.js CursorHider), only over the picture
+  // or while playing, so the title bar and other windows keep a pointer.
+  let overPicture = false;
+  let osCursorHidden = false;
   function syncCursor() {
     const hide = !desktop && !ended && !paused && !menuOpen && firstFrameShown && document.hasFocus();
     document.body.classList.toggle('hide-cursor', hide);
+    const osHide = hide && (captured || overPicture);
+    if (osHide !== osCursorHidden) {
+      osCursorHidden = osHide;
+      bridge.send({ type: 'cursor', hide: osHide });
+    }
   }
   window.addEventListener('focus', syncCursor);
-  window.addEventListener('blur', syncCursor);
+  window.addEventListener('blur', () => { overPicture = false; syncCursor(); });
+  video.addEventListener('mousemove', () => { if (!overPicture) { overPicture = true; syncCursor(); } });
+  video.addEventListener('mouseleave', () => { overPicture = false; syncCursor(); });
+  document.documentElement.addEventListener('mouseleave', () => { overPicture = false; syncCursor(); });
 
   bridge.on(async (msg) => {
     if (!msg || ended) return;
@@ -336,6 +352,7 @@ Click here to bring it back.`);
     document.body.classList.add('captured');
     menuBtn.hidden = true;
     showHint(controlHint());
+    syncCursor();
   }
 
   function releaseHeld() {
@@ -354,9 +371,13 @@ Click here to bring it back.`);
     if (navigator.keyboard) navigator.keyboard.unlock();
     document.body.classList.remove('captured');
     if (!ended && !menuOpen) showHint(controlHint());
+    syncCursor();
   }
 
+  // Free mouse only exists for a shared desktop. A game stream is games-only:
+  // the host's pointer never follows this one around the screen.
   function setAbsolute(on) {
+    if (!desktop) on = false;
     if (absolute === on) return;
     absolute = on;
     if (captured) {
@@ -823,9 +844,12 @@ Click here to bring it back.`);
     setToggle('mute', audio.muted);
     setToggle('stats', !statsEl.hidden);
     setToggle('fullscreen', Boolean(document.fullscreenElement));
-    $('mouseNote').textContent = absolute
-      ? `Free: ${hostName}'s pointer follows this one. Better for menus and desktops.`
-      : 'Locked: the mouse stays in this window and moves the game\'s camera.';
+    menuEl.querySelector('[data-setting="mouse"]').closest('.menu-row').hidden = !desktop;
+    $('mouseNote').textContent = !desktop
+      ? `The mouse stays in this window and only reaches ${streamTitle || 'the game'}.`
+      : absolute
+        ? `Free: ${hostName}'s pointer follows this one. Better for menus and desktops.`
+        : 'Locked: the mouse stays in this window.';
     renderPads();
     $('stopGame').hidden = !canStopGame || ended;
     menuEl.querySelector('[data-act="disconnect"]').textContent = ended ? 'Close this window' : 'Disconnect';
@@ -835,7 +859,7 @@ Click here to bring it back.`);
     $('menuKeys').textContent = [
       'Ctrl+Alt+Shift+O  menu (or hold Back + Start)',
       'Ctrl+Alt+Shift+Z  let go of the mouse and keyboard',
-      'Ctrl+Alt+Shift+Q  quality · S stats · M mute · X mouse mode',
+      `Ctrl+Alt+Shift+Q  quality · S stats · M mute${desktop ? ' · X mouse mode' : ''}`,
       'F11 or double-click  full screen',
     ].join('\n');
   }

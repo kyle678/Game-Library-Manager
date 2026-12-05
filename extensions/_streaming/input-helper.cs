@@ -18,7 +18,9 @@
 //                                     values); the pad is plugged in on first use
 //   gx <pad 0-3>                      unplug that virtual controller
 //   f <folder>                        the game's folder: from then on, input only while the
-//                                     game is in front, never keys that leave it (see WatchGame)
+//                                     game is in front, never keys that leave it, no absolute
+//                                     moves, the pointer kept inside the game's window and
+//                                     clicks only on the game's own windows (see WatchGame)
 // Writes "ready" once started, and "pad-error <text>" if controllers can't be
 // made (ViGEmBus missing).
 //
@@ -26,6 +28,8 @@
 // spoken to directly with DeviceIoControl; the layouts follow its BusShared.h
 // and Common.h (MIT). Unplugging happens on "gx" and, by the driver, when this
 // process exits.
+//
+// cursor: reads "h 1" / "h 0" and hides or shows this PC's pointer (see CursorMode).
 //
 // close <folder> <grace seconds>: asks every process running from <folder> to
 // close (like clicking its X), waits up to <grace> seconds, then ends the ones
@@ -228,13 +232,58 @@ static class GlmStreamInput {
     return new RECT { left = dispLeft, top = dispTop, right = dispLeft + dispWidth, bottom = dispTop + dispHeight };
   }
 
+  [StructLayout(LayoutKind.Sequential)]
+  struct POINT { public int x, y; }
+  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT rect);
+  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+
+  /**
+   * Where the pointer may go: the streamed display, and for a game only the
+   * inside of its window in front (so it can't reach the taskbar, the desktop
+   * or the title bar's buttons).
+   */
+  static RECT AllowedRect() {
+    RECT want = DisplayRect();
+    if (gameDir == null) return want;
+    IntPtr h = GetForegroundWindow();
+    RECT client;
+    if (h == IntPtr.Zero || !GetClientRect(h, out client)) return want;
+    var tl = new POINT { x = client.left, y = client.top };
+    var br = new POINT { x = client.right, y = client.bottom };
+    if (!ClientToScreen(h, ref tl) || !ClientToScreen(h, ref br)) return want;
+    var r = new RECT {
+      left = Math.Max(want.left, tl.x), top = Math.Max(want.top, tl.y),
+      right = Math.Min(want.right, br.x), bottom = Math.Min(want.bottom, br.y),
+    };
+    return r.right > r.left && r.bottom > r.top ? r : want;
+  }
+
+  /** For a game: whether the window under the pointer is one of the game's own. */
+  static bool PointerOnGame() {
+    if (gameDir == null) return true;
+    POINT p;
+    if (!GetCursorPos(out p)) return false;
+    IntPtr h = WindowFromPoint(p);
+    if (h == IntPtr.Zero) return false;
+    IntPtr root = GetAncestor(h, 2); // GA_ROOT
+    int pid;
+    GetWindowThreadProcessId(root != IntPtr.Zero ? root : h, out pid);
+    return IsGamePid(pid);
+  }
+
+  static RECT clipRect;
+
   static void KeepOnDisplay() {
     if (!haveDisplay) return;
-    RECT want = DisplayRect(), now;
+    RECT want = AllowedRect(), now;
     if (!GetClipCursor(out now)) return;
     bool inside = now.left >= want.left && now.top >= want.top && now.right <= want.right && now.bottom <= want.bottom;
     if (inside) return;
     ClipCursor(ref want);
+    clipRect = want;
     clipped = true;
   }
 
@@ -242,7 +291,7 @@ static class GlmStreamInput {
   static void LetGo() {
     if (!clipped) return;
     clipped = false;
-    RECT want = DisplayRect(), now;
+    RECT want = clipRect, now;
     if (GetClipCursor(out now) && now.left == want.left && now.top == want.top && now.right == want.right && now.bottom == want.bottom) {
       ClipCursorNone(IntPtr.Zero);
     }
@@ -439,12 +488,16 @@ static class GlmStreamInput {
         break;
       }
       case "m": if (InputAllowed()) { KeepOnDisplay(); Mouse(Int(p, 1, -10000, 10000), Int(p, 2, -10000, 10000), 0, MOUSEEVENTF_MOVE); } break;
-      case "a": if (InputAllowed()) { KeepOnDisplay(); Absolute(Int(p, 1, 0, 65535), Int(p, 2, 0, 65535)); } break;
+      // Absolute moves are for a shared desktop only; a game stream never gets them.
+      case "a": if (gameDir == null) { KeepOnDisplay(); Absolute(Int(p, 1, 0, 65535), Int(p, 2, 0, 65535)); } break;
       case "b": {
         int b = Int(p, 1, 0, 4);
         bool down = Int(p, 2, 0, 1) == 1;
         if (!down) { if (heldButtons.Contains(b)) Button(b, false); break; }
-        if (InputAllowed()) { KeepOnDisplay(); Button(b, true); }
+        if (InputAllowed()) {
+          KeepOnDisplay();
+          if (PointerOnGame()) Button(b, true); // never a click on something that isn't the game
+        }
         else FocusGame(); // a click while the game is behind something: bring it back
         break;
       }
@@ -506,6 +559,55 @@ static class GlmStreamInput {
     return 0;
   }
 
+  // ---------- hiding this PC's pointer (client) ----------
+  // "cursor" mode, on the PC watching a stream: "h 1" swaps every standard
+  // Windows pointer for a blank one, "h 0" puts the user's own pointers back
+  // (SPI_SETCURSORS reloads their scheme). They're also put back when stdin
+  // closes (the stream window or the app went away) and when this mode
+  // starts, in case an earlier run was killed while they were blank.
+  static readonly uint[] SYSTEM_CURSORS = {
+    32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650, 32651,
+  };
+  [DllImport("user32.dll")] static extern IntPtr CreateCursor(IntPtr inst, int x, int y, int w, int h, byte[] and, byte[] xor);
+  [DllImport("user32.dll")] static extern IntPtr CopyIcon(IntPtr icon);
+  [DllImport("user32.dll")] static extern bool DestroyCursor(IntPtr cursor);
+  [DllImport("user32.dll")] static extern bool SetSystemCursor(IntPtr cursor, uint id);
+  [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, IntPtr pv, uint winIni);
+  static bool cursorsBlank;
+
+  static void BlankCursors() {
+    if (cursorsBlank) return;
+    var and = new byte[32 * 4];
+    for (int i = 0; i < and.Length; i++) and[i] = 0xFF; // keep the screen as it is
+    var xor = new byte[32 * 4];                          // and draw nothing
+    IntPtr blank = CreateCursor(IntPtr.Zero, 0, 0, 32, 32, and, xor);
+    if (blank == IntPtr.Zero) return;
+    foreach (uint id in SYSTEM_CURSORS) SetSystemCursor(CopyIcon(blank), id); // takes ownership of the copy
+    DestroyCursor(blank);
+    cursorsBlank = true;
+  }
+
+  static void RestoreCursors() {
+    SystemParametersInfo(0x57, 0, IntPtr.Zero, 0); // SPI_SETCURSORS
+    cursorsBlank = false;
+  }
+
+  static int CursorMode() {
+    RestoreCursors();
+    Console.WriteLine("ready");
+    Console.Out.Flush();
+    try {
+      string line;
+      while ((line = Console.ReadLine()) != null) {
+        if (line == "h 1") BlankCursors();
+        else if (line == "h 0") { if (cursorsBlank) RestoreCursors(); }
+      }
+    } finally {
+      RestoreCursors();
+    }
+    return 0;
+  }
+
   static int Main(string[] args) {
     // Physical pixels, so the display rectangle and the virtual desktop agree.
     try { if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); } catch { SetProcessDPIAware(); }
@@ -514,6 +616,7 @@ static class GlmStreamInput {
       if (args.Length < 2 || !int.TryParse(args.Length > 2 ? args[2] : "20", out grace)) grace = 20;
       return Close(args[1], Math.Max(0, Math.Min(120, grace)));
     }
+    if (args.Length >= 1 && args[0] == "cursor") return CursorMode();
     if (args.Length >= 1 && args[0] == "idle") {
       var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
       if (!GetLastInputInfo(ref info)) return 1;

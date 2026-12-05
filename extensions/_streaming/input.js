@@ -253,6 +253,60 @@ class InputSink {
   }
 }
 
+/**
+ * Client side: hides this PC's pointer over a game stream at the Windows
+ * level (the helper's "cursor" mode), for when the page's own cursor: none
+ * isn't honoured. The helper starts on the first hide and puts the user's
+ * pointers back on show, on close, and if this process goes away.
+ */
+class CursorHider {
+  constructor(helperDir, log) {
+    this.helperDir = helperDir;
+    this.log = log;
+    this.proc = null;
+    this.starting = null;
+    this.hidden = false;
+    this.closed = false;
+  }
+
+  set(hide) {
+    hide = Boolean(hide);
+    if (this.closed || hide === this.hidden) return;
+    this.hidden = hide;
+    if (this.proc) this._write();
+    else if (hide && !this.starting) this._start();
+  }
+
+  _start() {
+    this.starting = buildHelper(this.helperDir).then((exe) => {
+      if (this.closed) return;
+      const proc = spawn(exe, ['cursor'], { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+      proc.stdin.on('error', () => {});
+      proc.on('exit', () => { if (this.proc === proc) this.proc = null; });
+      this.proc = proc;
+      this._write();
+    }).catch((err) => {
+      this.log.info(`Could not hide the pointer: ${err.message}`);
+    }).finally(() => { this.starting = null; });
+  }
+
+  _write() {
+    if (this.proc) this.proc.stdin.write(this.hidden ? 'h 1\n' : 'h 0\n');
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.hidden = false;
+    if (this.proc) {
+      const { proc } = this;
+      proc.stdin.end(); // it puts the pointers back and exits
+      setTimeout(() => { if (proc.exitCode === null) proc.kill(); }, 2000);
+    }
+    this.proc = null;
+  }
+}
+
 function runHelper(helperDir, args, timeout) {
   return buildHelper(helperDir).then(exe => new Promise((resolve, reject) => {
     execFile(exe, args, { windowsHide: true, timeout }, (err, stdout) => {
@@ -300,4 +354,4 @@ async function closeGame(helperDir, dir, graceSeconds = 20) {
   return { asked: Number(m[1]), ended: Number(m[2]), failed: Number(m[3]), found: Number(m[4]) };
 }
 
-module.exports = { InputSink, toCommand, closeGame, idleMs, safeGameFolder, KEYS };
+module.exports = { InputSink, CursorHider, toCommand, closeGame, idleMs, safeGameFolder, KEYS };

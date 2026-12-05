@@ -29,7 +29,7 @@
 const crypto = require('crypto');
 const path = require('path');
 const { BrowserWindow, desktopCapturer, screen } = require('electron');
-const { InputSink, safeGameFolder } = require('./input');
+const { InputSink, CursorHider, safeGameFolder } = require('./input');
 
 const PRELOAD = path.join(__dirname, 'window-preload.js');
 const CONNECT_TIMEOUT_MS = 30000;
@@ -362,6 +362,10 @@ class StreamWindow {
     });
     this.win.setMenu(null);
     this.win.webContents.ipc.on('gs', (event, msg) => this._fromPlayer(msg));
+    // This PC's pointer is hidden over a game while the page asks for it, and
+    // never while the window isn't in front.
+    this.cursor = new CursorHider(this.ctx.dataPath, this.ctx.log);
+    this.win.on('blur', () => this.cursor.set(false));
     this.win.on('closed', () => {
       this.win = null;
       this.close();
@@ -422,6 +426,9 @@ class StreamWindow {
       this._stop(msg.closeGame === true && this.canStopGame);
     } else if (msg.type === 'disconnect') {
       this.close();
+    } else if (msg.type === 'cursor') {
+      const focused = this.win && !this.win.isDestroyed() && this.win.isFocused();
+      if (this.cursor) this.cursor.set(msg.hide === true && this.kind === 'game' && focused);
     }
   }
 
@@ -493,6 +500,7 @@ class StreamWindow {
       this.channel.request('stream-stop', this.sessionId).catch(() => {});
     }
     this.sessionId = null;
+    if (this.cursor) this.cursor.close();
     if (this.win && !this.win.isDestroyed()) this.win.destroy();
     this.win = null;
     this.onClosed(this);

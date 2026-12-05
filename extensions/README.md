@@ -1369,7 +1369,7 @@ the stream window (see the Streaming notes below).*
     held for a second on a controller): a panel on the right with
     *Picture* (quality, frame rate, what Automatic aims for, what the host
     sends now, **Save as my defaults**), *Sound* (volume, mute), *Controls*
-    (locked or free mouse, the controllers found and whether the host can use
+    (locked or free mouse on a shared desktop, the controllers found and whether the host can use
     them), *View* (stats overlay, full screen) and **Disconnect** (the game
     keeps running) or **Stop the game** (press twice; Game Streaming only:
     `'stream-stop'` with `{ closeGame: true }`, the host ends the stream
@@ -1394,15 +1394,26 @@ the stream window (see the Streaming notes below).*
     settings apply once; moves are read from `pointerrawupdate`, as the mouse
     reports them, rather than once per drawn frame) and keys go to the host; in full screen
     `navigator.keyboard.lock()` also catches keys such as Alt+Tab and the
-    Windows key. Ctrl+Alt+Shift+Z gives control back, Ctrl+Alt+Shift+X
-    switches to a free mouse (the host's pointer goes where this one is on
-    the picture, for game menus). Leaving the window, losing the
+    Windows key. Ctrl+Alt+Shift+Z gives control back. A game stream always
+    uses the locked mouse; only Remote Desktop has a free mouse
+    (Ctrl+Alt+Shift+X, the host's pointer goes where this one is on the
+    picture), and the host refuses free-mouse moves for a game. Leaving the window, losing the
     pointer lock or the stream ending lets go of every key and button.
+  - The client's own pointer is hidden over a game while the stream window
+    is in front: `cursor: none` on the page, and because some PCs keep
+    showing it anyway, `CursorHider` (`input.js`) also runs the helper's
+    `cursor` mode, which swaps Windows' standard pointers for blank ones
+    while the pointer is over the picture or the game has control. Leaving
+    the picture, the window losing focus, the menu, the stream ending or the
+    window closing puts the user's pointers back (the helper also does on
+    exit, and on its next start if it was killed).
   - While the client has control, the host's pointer is kept on the streamed
     display (`ClipCursor`, renewed before each mouse command since Windows
     drops it when the foreground window changes), so it can't slide onto
-    another monitor the viewer can't see. A game's own tighter clip is left
-    alone. Letting go of control (Ctrl+Alt+Shift+Z, leaving the window, a
+    another monitor the viewer can't see. For a game it's kept inside the
+    game's window, and a click only goes through when the window under the
+    pointer belongs to the game, so the taskbar, desktop and other programs
+    can't be reached. A game's own tighter clip is left alone. Letting go of control (Ctrl+Alt+Shift+Z, leaving the window, a
     lost connection) or the stream ending frees the pointer.
   - The host opens two WebRTC data channels: `input` (unordered, no
     retransmits) for mouse moves, `input-keys` (reliable, ordered) for keys,
