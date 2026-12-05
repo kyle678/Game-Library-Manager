@@ -88,7 +88,7 @@
         <p class="setting-hint" id="gsOutsideHint"></p>
         <label class="toggle-row">
           <input type="checkbox" id="gsInput">
-          <span>Let the other PC use this PC's keyboard and mouse</span>
+          <span>Let the other PC use this PC's keyboard, mouse and controllers</span>
         </label>
         <label class="toggle-row">
           <input type="checkbox" id="gsCloseUnwatched">

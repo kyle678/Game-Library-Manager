@@ -1216,9 +1216,9 @@ remove it, from the game's panel or its right-click menu.
 
 Pairs two PCs that both run the app, so one (the client) can browse the
 other's (the host's) library, start a game there and watch it with its sound.
-*Version 0.3.0 has three of four steps: pairing and browsing, launching and
-streaming at a fixed quality, then the client's keyboard and mouse. Controller
-input and adaptive quality are still to come.*
+*Version 0.3.1 has three of four steps: pairing and browsing, launching and
+streaming at a fixed quality, then the client's keyboard, mouse and
+controllers. Adaptive quality is still to come.*
 
 - Uses `ctx.games.launch` and `ctx.games.image` (added for it in 1.5.0).
 - `secure-channel.js`: the connection between the two PCs, with no extra
@@ -1296,7 +1296,7 @@ input and adaptive quality are still to come.*
     Settings.
   - An older host answers `'stream-start'` with "Unknown request"; the client
     says the host needs updating (or restarting) instead.
-  - Not yet: controller input, choosing the display, adaptive quality.
+  - Not yet: choosing the display, adaptive quality, controller rumble.
 - **Keyboard and mouse** (`input.js`, `input-helper.cs`):
   - Clicking the picture takes control: the mouse is locked to the window
     (`requestPointerLock` with `unadjustedMovement`, so the host's own mouse
@@ -1317,8 +1317,21 @@ input and adaptive quality are still to come.*
     `ctx.dataPath`, and runs only during a stream. It reads one command per
     line and calls `SendInput`; when its input ends it releases everything
     still held.
-  - **Let the other PC use this PC's keyboard and mouse** (on by default)
-    turns this off; the stream is then view-only.
+  - **Controllers**: the stream window reads each controller with the
+    standard layout (`navigator.getGamepads()`, every 8 ms, only while the
+    window is in front) and sends its whole state on the `input` channel when
+    it changes and every 100 ms, numbered so the host drops states that
+    arrive late. On the host each one becomes an Xbox 360 controller through
+    the [ViGEmBus](https://github.com/nefarius/ViGEmBus) driver, which the
+    user installs on the host (it needs administrator rights; the project is
+    retired but its last release still works). The helper speaks to the
+    driver directly with `DeviceIoControl`, following its `BusShared.h` and
+    `Common.h` (MIT), so no extra DLL is shipped. Without the driver, the
+    stream window says so once and keyboard and mouse still work. Unplugging
+    a controller on the client unplugs it on the host; the driver unplugs the
+    rest when the helper exits.
+  - **Let the other PC use this PC's keyboard and mouse** (on by default,
+    controllers included) turns this off; the stream is then view-only.
   - Limits: Windows doesn't let a program that isn't running as administrator
     send input to one that is, so a game run as administrator (or a UAC
     prompt) won't react; some anti-cheat software ignores sent input; the

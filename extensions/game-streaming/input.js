@@ -12,6 +12,10 @@
  *   { t: 'b', b: 0-4, d: 0|1 }                  button (left, right, middle, back, forward)
  *   { t: 'w', y: vertical, x: horizontal }      wheel, 120 = one notch
  *   { t: 'r' }                                  release everything held
+ *   { t: 'g', i: 0-3, s: seq, b: XUSB buttons, lt, rt: 0-255, lx, ly, rx, ry: -32768-32767 }
+ *                                               a controller's whole state (an Xbox 360
+ *                                               controller on this PC, through ViGEmBus)
+ *   { t: 'gx', i: 0-3 }                         that controller was unplugged
  */
 const crypto = require('crypto');
 const fs = require('fs');
@@ -141,6 +145,16 @@ function toCommand(e) {
     }
     case 'r':
       return 'r';
+    case 'g': {
+      const i = int(e.i, 0, 3);
+      const v = [int(e.b, 0, 0xFFFF), int(e.lt, 0, 255), int(e.rt, 0, 255),
+        int(e.lx, -32768, 32767), int(e.ly, -32768, 32767), int(e.rx, -32768, 32767), int(e.ry, -32768, 32767)];
+      return i === null || v.includes(null) ? null : `g ${i} ${v.join(' ')}`;
+    }
+    case 'gx': {
+      const i = int(e.i, 0, 3);
+      return i === null ? null : `gx ${i}`;
+    }
     default:
       return null;
   }
@@ -152,15 +166,35 @@ class InputSink {
    * @param {string} helperDir where to build the helper (the extension's data folder)
    * @param {{ x: number, y: number, width: number, height: number }} rect the streamed display, physical pixels
    * @param {{ info: Function }} log
+   * @param {(text: string) => void} [onNotice] something the person watching should know
    */
-  constructor(helperDir, rect, log) {
+  constructor(helperDir, rect, log, onNotice = () => {}) {
     this.log = log;
+    this.onNotice = onNotice;
+    this.padSeq = [-1, -1, -1, -1]; // controller states arrive unordered: keep only the newest
     this.proc = null;
     this.closed = false;
     this.queue = [`d ${Math.round(rect.x)} ${Math.round(rect.y)} ${Math.round(rect.width)} ${Math.round(rect.height)}`];
     this.ready = buildHelper(helperDir).then((exe) => {
       if (this.closed) return;
-      const proc = spawn(exe, [], { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+      const proc = spawn(exe, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+      let out = '';
+      proc.stdout.setEncoding('utf8');
+      proc.stdout.on('data', (chunk) => {
+        out += chunk;
+        let nl;
+        while ((nl = out.indexOf('\n')) >= 0) {
+          const line = out.slice(0, nl).trim();
+          out = out.slice(nl + 1);
+          if (line.startsWith('pad-error ')) {
+            const why = line.slice(10);
+            this.log.info(`input helper: controller: ${why}`);
+            this.onNotice(why === 'ViGEmBus is not installed'
+              ? 'Controllers need ViGEmBus on the host PC (github.com/nefarius/ViGEmBus). Keyboard and mouse still work.'
+              : `The controller can't be used on the host: ${why}`);
+          }
+        }
+      });
       proc.on('error', err => this.log.info(`input helper: ${err.message}`));
       proc.on('exit', () => { if (this.proc === proc) this.proc = null; });
       proc.stdin.on('error', () => {}); // it exited; 'exit' handles it
@@ -176,6 +210,14 @@ class InputSink {
 
   /** One event from the client (unchecked). */
   send(event) {
+    if (event && event.t === 'g') {
+      const i = int(event.i, 0, 3);
+      const seq = Number(event.s);
+      if (i === null || !Number.isFinite(seq)) return;
+      // Older than the last state: arrived late, drop it (a big jump back means the window was reopened).
+      if (seq <= this.padSeq[i] && this.padSeq[i] - seq < 1000) return;
+      this.padSeq[i] = seq;
+    }
     const cmd = toCommand(event);
     if (!cmd || this.closed) return;
     if (this.proc) this._write([cmd]);

@@ -83,6 +83,9 @@
         case 'stats':
           hostStats = msg;
           break;
+        case 'notice':
+          showHint(String(msg.text || ''));
+          break;
         case 'state':
           hostState = msg.state;
           break;
@@ -301,6 +304,77 @@
     wheelX -= x;
     if (x || y) sendKey({ t: 'w', y, x });
   }, { passive: false });
+
+  // ---------- controllers ----------
+  //
+  // Each controller this PC sees (standard layout) becomes an Xbox 360
+  // controller on the host. Its whole state goes on the 'input' channel when it
+  // changes and every 100 ms anyway (a lost packet is soon made up for), with
+  // a number so the host can drop states that arrive late. Only while this
+  // window is in front, so a controller used in another program isn't sent.
+
+  const PAD_BUTTONS = [ // standard Gamepad button index -> XUSB button
+    [0, 0x1000], [1, 0x2000], [2, 0x4000], [3, 0x8000], // A B X Y
+    [4, 0x0100], [5, 0x0200], [8, 0x0020], [9, 0x0010], // LB RB Back Start
+    [10, 0x0040], [11, 0x0080], [12, 0x0001], [13, 0x0002], [14, 0x0004], [15, 0x0008], [16, 0x0400], // sticks, d-pad, guide
+  ];
+  const pads = new Map(); // gamepad index (0-3) -> { key, sentAt }
+  let padSeq = 0;
+  let padNoticeShown = false;
+
+  const axis = v => Math.max(-32768, Math.min(32767, Math.round((v || 0) * 32767)));
+  const trigger = b => Math.round(Math.max(0, Math.min(1, b ? b.value : 0)) * 255);
+
+  function padState(gp) {
+    let b = 0;
+    for (const [i, bit] of PAD_BUTTONS) if (gp.buttons[i] && gp.buttons[i].pressed) b |= bit;
+    return {
+      b,
+      lt: trigger(gp.buttons[6]),
+      rt: trigger(gp.buttons[7]),
+      lx: axis(gp.axes[0]),
+      ly: axis(-gp.axes[1]), // up is negative on the web, positive on Xbox
+      rx: axis(gp.axes[2]),
+      ry: axis(-gp.axes[3]),
+    };
+  }
+
+  const NEUTRAL = { b: 0, lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0 };
+
+  function sendPad(i, state) {
+    padSeq += 1;
+    sendOn('input', { t: 'g', i, s: padSeq, ...state });
+  }
+
+  function pollPads() {
+    if (!canControl() || ended) return;
+    const now = performance.now();
+    const focused = document.hasFocus();
+    const seen = new Set();
+    for (const gp of navigator.getGamepads()) {
+      if (!gp || !gp.connected || gp.index > 3 || gp.mapping !== 'standard') continue;
+      seen.add(gp.index);
+      const state = focused ? padState(gp) : NEUTRAL;
+      const key = JSON.stringify(state);
+      const last = pads.get(gp.index);
+      if (!last && !focused) continue;
+      if (!last && !padNoticeShown) {
+        padNoticeShown = true;
+        showHint(`Controller found: it plays as an Xbox controller on the other PC · ${controlHint()}`);
+      }
+      if (!last || last.key !== key || now - last.sentAt > 100) {
+        sendPad(gp.index, state);
+        pads.set(gp.index, { key, sentAt: now });
+      }
+    }
+    for (const i of [...pads.keys()]) {
+      if (seen.has(i)) continue;
+      sendKey({ t: 'gx', i }); // unplugged here: unplug it there too
+      pads.delete(i);
+    }
+  }
+
+  setInterval(pollPads, 8);
 
   // ---------- keys ----------
 

@@ -11,7 +11,17 @@
 //   b <button 0-4> <down 1|0>         left, right, middle, back, forward
 //   w <vertical> <horizontal>         wheel, in WHEEL_DELTA units (120 = one notch)
 //   r                                 release every key and button held
-// Writes "ready" once started.
+//   g <pad 0-3> <buttons> <lt> <rt> <lx> <ly> <rx> <ry>
+//                                     a virtual Xbox 360 controller's state (XUSB_REPORT
+//                                     values); the pad is plugged in on first use
+//   gx <pad 0-3>                      unplug that virtual controller
+// Writes "ready" once started, and "pad-error <text>" if controllers can't be
+// made (ViGEmBus missing).
+//
+// Controllers go through the ViGEmBus driver (github.com/nefarius/ViGEmBus),
+// spoken to directly with DeviceIoControl; the layouts follow its BusShared.h
+// and Common.h (MIT). Unplugging happens on "gx" and, by the driver, when this
+// process exits.
 //
 // close <folder> <grace seconds>: asks every process running from <folder> to
 // close (like clicking its X), waits up to <grace> seconds, then ends the ones
@@ -55,6 +65,133 @@ static class GlmStreamInput {
   [StructLayout(LayoutKind.Sequential)]
   struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
   [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+
+  // ---------- ViGEmBus ----------
+  [StructLayout(LayoutKind.Sequential)]
+  struct SP_DEVICE_INTERFACE_DATA { public int cbSize; public Guid InterfaceClassGuid; public int Flags; public IntPtr Reserved; }
+  [DllImport("setupapi.dll", SetLastError = true)]
+  static extern IntPtr SetupDiGetClassDevs(ref Guid guid, IntPtr enumerator, IntPtr parent, int flags);
+  [DllImport("setupapi.dll", SetLastError = true)]
+  static extern bool SetupDiEnumDeviceInterfaces(IntPtr set, IntPtr info, ref Guid guid, int index, ref SP_DEVICE_INTERFACE_DATA data);
+  [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr set, ref SP_DEVICE_INTERFACE_DATA data, IntPtr detail, int size, out int required, IntPtr info);
+  [DllImport("setupapi.dll")] static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool DeviceIoControl(IntPtr h, uint code, byte[] input, int inSize, IntPtr output, int outSize, out int returned, IntPtr overlapped);
+
+  static readonly Guid VIGEM_BUS = new Guid("96E42B22-F5E9-42F8-B043-ED0F932F014F");
+  // CTL_CODE(FILE_DEVICE_BUS_EXTENDER 0x2A, 0x801 + n, METHOD_BUFFERED, FILE_WRITE_DATA)
+  const uint IOCTL_VIGEM_PLUGIN_TARGET = 0x2AA004, IOCTL_VIGEM_UNPLUG_TARGET = 0x2AA008;
+  const uint IOCTL_VIGEM_CHECK_VERSION = 0x2AA00C, IOCTL_VIGEM_WAIT_DEVICE_READY = 0x2AA010;
+  const uint IOCTL_XUSB_SUBMIT_REPORT = 0x2AA808;
+  static IntPtr bus = IntPtr.Zero;
+  static bool busFailed;
+  static readonly int[] padSerial = new int[4]; // 0: not plugged in
+
+  static string BusPath() {
+    Guid guid = VIGEM_BUS;
+    IntPtr set = SetupDiGetClassDevs(ref guid, IntPtr.Zero, IntPtr.Zero, 0x12); // DIGCF_PRESENT | DIGCF_DEVICEINTERFACE
+    if (set == new IntPtr(-1)) return null;
+    try {
+      var data = new SP_DEVICE_INTERFACE_DATA { cbSize = Marshal.SizeOf(typeof(SP_DEVICE_INTERFACE_DATA)) };
+      if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref guid, 0, ref data)) return null;
+      int required;
+      SetupDiGetDeviceInterfaceDetail(set, ref data, IntPtr.Zero, 0, out required, IntPtr.Zero);
+      IntPtr detail = Marshal.AllocHGlobal(required);
+      try {
+        Marshal.WriteInt32(detail, IntPtr.Size == 8 ? 8 : 6); // cbSize of SP_DEVICE_INTERFACE_DETAIL_DATA_W
+        if (!SetupDiGetDeviceInterfaceDetail(set, ref data, detail, required, out required, IntPtr.Zero)) return null;
+        return Marshal.PtrToStringUni(detail + 4);
+      } finally { Marshal.FreeHGlobal(detail); }
+    } finally { SetupDiDestroyDeviceInfoList(set); }
+  }
+
+  static bool Ioctl(uint code, byte[] input) {
+    int returned;
+    return DeviceIoControl(bus, code, input, input.Length, IntPtr.Zero, 0, out returned, IntPtr.Zero);
+  }
+
+  static byte[] Pair(int a, int b) {
+    var buf = new byte[8];
+    BitConverter.GetBytes(a).CopyTo(buf, 0);
+    BitConverter.GetBytes(b).CopyTo(buf, 4);
+    return buf;
+  }
+
+  static bool OpenBus() {
+    if (bus != IntPtr.Zero) return true;
+    if (busFailed) return false;
+    busFailed = true;
+    string path = BusPath();
+    if (path == null) { PadError("ViGEmBus is not installed"); return false; }
+    IntPtr h = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0x80, IntPtr.Zero); // read/write, share read/write, OPEN_EXISTING
+    if (h == new IntPtr(-1)) { PadError("ViGEmBus could not be opened (error " + Marshal.GetLastWin32Error() + ")"); return false; }
+    bus = h;
+    if (!Ioctl(IOCTL_VIGEM_CHECK_VERSION, Pair(8, 1))) { // VIGEM_CHECK_VERSION { Size, VIGEM_COMMON_VERSION }
+      PadError("this ViGEmBus version isn't supported");
+      CloseHandle(bus);
+      bus = IntPtr.Zero;
+      return false;
+    }
+    busFailed = false;
+    return true;
+  }
+
+  static void PadError(string text) {
+    Console.WriteLine("pad-error " + text);
+    Console.Out.Flush();
+  }
+
+  static bool PlugIn(int pad) {
+    if (padSerial[pad] != 0) return true;
+    if (!OpenBus()) return false;
+    for (int serial = 1; serial <= 16; serial++) {
+      // VIGEM_PLUGIN_TARGET { ULONG Size, ULONG SerialNo, VIGEM_TARGET_TYPE TargetType (Xbox360Wired = 0), USHORT VendorId, USHORT ProductId }
+      var plug = new byte[16];
+      BitConverter.GetBytes(16).CopyTo(plug, 0);
+      BitConverter.GetBytes(serial).CopyTo(plug, 4);
+      BitConverter.GetBytes((ushort)0x045E).CopyTo(plug, 12);
+      BitConverter.GetBytes((ushort)0x028E).CopyTo(plug, 14);
+      if (!Ioctl(IOCTL_VIGEM_PLUGIN_TARGET, plug)) continue; // serial in use (maybe by another program)
+      if (!Ioctl(IOCTL_VIGEM_WAIT_DEVICE_READY, Pair(8, serial)) && Marshal.GetLastWin32Error() != 87) {
+        Ioctl(IOCTL_VIGEM_UNPLUG_TARGET, Pair(8, serial)); // 87: driver older than 1.17, no waiting needed
+        PadError("the virtual controller didn't start");
+        return false;
+      }
+      padSerial[pad] = serial;
+      return true;
+    }
+    PadError("no free virtual controller slot");
+    return false;
+  }
+
+  static void Unplug(int pad) {
+    if (padSerial[pad] == 0) return;
+    Ioctl(IOCTL_VIGEM_UNPLUG_TARGET, Pair(8, padSerial[pad]));
+    padSerial[pad] = 0;
+  }
+
+  static void Pad(int pad, int buttons, int lt, int rt, int lx, int ly, int rx, int ry) {
+    if (!PlugIn(pad)) return;
+    // XUSB_SUBMIT_REPORT { ULONG Size, ULONG SerialNo, XUSB_REPORT { USHORT wButtons, BYTE lt, BYTE rt, SHORT lx, ly, rx, ry } }
+    var report = new byte[20];
+    BitConverter.GetBytes(20).CopyTo(report, 0);
+    BitConverter.GetBytes(padSerial[pad]).CopyTo(report, 4);
+    BitConverter.GetBytes((ushort)buttons).CopyTo(report, 8);
+    report[10] = (byte)lt;
+    report[11] = (byte)rt;
+    BitConverter.GetBytes((short)lx).CopyTo(report, 12);
+    BitConverter.GetBytes((short)ly).CopyTo(report, 14);
+    BitConverter.GetBytes((short)rx).CopyTo(report, 16);
+    BitConverter.GetBytes((short)ry).CopyTo(report, 18);
+    if (!Ioctl(IOCTL_XUSB_SUBMIT_REPORT, report)) padSerial[pad] = 0; // unplugged meanwhile: plug in again next time
+  }
+
+  static void NeutralPads() {
+    for (int i = 0; i < 4; i++) if (padSerial[i] != 0) Pad(i, 0, 0, 0, 0, 0, 0, 0);
+  }
 
   static readonly HashSet<int> heldKeys = new HashSet<int>();   // scancode | extended << 8
   static readonly HashSet<int> heldButtons = new HashSet<int>();
@@ -127,7 +264,12 @@ static class GlmStreamInput {
         if (h != 0) Mouse(0, 0, unchecked((uint)h), MOUSEEVENTF_HWHEEL);
         break;
       }
-      case "r": ReleaseAll(); break;
+      case "r": ReleaseAll(); NeutralPads(); break;
+      case "g":
+        Pad(Int(p, 1, 0, 3), Int(p, 2, 0, 0xFFFF), Int(p, 3, 0, 255), Int(p, 4, 0, 255),
+          Int(p, 5, -32768, 32767), Int(p, 6, -32768, 32767), Int(p, 7, -32768, 32767), Int(p, 8, -32768, 32767));
+        break;
+      case "gx": Unplug(Int(p, 1, 0, 3)); break;
     }
   }
 
@@ -190,6 +332,8 @@ static class GlmStreamInput {
       }
     } finally {
       ReleaseAll(); // the stream ended: never leave a key held down
+      for (int i = 0; i < 4; i++) Unplug(i);
+      if (bus != IntPtr.Zero) CloseHandle(bus);
     }
     return 0;
   }

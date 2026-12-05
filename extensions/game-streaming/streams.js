@@ -104,7 +104,10 @@ class HostSession {
     }
     const { rect, ...source } = await primaryScreenSource();
     if (this.ended) return;
-    if (this.allowInput) this.input = new InputSink(this.ctx.dataPath, rect, this.ctx.log);
+    if (this.allowInput) {
+      this.input = new InputSink(this.ctx.dataPath, rect, this.ctx.log,
+        text => this.channel.push('signal', { sessionId: this.id, msg: { type: 'notice', text } }));
+    }
     this.win = new BrowserWindow({ show: false, width: 320, height: 240, webPreferences: windowPrefs('gs-capture') });
     const { ipc } = this.win.webContents;
     ipc.on('gs', (event, msg) => this._fromCapture(msg, source));
