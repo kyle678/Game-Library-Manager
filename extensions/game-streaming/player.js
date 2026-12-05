@@ -18,6 +18,7 @@
   let last = null;
   let firstFrameShown = false;
   let qualityMode = 'auto';
+  let hostName = 'the host';
   const QUALITY_NAMES = { auto: 'Automatic', high: 'High (1080p)', medium: 'Medium (720p)', low: 'Low (540p)' };
   const QUALITY_ORDER = ['auto', 'high', 'medium', 'low'];
 
@@ -61,9 +62,10 @@
     bridge.send({ type: 'answer', sdp: pc.localDescription.sdp });
   }
 
+  let paused = false;
   video.addEventListener('playing', () => {
     firstFrameShown = true;
-    status('');
+    if (!paused) status('');
     showHint(controlHint());
   });
 
@@ -74,6 +76,16 @@
         case 'init':
           document.title = `${msg.title} on ${msg.hostName}`;
           if (QUALITY_NAMES[msg.quality]) qualityMode = msg.quality;
+          hostName = msg.hostName;
+          break;
+        case 'paused':
+          // The host hides its screen while the game isn't in front.
+          paused = msg.paused !== false;
+          statusEl.classList.toggle('clickable', paused && !msg.starting);
+          if (!paused) status('');
+          else if (msg.starting) status(`Waiting for the game to start on ${hostName}…`);
+          else status(`The game isn't in front on ${hostName}, so the picture is hidden.
+Click here to bring it back.`);
           break;
         case 'status':
           status(msg.text);
@@ -416,6 +428,13 @@
   }
 
   setInterval(pollPads, 8);
+
+  // A click on "the game isn't in front": the host brings the game back (input-helper.cs).
+  statusEl.addEventListener('click', () => {
+    if (!paused || !canControl()) return;
+    sendKey({ t: 'b', b: 0, d: 1 });
+    sendKey({ t: 'b', b: 0, d: 0 });
+  });
 
   // ---------- keys ----------
 

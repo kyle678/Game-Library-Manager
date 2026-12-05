@@ -453,7 +453,6 @@
         <div class="gs-lib-head">
           <button type="button" class="action-btn secondary small" data-gs-act="back">← PCs</button>
           <h2>${escapeHtml(view.hostName)}</h2>
-          <button type="button" class="action-btn secondary small" data-gs-act="desktop" title="Stream ${escapeHtml(view.hostName)}'s whole screen without starting a game">🖥 Stream desktop</button>
           ${view.games ? `<input type="search" class="gs-search" placeholder="Search ${view.games.length} games" value="${escapeHtml(view.filter)}" aria-label="Search">` : ''}
         </div>`;
       if (view.error) {
@@ -595,7 +594,6 @@
       else if (act === 'back') { view = { name: 'hosts' }; message = null; render(); }
       else if (act === 'retry') openLibrary(view.hostId);
       else if (act === 'stream') watch(view.hostId, view.selected);
-      else if (act === 'desktop') watch(view.hostId, null);
     });
     root.addEventListener('submit', (e) => {
       e.preventDefault();

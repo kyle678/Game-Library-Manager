@@ -166,15 +166,21 @@ class InputSink {
    * @param {string} helperDir where to build the helper (the extension's data folder)
    * @param {{ x: number, y: number, width: number, height: number }} rect the streamed display, physical pixels
    * @param {{ info: Function }} log
-   * @param {(text: string) => void} [onNotice] something the person watching should know
+   * @param {object} [opts]
+   * @param {(text: string) => void} [opts.onNotice] something the person watching should know
+   * @param {string} [opts.gameDir] the game's folder: input only reaches the game (see input-helper.cs)
+   * @param {(e: { front?: boolean, procs?: number, failed?: string }) => void} [opts.onGame]
+   *        whether the game is in front, how many of its programs run, or that the helper failed
    */
-  constructor(helperDir, rect, log, onNotice = () => {}) {
+  constructor(helperDir, rect, log, { onNotice = () => {}, gameDir = null, onGame = () => {} } = {}) {
     this.log = log;
     this.onNotice = onNotice;
+    this.onGame = onGame;
     this.padSeq = [-1, -1, -1, -1]; // controller states arrive unordered: keep only the newest
     this.proc = null;
     this.closed = false;
     this.queue = [`d ${Math.round(rect.x)} ${Math.round(rect.y)} ${Math.round(rect.width)} ${Math.round(rect.height)}`];
+    if (gameDir) this.queue.push(`f ${path.resolve(gameDir).replace(/[\r\n]/g, '')}`);
     this.ready = buildHelper(helperDir).then((exe) => {
       if (this.closed) return;
       const proc = spawn(exe, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
@@ -186,7 +192,9 @@ class InputSink {
         while ((nl = out.indexOf('\n')) >= 0) {
           const line = out.slice(0, nl).trim();
           out = out.slice(nl + 1);
-          if (line.startsWith('pad-error ')) {
+          if (line === 'fg 1' || line === 'fg 0') this.onGame({ front: line === 'fg 1' });
+          else if (/^procs \d+$/.test(line)) this.onGame({ procs: Number(line.slice(6)) });
+          else if (line.startsWith('pad-error ')) {
             const why = line.slice(10);
             this.log.info(`input helper: controller: ${why}`);
             this.onNotice(why === 'ViGEmBus is not installed'
@@ -196,12 +204,19 @@ class InputSink {
         }
       });
       proc.on('error', err => this.log.info(`input helper: ${err.message}`));
-      proc.on('exit', () => { if (this.proc === proc) this.proc = null; });
+      proc.on('exit', () => {
+        if (this.proc !== proc) return;
+        this.proc = null;
+        if (!this.closed) this.onGame({ failed: 'the host helper stopped' });
+      });
       proc.stdin.on('error', () => {}); // it exited; 'exit' handles it
       this.proc = proc;
       this._write(this.queue.splice(0));
     });
-    this.ready.catch(err => this.log.info(`input helper: ${err.message}`));
+    this.ready.catch((err) => {
+      this.log.info(`input helper: ${err.message}`);
+      this.onGame({ failed: err.message });
+    });
   }
 
   _write(lines) {
@@ -219,7 +234,7 @@ class InputSink {
       this.padSeq[i] = seq;
     }
     const cmd = toCommand(event);
-    if (!cmd || this.closed) return;
+    if (!cmd || cmd.startsWith('f ') || cmd.startsWith('d ') || this.closed) return;
     if (this.proc) this._write([cmd]);
     else if (this.queue.length < 50) this.queue.push(cmd);
   }

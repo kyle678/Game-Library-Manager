@@ -319,18 +319,16 @@ function attachSession(channel) {
   pushState();
 }
 
-/** A paired client asked to stream a game (gameId) or the desktop (null). */
+/** A paired client asked to stream a game. Only games: never the desktop. */
 async function startHostSession(channel, gameId, opts) {
-  let game = null;
-  if (gameId !== null && gameId !== undefined) {
-    game = typeof gameId === 'string' ? ctx.games.get(gameId) : null;
-    if (!game || new Set(ctx.library.hidden()).has(gameId)) throw new Error('That game is not installed on this PC');
-  }
+  if (gameId === null || gameId === undefined) throw new Error(`${deviceName()} only streams games, not its desktop`);
+  const game = typeof gameId === 'string' ? ctx.games.get(gameId) : null;
+  if (!game || new Set(ctx.library.hidden()).has(gameId)) throw new Error('That game is not installed on this PC');
   if (hostSession) {
     if (hostSession.channel !== channel) throw new Error(`${deviceName()} is already streaming to ${hostSession.channel.peer.name}`);
     hostSession.end('Replaced by a new stream', { local: true });
   }
-  if (game) cancelUnwatched(game.id); // someone is watching it again
+  cancelUnwatched(game.id); // someone is watching it again
   const session = new HostSession({
     ctx,
     channel,
@@ -339,7 +337,7 @@ async function startHostSession(channel, gameId, opts) {
     quality: opts && typeof opts === 'object' ? String(opts.quality) : 'auto',
     onEnd: (ended, reason, local) => {
       if (hostSession === ended) hostSession = null;
-      if (ctx && ended.game && !local) watchUnwatched(ended.game);
+      if (ctx && !local) watchUnwatched(ended.game);
       if (ctx) {
         ctx.notify(`Game Streaming: stopped streaming to ${channel.peer.name}. ${reason}`, 'info');
         pushState();
@@ -654,8 +652,9 @@ function revokeClient(deviceId) {
   pushState();
 }
 
-/** Open a stream window for a game on a paired host (gameId null: its desktop). */
+/** Open a stream window for a game on a paired host. */
 async function watch(hostId, gameId) {
+  if (typeof gameId !== 'string') throw new Error('Choose a game to stream');
   const saved = hosts().find(h => h.deviceId === hostId);
   if (!saved) throw new Error('That PC is not paired');
   if (streamWindow && streamWindow.ended) streamWindow.close(); // a finished stream: start again
@@ -666,13 +665,10 @@ async function watch(hostId, gameId) {
     }
     throw new Error(`Already streaming ${streamWindow.title}. Close its window first.`);
   }
-  let title = 'Desktop';
-  if (gameId !== null) {
-    const lib = await (await remote(hostId)).request('library');
-    const game = (lib.games || []).find(g => g.id === gameId);
-    if (!game) throw new Error('That game is no longer on the other PC');
-    title = game.name;
-  }
+  const lib = await (await remote(hostId)).request('library');
+  const game = (lib.games || []).find(g => g.id === gameId);
+  if (!game) throw new Error('That game is no longer on the other PC');
+  const { name: title } = game;
   const win = new StreamWindow({
     ctx,
     hostId,
@@ -726,9 +722,9 @@ function setSettings(patch) {
   }
   ctx.storage.set('settings', next);
   if (!next.closeUnwatched) cancelUnwatched();
-  if (!next.allowInput && hostSession && hostSession.input) {
-    hostSession.input.close(); // view-only from now on
-    hostSession.input = null;
+  if (!next.allowInput && hostSession) {
+    hostSession.allowInput = false; // view-only from now on
+    if (hostSession.input) hostSession.input.send({ t: 'r' });
   }
   if (next.hosting !== before.hosting || next.port !== before.port) startHosting();
   if (!next.allowOutside && before.allowOutside) {

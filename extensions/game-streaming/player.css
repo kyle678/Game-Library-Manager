@@ -36,6 +36,10 @@ video {
   display: none;
 }
 
+.status.clickable {
+  cursor: pointer;
+}
+
 .status.error {
   color: #ff8a80;
 }

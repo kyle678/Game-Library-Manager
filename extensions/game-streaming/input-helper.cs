@@ -17,6 +17,8 @@
 //                                     a virtual Xbox 360 controller's state (XUSB_REPORT
 //                                     values); the pad is plugged in on first use
 //   gx <pad 0-3>                      unplug that virtual controller
+//   f <folder>                        the game's folder: from then on, input only while the
+//                                     game is in front, never keys that leave it (see WatchGame)
 // Writes "ready" once started, and "pad-error <text>" if controllers can't be
 // made (ViGEmBus missing).
 //
@@ -290,6 +292,125 @@ static class GlmStreamInput {
     foreach (int b in new List<int>(heldButtons)) Button(b, false);
   }
 
+  // ---------- only the game ----------
+  // After "f <game folder>", input reaches the host only while a window of a
+  // program from that folder is in front; keys that would switch away from it
+  // are never sent. A thread watches the front window and the game's
+  // programs and reports "fg 1" / "fg 0" (the game is / isn't in front) and
+  // "procs <n>" (how many of its programs run) when they change.
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  delegate bool EnumWindowsProc(IntPtr h, IntPtr param);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc proc, IntPtr param);
+
+  static string gameDir;            // lower case, ends with '\'; null: no game set
+  static volatile bool gameFront;
+  static DateTime lastFocusTry = DateTime.MinValue;
+  static readonly object focusLock = new object();
+
+  static bool IsGamePid(int pid) {
+    string path = ProcessPath(pid);
+    return path != null && gameDir != null && path.ToLowerInvariant().StartsWith(gameDir);
+  }
+
+  static int CountGameProcesses() {
+    int n = 0, self = Process.GetCurrentProcess().Id;
+    foreach (var p in Process.GetProcesses()) {
+      if (p.Id != self && IsGamePid(p.Id)) n++;
+      p.Dispose();
+    }
+    return n;
+  }
+
+  /** The game's main window: a visible, unowned top-level window of one of its programs. */
+  static IntPtr GameWindow() {
+    IntPtr found = IntPtr.Zero;
+    var seen = new Dictionary<int, bool>();
+    EnumWindows((h, param) => {
+      if (!IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero) return true; // GW_OWNER
+      int pid;
+      GetWindowThreadProcessId(h, out pid);
+      bool game;
+      if (!seen.TryGetValue(pid, out game)) seen[pid] = game = IsGamePid(pid);
+      if (!game) return true;
+      found = h;
+      return false;
+    }, IntPtr.Zero);
+    return found;
+  }
+
+  /** Bring the game back to the front (at most once a second). */
+  static void FocusGame() {
+    lock (focusLock) {
+      if ((DateTime.UtcNow - lastFocusTry).TotalMilliseconds < 1000) return;
+      lastFocusTry = DateTime.UtcNow;
+      IntPtr h = GameWindow();
+      if (h == IntPtr.Zero) return;
+      if (IsIconic(h)) ShowWindow(h, 9); // SW_RESTORE
+      // Windows lets a program take the front only right after input; a tap of Alt counts.
+      Key(0x38, false, true);
+      Key(0x38, false, false);
+      SetForegroundWindow(h);
+    }
+  }
+
+  static void WatchGame() {
+    IntPtr lastWindow = new IntPtr(-1);
+    bool lastFront = false, reported = false, focusedOnce = false;
+    int lastCount = -1, tick = 0;
+    while (true) {
+      IntPtr h = GetForegroundWindow();
+      if (h != lastWindow) {
+        lastWindow = h;
+        int pid;
+        GetWindowThreadProcessId(h, out pid);
+        bool front = h != IntPtr.Zero && IsGamePid(pid);
+        gameFront = front;
+        if (front) focusedOnce = true; // it has been in front: from now on only a click brings it back
+        if (front != lastFront || !reported) {
+          lastFront = front;
+          reported = true;
+          Console.WriteLine(front ? "fg 1" : "fg 0");
+          Console.Out.Flush();
+        }
+      }
+      if (tick++ % 8 == 0) { // every 2 s
+        int n = CountGameProcesses();
+        if (n != lastCount) {
+          lastCount = n;
+          Console.WriteLine("procs " + n);
+          Console.Out.Flush();
+        }
+        // The game started behind another window: bring it forward, once, at the start.
+        if (!focusedOnce && n > 0 && !gameFront && GameWindow() != IntPtr.Zero) {
+          focusedOnce = true;
+          FocusGame();
+          lastWindow = new IntPtr(-1);
+        }
+      }
+      Thread.Sleep(250);
+    }
+  }
+
+  static bool Held(int scan, bool extended) { return heldKeys.Contains(scan | (extended ? 0x100 : 0)); }
+  static bool AltHeld() { return Held(0x38, false) || Held(0x38, true); }
+  static bool CtrlHeld() { return Held(0x1D, false) || Held(0x1D, true); }
+
+  /** Keys that would leave the game: the Windows keys, Alt+Tab, Alt+Esc, Ctrl+Esc (and Ctrl+Shift+Esc). */
+  static bool LeavesGame(int scan, bool extended) {
+    if (extended && (scan == 0x5B || scan == 0x5C)) return true;
+    if (scan == 0x0F && !extended && AltHeld()) return true;
+    if (scan == 0x01 && !extended && (AltHeld() || CtrlHeld())) return true;
+    return false;
+  }
+
+  static bool InputAllowed() { return gameDir == null || gameFront; }
+
   static int Int(string[] parts, int i, int min, int max) {
     int v;
     if (i >= parts.Length || !int.TryParse(parts[i], out v)) return 0;
@@ -304,11 +425,31 @@ static class GlmStreamInput {
         dispWidth = Math.Max(1, Int(p, 3, 1, 100000)); dispHeight = Math.Max(1, Int(p, 4, 1, 100000));
         haveDisplay = true;
         break;
-      case "k": Key(Int(p, 1, 1, 0xFF), Int(p, 2, 0, 1) == 1, Int(p, 3, 0, 1) == 1); break;
-      case "m": KeepOnDisplay(); Mouse(Int(p, 1, -10000, 10000), Int(p, 2, -10000, 10000), 0, MOUSEEVENTF_MOVE); break;
-      case "a": KeepOnDisplay(); Absolute(Int(p, 1, 0, 65535), Int(p, 2, 0, 65535)); break;
-      case "b": KeepOnDisplay(); Button(Int(p, 1, 0, 4), Int(p, 2, 0, 1) == 1); break;
+      case "f":
+        if (gameDir == null && line.Length > 2) {
+          gameDir = Path.GetFullPath(line.Substring(2)).TrimEnd('\\', '/').ToLowerInvariant() + "\\";
+          new Thread(WatchGame) { IsBackground = true }.Start();
+        }
+        break;
+      case "k": {
+        int scan = Int(p, 1, 1, 0xFF);
+        bool ext = Int(p, 2, 0, 1) == 1, down = Int(p, 3, 0, 1) == 1;
+        if (!down) { if (Held(scan, ext)) Key(scan, ext, false); break; } // a release always gets through
+        if (InputAllowed() && !LeavesGame(scan, ext)) Key(scan, ext, true);
+        break;
+      }
+      case "m": if (InputAllowed()) { KeepOnDisplay(); Mouse(Int(p, 1, -10000, 10000), Int(p, 2, -10000, 10000), 0, MOUSEEVENTF_MOVE); } break;
+      case "a": if (InputAllowed()) { KeepOnDisplay(); Absolute(Int(p, 1, 0, 65535), Int(p, 2, 0, 65535)); } break;
+      case "b": {
+        int b = Int(p, 1, 0, 4);
+        bool down = Int(p, 2, 0, 1) == 1;
+        if (!down) { if (heldButtons.Contains(b)) Button(b, false); break; }
+        if (InputAllowed()) { KeepOnDisplay(); Button(b, true); }
+        else FocusGame(); // a click while the game is behind something: bring it back
+        break;
+      }
       case "w": {
+        if (!InputAllowed()) break;
         int v = Int(p, 1, -12000, 12000), h = Int(p, 2, -12000, 12000);
         if (v != 0) Mouse(0, 0, unchecked((uint)v), MOUSEEVENTF_WHEEL);
         if (h != 0) Mouse(0, 0, unchecked((uint)h), MOUSEEVENTF_HWHEEL);
@@ -316,8 +457,14 @@ static class GlmStreamInput {
       }
       case "r": ReleaseAll(); NeutralPads(); LetGo(); break;
       case "g":
-        Pad(Int(p, 1, 0, 3), Int(p, 2, 0, 0xFFFF), Int(p, 3, 0, 255), Int(p, 4, 0, 255),
-          Int(p, 5, -32768, 32767), Int(p, 6, -32768, 32767), Int(p, 7, -32768, 32767), Int(p, 8, -32768, 32767));
+        // The Guide button opens the Xbox Game Bar, outside the game: never sent.
+        if (InputAllowed()) {
+          Pad(Int(p, 1, 0, 3), Int(p, 2, 0, 0xFFFF) & ~0x0400, Int(p, 3, 0, 255), Int(p, 4, 0, 255),
+            Int(p, 5, -32768, 32767), Int(p, 6, -32768, 32767), Int(p, 7, -32768, 32767), Int(p, 8, -32768, 32767));
+        } else {
+          int pad = Int(p, 1, 0, 3);
+          if (padSerial[pad] != 0) Pad(pad, 0, 0, 0, 0, 0, 0, 0);
+        }
         break;
       case "gx": Unplug(Int(p, 1, 0, 3)); break;
     }
@@ -378,7 +525,7 @@ static class GlmStreamInput {
     string line;
     try {
       while ((line = Console.ReadLine()) != null) {
-        if (line.Length > 0 && line.Length < 200) Handle(line);
+        if (line.Length > 0 && line.Length < 1100) Handle(line);
       }
     } finally {
       ReleaseAll(); // the stream ended: never leave a key held down

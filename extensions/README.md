@@ -1216,7 +1216,7 @@ remove it, from the game's panel or its right-click menu.
 
 Pairs two PCs that both run the app, so one (the client) can browse the
 other's (the host's) library, start a game there and watch it with its sound.
-*Version 0.4.1 has all four planned steps: pairing and browsing, launching
+*Version 0.5.0 has all four planned steps: pairing and browsing, launching
 and streaming, the client's keyboard, mouse and controllers, and quality that
 adapts to the connection. Tested on one PC (both ends); not yet between two.*
 
@@ -1262,7 +1262,8 @@ adapts to the connection. Tested on one PC (both ends); not yet between two.*
   - `deactivate()` closes the server, the discovery socket and every
     connection.
 - **Streaming** (`streams.js`, `capture.*`, `player.*`, `window-preload.js`):
-  - The client asks for a game (or the desktop) with `'stream-start'`. The
+  - The client asks for a game with `'stream-start'`; the host refuses
+    anything else (there is no desktop streaming: see **Games only**). The
     host launches it with `ctx.games.launch` unless it's already running, then
     opens a hidden window (`capture.html`) that captures the main display and
     the PC's sound (Windows loopback) with `getUserMedia` and a
@@ -1333,7 +1334,7 @@ adapts to the connection. Tested on one PC (both ends); not yet between two.*
     `navigator.keyboard.lock()` also catches keys such as Alt+Tab and the
     Windows key. Ctrl+Alt+Shift+Z gives control back, Ctrl+Alt+Shift+X
     switches to a free mouse (the host's pointer goes where this one is on
-    the picture, for menus and desktop use). Leaving the window, losing the
+    the picture, for game menus). Leaving the window, losing the
     pointer lock or the stream ending lets go of every key and button.
   - While the client has control, the host's pointer is kept on the streamed
     display (`ClipCursor`, renewed before each mouse command since Windows
@@ -1371,6 +1372,28 @@ adapts to the connection. Tested on one PC (both ends); not yet between two.*
     send input to one that is, so a game run as administrator (or a UAC
     prompt) won't react; some anti-cheat software ignores sent input; the
     host's own Ctrl+Alt+Del can't be sent.
+- **Games only**: a stream shows and controls the game, never the rest of
+  the host. The helper is given the game's folder (`f <folder>`) and runs
+  for every stream, input allowed or not; a thread watches the front window
+  and the game's programs.
+  - Input reaches the host only while a window of a program from the game's
+    folder is in front. Releases always get through, so nothing stays held.
+    Keys that would leave the game are never sent: the Windows keys,
+    Alt+Tab, Alt+Esc, Ctrl+Esc, Ctrl+Shift+Esc, and the controller's Guide
+    button (it opens the Xbox Game Bar).
+  - While the game isn't in front (minimized, or another window took its
+    place) the capture sends black frames and silence
+    (`track.enabled = false`), and the client says why; clicking that
+    message asks the host to bring the game back (a tap of Alt, then
+    `SetForegroundWindow`, at most once a second). A game that starts behind
+    another window is brought forward once. The picture starts hidden, until
+    the game is first in front.
+  - When every program from the game's folder has closed for 8 s, the
+    stream ends ("*Game* was closed"). A game that doesn't start within 3
+    minutes ends it too. A game whose folder is too broad to tell apart
+    (the same check as for closing) can't be streamed.
+  - Sound is the whole PC's (Windows loopback): while the game is in front,
+    other programs' sounds on the host are heard too.
 - **Closing a game no one watches**: when a game's stream ends because the
   client stopped watching or the connection was lost (not when it's stopped
   on the host), the host waits 10 minutes. If the game isn't streamed again
@@ -1386,8 +1409,7 @@ adapts to the connection. Tested on one PC (both ends); not yet between two.*
   toolbar button (**📡**) that opens the browser. The browser is an overlay
   with paired PCs, PCs found on the network, pairing by PIN or by address,
   and the host's library as a grid of covers (loaded a few at a time, as they
-  scroll into view) with search and a detail pane: **▶ Stream** for a game,
-  **🖥 Stream desktop** for the whole screen.
+  scroll into view) with search and a detail pane with **▶ Stream**.
 - Shows: a TCP server and UDP sockets in an extension, closed in
   `deactivate()`; extension windows with their own preload, session and IPC;
   secrets kept out of exported storage; images from another PC sent to the

@@ -178,12 +178,22 @@
     };
   }
 
+  /**
+   * While the game isn't in front, send black frames and silence: the person
+   * watching must never see or hear the rest of this PC.
+   */
+  function setPaused(paused) {
+    if (!stream) return;
+    for (const track of stream.getTracks()) track.enabled = !paused;
+  }
+
   async function start(cfg) {
     config = cfg;
     stream = await capture(cfg);
     const [videoTrack] = stream.getVideoTracks();
     if (!videoTrack) throw new Error('The screen could not be captured');
     videoTrack.contentHint = 'motion';
+    setPaused(cfg.paused);
     const settings = videoTrack.getSettings();
     sourceHeight = settings.height || cfg.height;
     quality = new window.GsAdapt.QualityController(cfg.mode);
@@ -299,6 +309,8 @@
         await pc.setRemoteDescription({ type: 'answer', sdp: withStereoSound(withBitrateHints(String(msg.sdp), Math.round(config.bitrate / 1000))) });
       } else if (msg.type === 'candidate' && pc && msg.candidate) {
         await pc.addIceCandidate(msg.candidate);
+      } else if (msg.type === 'paused') {
+        setPaused(msg.paused !== false);
       } else if (msg.type === 'quality' && quality) {
         quality.setMode(String(msg.mode));
         send({ type: 'log', message: `quality mode: ${quality.mode}` });

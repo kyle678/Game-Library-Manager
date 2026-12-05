@@ -25,11 +25,13 @@
 const crypto = require('crypto');
 const path = require('path');
 const { BrowserWindow, desktopCapturer, screen } = require('electron');
-const { InputSink } = require('./input');
+const { InputSink, safeGameFolder } = require('./input');
 
 const PRELOAD = path.join(__dirname, 'window-preload.js');
 const CONNECT_TIMEOUT_MS = 30000;
 const DISCONNECTED_GRACE_MS = 10000;
+const GAME_START_TIMEOUT_MS = 3 * 60 * 1000; // launchers may update the game first
+const GAME_GONE_MS = 8000;
 
 // The most a stream sends; adapt.js picks a step at or below it.
 const VIDEO = { maxHeight: 1080, fps: 60, bitrate: 20000000 };
@@ -72,7 +74,7 @@ class HostSession {
    * @param {object} opts
    * @param {object} opts.ctx
    * @param {object} opts.channel  the client's SecureChannel
-   * @param {object|null} opts.game the game to launch, or null for the desktop
+   * @param {object} opts.game the game to launch (only games are streamed, never the desktop)
    * @param {boolean} opts.allowInput let the client use this PC's keyboard and mouse
    * @param {string} [opts.quality] auto | high | medium | low
    * @param {(session: HostSession, reason: string, local: boolean) => void} opts.onEnd
@@ -93,26 +95,33 @@ class HostSession {
     this.startedAt = Date.now();
     this.timers = [];
     this.lastStats = null;
+    this.paused = true;        // the picture is hidden until the game is in front
+    this.gameSeen = false;     // its programs have been seen running
   }
 
   get title() {
-    return this.game ? (this.game.customName || this.game.name) : 'Desktop';
+    return this.game.customName || this.game.name;
   }
 
   async start() {
-    if (this.game) {
-      const running = this.ctx.games.playing().includes(this.game.id);
-      if (!running) {
-        const result = await this.ctx.games.launch(this.game.id);
-        if (!result.success) throw new Error(`Could not start ${this.title}: ${result.error || 'unknown error'}`);
-      }
+    if (!safeGameFolder(this.game.path)) throw new Error(`${this.title} can't be streamed: its folder (${this.game.path}) is too broad to tell the game apart from other programs`);
+    const running = this.ctx.games.playing().includes(this.game.id);
+    if (!running) {
+      const result = await this.ctx.games.launch(this.game.id);
+      if (!result.success) throw new Error(`Could not start ${this.title}: ${result.error || 'unknown error'}`);
     }
     const { rect, ...source } = await primaryScreenSource();
     if (this.ended) return;
-    if (this.allowInput) {
-      this.input = new InputSink(this.ctx.dataPath, rect, this.ctx.log,
-        text => this.channel.push('signal', { sessionId: this.id, msg: { type: 'notice', text } }));
-    }
+    // The helper always runs: it tells when the game is in front and when it
+    // has closed, and only passes input to the game.
+    this.input = new InputSink(this.ctx.dataPath, rect, this.ctx.log, {
+      gameDir: this.game.path,
+      onNotice: text => this._toClient({ type: 'notice', text }),
+      onGame: e => this._onGame(e),
+    });
+    this.timers.push(setTimeout(() => {
+      if (!this.gameSeen) this.end(`${this.title} didn't start`, { local: true });
+    }, GAME_START_TIMEOUT_MS));
     this.win = new BrowserWindow({ show: false, width: 320, height: 240, webPreferences: windowPrefs('gs-capture') });
     const { ipc } = this.win.webContents;
     ipc.on('gs', (event, msg) => this._fromCapture(msg, source));
@@ -128,10 +137,11 @@ class HostSession {
     if (!msg || typeof msg !== 'object' || this.ended) return;
     switch (msg.type) {
       case 'ready':
-        this._toCapture({ type: 'init', ...source, ...VIDEO, mode: this.quality, input: Boolean(this.input) });
+        this._toCapture({ type: 'init', ...source, ...VIDEO, mode: this.quality, input: this.allowInput, paused: this.paused });
+        this._toClient({ type: 'paused', paused: this.paused, starting: !this.gameSeen });
         break;
       case 'input':
-        if (this.input) this.input.send(msg.e);
+        if (this.input && this.allowInput) this.input.send(msg.e);
         break;
       case 'offer':
       case 'candidate':
@@ -164,6 +174,35 @@ class HostSession {
     else if (state === 'disconnected') {
       this.disconnectTimer = setTimeout(() => this.end('The connection was lost'), DISCONNECTED_GRACE_MS);
     }
+  }
+
+  /**
+   * From the helper: the game came to the front or went behind something
+   * (the picture and sound are hidden meanwhile, so nothing else on this PC
+   * is shown), its programs started or all closed, or the helper failed.
+   */
+  _onGame(e) {
+    if (this.ended) return;
+    if (e.failed) {
+      this.end(`The host couldn't follow the game window: ${e.failed}`);
+    } else if (typeof e.front === 'boolean') {
+      this.paused = !e.front;
+      this._toCapture({ type: 'paused', paused: this.paused });
+      this._toClient({ type: 'paused', paused: this.paused, starting: !this.gameSeen });
+    } else if (typeof e.procs === 'number') {
+      clearTimeout(this.goneTimer);
+      if (e.procs > 0 && !this.gameSeen) {
+        this.gameSeen = true;
+        if (this.paused) this._toClient({ type: 'paused', paused: true, starting: false }); // running, but behind something
+      } else if (e.procs === 0 && this.gameSeen) {
+        // Every program of the game has closed (a launcher may restart it: wait a little).
+        this.goneTimer = setTimeout(() => this.end(`${this.title} was closed`, { local: true }), GAME_GONE_MS);
+      }
+    }
+  }
+
+  _toClient(msg) {
+    if (!this.channel.closed) this.channel.push('signal', { sessionId: this.id, msg });
   }
 
   _toCapture(msg) {
@@ -202,6 +241,7 @@ class HostSession {
     this.ended = true;
     for (const t of this.timers) clearTimeout(t);
     clearTimeout(this.disconnectTimer);
+    clearTimeout(this.goneTimer);
     if (this.input) this.input.close();
     this.input = null;
     if (this.win && !this.win.isDestroyed()) this.win.destroy();
