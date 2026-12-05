@@ -1,0 +1,10 @@
+{
+  "id": "nvidia-graphics",
+  "name": "NVIDIA Frame Generation & Upscaling",
+  "version": "1.0.0",
+  "description": "Set NVIDIA DLSS frame generation and upscaling overrides, and a frame rate limit per game in its NVIDIA driver profile, with an in-game overlay (Alt+Shift+G). Needs an NVIDIA GPU.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}

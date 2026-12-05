@@ -1,0 +1,123 @@
+/* NVIDIA Frame Generation & Upscaling: Settings section and game panel section.
+   Uses the app's CSS variables (--accent, --bg-*, --text-*, ...). */
+
+.setting-hint.error,
+.saves-hint.warning {
+  color: var(--accent-orange);
+}
+
+.nvg-shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 4px;
+}
+
+.nvg-shortcut-row label {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.nvg-shortcut-row input {
+  width: 180px;
+  cursor: pointer;
+}
+
+.nvg-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.nvg-toggle.small {
+  margin-top: 10px;
+  font-size: 12px;
+}
+
+.nvg-toggle input {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.nvg-toggle:hover span:not(.nvg-ok) {
+  color: var(--text-primary);
+}
+
+.nvg-ok {
+  font-size: 11px;
+  color: var(--accent-green);
+}
+
+.nvg-group {
+  margin-top: 10px;
+}
+
+.nvg-group-title {
+  margin-bottom: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: var(--label-spacing);
+}
+
+.nvg-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+
+.nvg-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nvg-field.nvg-exe {
+  margin-top: 10px;
+  max-width: 50%;
+}
+
+.nvg-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.nvg-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  font-size: 10px;
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
+  white-space: nowrap;
+}
+
+.nvg-badge.restart {
+  color: var(--accent-orange);
+}
+
+.nvg-input {
+  padding: 6px 9px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 0;
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.nvg-input:focus {
+  border-color: var(--accent);
+}
+
+#nvgShortcutStatus ~ .setting-hint {
+  margin-top: 8px;
+}

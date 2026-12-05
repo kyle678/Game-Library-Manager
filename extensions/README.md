@@ -4,7 +4,8 @@ This guide explains how Game Library Manager's extensions work and how to write
 one. It is checked against the code in:
 
 - `src/extensions/host.js`: the extension host in the main process (finding,
-  turning on and off, `ctx`, genre suggestions, the `glm-ext://` files).
+  turning on and off, `ctx`, genre suggestions, before-launch handlers, the
+  `glm-ext://` files).
 - `extensions-ui.js`: `window.glm` for page scripts, loading extension files into
   the page, and **Settings → Extensions**.
 - `src/main.js` (section "Extensions") and `src/preload.js` (`window.api.ext`):
@@ -231,6 +232,7 @@ few MB at most) and put big data in files under `ctx.dataPath`.
 | --- | --- |
 | `ctx.games.list()` | Deep-frozen copies of all games from the last scan (empty before the first scan). |
 | `ctx.games.get(id)` | One game, or `null`. A game's `id` is its folder path. |
+| `ctx.games.playing()` | Frozen array of the ids of games started from the app (or a desktop shortcut) that are running right now. Empty when none are. Games started some other way aren't tracked. |
 
 Game fields: `id`, `name` (as scanned), `folderName`, `path`, `source`
 (`'steam'` or `'folder'`), `appid` (Steam games, else `null`), `executables`
@@ -249,6 +251,7 @@ throws or rejects is logged and doesn't affect others.
 | --- | --- | --- |
 | `'games-scanned'` | Array of games (as `ctx.games.list()`) | After every scan: the first one at startup and every rescan. An extension turned on later should also read `ctx.games.list()` in `activate`. |
 | `'game-launched'` | The game, plus `launchedWith` (the exe path or `'steam'`) | After a game starts from the app or a desktop shortcut. This copy has no `customName` / `customGenres`. |
+| `'playing-changed'` | `{ playing }`: the ids now running, as `ctx.games.playing()` | When a tracked game starts running or exits (only when the set of ids changes). An extension turned on later should also read `ctx.games.playing()` in `activate`. |
 | `'app-quit'` | none | Just before extensions are turned off on quit. |
 
 **IPC with the page script.** Channels are private to the extension: another
@@ -261,6 +264,20 @@ extension can't call or receive them.
 
 Calling a channel with no handler, or an extension that isn't running, rejects
 the page's promise with an error.
+
+**Before a launch**
+
+| Member | Description |
+| --- | --- |
+| `ctx.onBeforeLaunch(handler)` | Run `handler(game)` just before a game is started from the app or a desktop shortcut, and returns an unsubscribe function. `game` is a frozen copy (with `customName` / `customGenres`) plus `launchWith`: the exe path, or `'steam'` when Steam starts it. The launch waits for the handler's promise. |
+
+All extensions' handlers run at the same time and the launch waits at most **10
+seconds** for all of them together, then starts the game anyway. A handler that
+throws or rejects is logged and doesn't stop the launch. Use this for setup that
+must be in place when the game's process starts (the NVIDIA extension writes the
+game's driver profile here); keep it quick, since the user is waiting. It isn't
+called for games started outside the app, and `'game-launched'` still follows
+once the game has started.
 
 **Genres**: see [Suggested genres](#suggested-genres).
 
@@ -277,6 +294,32 @@ the page's promise with an error.
 | --- | --- |
 | `ctx.onDispose(fn)` | Run `fn` when the extension is turned off, after `deactivate()`. |
 | `ctx.log.info / warn / error(...args)` | Console output prefixed with `[ext:<id>]`. |
+
+### Electron in the main script
+
+The main script runs in Electron's main process, so it can
+`require('electron')` and use main-process modules such as `globalShortcut`,
+`BrowserWindow` and `screen`. The host knows nothing about what you create this
+way, so **`deactivate()` must undo all of it**:
+
+- `globalShortcut`: unregister only the accelerators you registered
+  (`globalShortcut.unregister(accelerator)`), never `unregisterAll()`, which
+  would remove the app's and other extensions' shortcuts too. `register` returns
+  `false` when another program already has the key: tell the user. Prefer
+  registering only while it's needed (the NVIDIA extension registers its overlay
+  key only while a game from the app is running).
+- `BrowserWindow`: `destroy()` every window you made. A hidden window left behind
+  keeps the app from quitting. Give it a sandboxed `preload` with
+  `contextIsolation: true` and `nodeIntegration: false`, and talk to it over its
+  own `win.webContents.ipc` (`handle` / `on`), not the global `ipcMain`, so its
+  channels go away with the window and can't clash with the app's.
+- Don't touch the app's own windows or the global `ipcMain`, `app` or `session`
+  settings.
+
+For a panel inside the app window, use `glm.openOverlay` from the page script
+instead. A separate `BrowserWindow` is for things shown outside the app, such as
+the NVIDIA extension's always-on-top window over a running game
+(`nvidia-graphics/overlay-window.js`).
 
 ## Suggested genres
 
@@ -426,7 +469,9 @@ again. Combine with `enableIfLegacy` if the feature had an on/off setting.
   does this with `pad-helper.cs` before compiling it), or add it to
   `build.asarUnpack` in `package.json` so it's unpacked to
   `app.asar.unpacked/extensions/<id>/…` (then replace `app.asar` with
-  `app.asar.unpacked` in the path). No bundled extension uses `asarUnpack` today.
+  `app.asar.unpacked` in the path). No bundled extension uses `asarUnpack` today:
+  the controller and NVIDIA extensions both read their `.cs` source with `fs`
+  and write it to `ctx.dataPath` before compiling.
 - Never write into `ctx.extensionPath`; it's read-only in installed builds.
 - Installed extensions (in `%APPDATA%`) are plain folders and have none of these
   limits.
@@ -583,3 +628,38 @@ Ollama model. Requests only go to this PC or a private-network address.
   via `glm.registerGenreAction`.
 - Shows: the suggested-genres API, legacy migration, network work in the main
   script, cancelling async work on deactivate.
+
+### `nvidia-graphics/`: NVIDIA Frame Generation & Upscaling
+
+Per-game NVIDIA driver settings (DLSS frame generation and Super Resolution
+overrides, a frame rate limit) and an in-game overlay to change them, opened
+with a global shortcut (default Alt+Shift+G). Needs an NVIDIA GPU; the DLSS
+overrides only work in games that have DLSS built in.
+
+- `nv-helper.cs`: a C# helper that talks to the driver's settings database
+  through NVAPI (`nvapi64.dll`, `nvapi_QueryInterface`). It only touches the
+  profile the driver uses for the game's exe (making a "GLM - <game>" profile
+  when there is none), never the global profile. Also hands keyboard focus back
+  to the game when the overlay closes.
+- `drs.js`: the settings it offers, with their IDs and where they come from
+  (NVIDIA's `NvApiDriverSettings.h`), what's left out and why (Smooth Motion,
+  Image Scaling, Low Latency), and the client that compiles and runs the helper.
+- `main.js`: saves each game's original values before the first change and puts
+  them back exactly when the game is unticked, all its choices go back to "Game
+  decides", or another exe is picked. Turning the extension off does that for
+  every game in `deactivate()` (within the host's 5 seconds); the choices stay
+  saved, and on the next activation (after the first `games-scanned` at app
+  start) every ticked game whose profile doesn't match is written again. On
+  quit (`app-quit`) the profiles are left as they are. Applies the choices in
+  `ctx.onBeforeLaunch`; registers the overlay shortcut only while
+  `ctx.games.playing()` has a game (`playing-changed`).
+- `overlay-window.js` and `overlay/`: the always-on-top `BrowserWindow`, its
+  sandboxed preload and page. Changes are written to the driver profile right
+  away and take effect the next time the game starts. It shows over windowed
+  and borderless games; games in exclusive full screen, and games that minimize
+  when they lose focus, minimize while it's open and come back when it closes.
+- `renderer.js`: the Settings section (shortcut, overlay on/off, GPU and driver)
+  and the per-game section in the game panel.
+- Shows: `ctx.onBeforeLaunch`, `playing-changed`, `globalShortcut` and a
+  `BrowserWindow` from the main script, a native helper compiled from
+  `ctx.dataPath`.

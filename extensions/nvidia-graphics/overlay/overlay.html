@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+  <title>NVIDIA settings</title>
+  <link rel="stylesheet" href="overlay.css">
+</head>
+<body>
+  <main class="panel" id="panel">
+    <header>
+      <div>
+        <h1>NVIDIA settings</h1>
+        <p class="game" id="game-name"></p>
+      </div>
+      <button type="button" class="close" id="close" title="Close (Esc)" aria-label="Close">×</button>
+    </header>
+    <div id="content"><p class="muted">Loading…</p></div>
+    <footer id="footer"></footer>
+  </main>
+  <script src="overlay-page.js"></script>
+</body>
+</html>

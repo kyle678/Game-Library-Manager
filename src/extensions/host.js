@@ -28,8 +28,9 @@ const { EventEmitter } = require('events');
 
 const API_VERSION = 1;
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const EVENTS = ['games-scanned', 'game-launched', 'app-quit'];
+const EVENTS = ['games-scanned', 'game-launched', 'playing-changed', 'app-quit'];
 const DEACTIVATE_TIMEOUT_MS = 5000;
+const BEFORE_LAUNCH_TIMEOUT_MS = 10000;
 const MAX_SUGGESTED_GENRES = 20;
 
 const MIME_TYPES = {
@@ -155,16 +156,18 @@ class ExtensionHost {
    * @param {string} opts.installedDir folder of installed extensions
    * @param {string} opts.dataDir      parent of each extension's data folder
    * @param {() => object[]} opts.getGames current game list
+   * @param {() => string[]} [opts.getPlayingIds] ids of games being played right now
    * @param {(channel: string, payload: any) => void} opts.sendToRenderer
    * @param {import('electron').IpcMain} opts.ipcMain
    * @param {string[]} [opts.steamGenres] Steam's genre names (ctx.genres.steam)
    */
-  constructor({ store, bundledDir, installedDir, dataDir, getGames, sendToRenderer, ipcMain, steamGenres = [] }) {
+  constructor({ store, bundledDir, installedDir, dataDir, getGames, getPlayingIds = () => [], sendToRenderer, ipcMain, steamGenres = [] }) {
     this.store = store;
     this.bundledDir = bundledDir;
     this.installedDir = installedDir;
     this.dataDir = dataDir;
     this.getGames = getGames;
+    this.getPlayingIds = getPlayingIds;
     this.sendToRenderer = sendToRenderer;
     this.ipcMain = ipcMain;
     this.steamGenres = Object.freeze([...steamGenres]);
@@ -337,6 +340,10 @@ class ExtensionHost {
           const game = host.getGames().find(g => g.id === gameId);
           return game ? frozenCopy(game) : null;
         },
+        /** Ids of the games launched from the app that are running right now. */
+        playing() {
+          return Object.freeze([...host.getPlayingIds()]);
+        },
       }),
       genres: Object.freeze({
         /** Steam's genre names, the ones Steam games are tagged with. */
@@ -359,7 +366,7 @@ class ExtensionHost {
           host._clearSuggestions(id);
         },
       }),
-      /** Subscribe to 'games-scanned' | 'game-launched' | 'app-quit'. Returns an unsubscribe function. */
+      /** Subscribe to 'games-scanned' | 'game-launched' | 'playing-changed' | 'app-quit'. Returns an unsubscribe function. */
       on(event, listener) {
         if (!EVENTS.includes(event)) throw new Error(`Unknown event "${event}"`);
         if (typeof listener !== 'function') throw new Error('listener must be a function');
@@ -389,6 +396,19 @@ class ExtensionHost {
           host.sendToRenderer('ext-event', { id, channel, payload });
         },
       }),
+      /**
+       * Run handler(game) just before a game is started from the app. The launch
+       * waits for it (all extensions' handlers run at once, for at most
+       * BEFORE_LAUNCH_TIMEOUT_MS together). Errors are logged; the game still starts.
+       * Returns an unsubscribe function.
+       */
+      onBeforeLaunch(handler) {
+        if (typeof handler !== 'function') throw new Error('onBeforeLaunch(handler) needs a function');
+        record.beforeLaunch.add(handler);
+        const off = () => record.beforeLaunch.delete(handler);
+        track(off);
+        return off;
+      },
       /** Run fn when the extension is turned off (after deactivate()). */
       onDispose(fn) {
         if (typeof fn === 'function') track(fn);
@@ -415,7 +435,7 @@ class ExtensionHost {
     if (!ext.manifest) return { success: false, error: ext.error || 'Invalid extension' };
     this.activationErrors.delete(id);
 
-    const record = { module: null, ctx: null, disposers: [], handlers: new Map() };
+    const record = { module: null, ctx: null, disposers: [], handlers: new Map(), beforeLaunch: new Set() };
     try {
       this._migrateLegacyKeys(ext);
       this._clearRequireCache(ext.dir);
@@ -597,6 +617,31 @@ class ExtensionHost {
     if (!EVENTS.includes(event)) throw new Error(`Unknown event "${event}"`);
     const frozen = payload === undefined ? undefined : frozenCopy(payload);
     this.events.emit(event, frozen);
+  }
+
+  /**
+   * Run every running extension's onBeforeLaunch handlers for `game` (which has
+   * `launchWith`: the exe path or 'steam') and wait for them, at most
+   * BEFORE_LAUNCH_TIMEOUT_MS. Never throws.
+   */
+  async runBeforeLaunch(game) {
+    const calls = [];
+    for (const [id, record] of this.active) {
+      for (const handler of record.beforeLaunch) {
+        const payload = frozenCopy(game);
+        calls.push(Promise.resolve()
+          .then(() => handler(payload))
+          .catch(err => console.error(`[ext:${id}]`, 'before-launch handler failed:', err)));
+      }
+    }
+    if (calls.length === 0) return;
+    let timer;
+    const timedOut = await Promise.race([
+      Promise.all(calls).then(() => false),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(true), BEFORE_LAUNCH_TIMEOUT_MS); }),
+    ]);
+    clearTimeout(timer);
+    if (timedOut) console.warn(`Before-launch handlers took over ${BEFORE_LAUNCH_TIMEOUT_MS / 1000}s; starting the game anyway`);
   }
 
   /** Renderer -> extension main. */

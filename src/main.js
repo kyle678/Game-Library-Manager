@@ -715,6 +715,14 @@ function runScan() {
   return scanPromise;
 }
 
+/** Let extensions prepare for a launch (e.g. write driver settings for the exe) before it starts. */
+async function beforeLaunch(game, target) {
+  if (!extensions) return;
+  await extensionsStarted;
+  const withEdits = gamesForExtensions().find(g => g.id === game.id) || game;
+  await extensions.runBeforeLaunch({ ...withEdits, launchWith: target });
+}
+
 /**
  * Launches a scanned game: the given exe, 'steam', or (by default) whatever was
  * launched last time. Starts play time tracking on success.
@@ -727,6 +735,7 @@ async function launchGame(game, exePath = null) {
   if (target === STEAM_TARGET) {
     // Steam games go through Steam so DRM, overlays and launch options work.
     if (!game.appid) return { success: false, error: 'This game is not from Steam' };
+    await beforeLaunch(game, target);
     result = await openSteamUrl(`steam://rungameid/${game.appid}`);
   } else {
     if (!game.executables.includes(target)) {
@@ -735,6 +744,7 @@ async function launchGame(game, exePath = null) {
     if (!fs.existsSync(target)) {
       return { success: false, error: `Executable not found: ${target}` };
     }
+    await beforeLaunch(game, target);
     result = await startDetached(target);
   }
 
@@ -1224,6 +1234,18 @@ function hideTray() {
   }
 }
 
+let lastPlayingKey = '';
+
+/** Tell extensions when the set of games being played changes. */
+function notifyPlayingChanged() {
+  if (!extensions || !playtime) return;
+  const playing = playtime.playingIds().sort();
+  const key = playing.join('|');
+  if (key === lastPlayingKey) return;
+  lastPlayingKey = key;
+  extensions.emit('playing-changed', { playing });
+}
+
 /** Called whenever play time changes: quit once nothing is left to track from the tray. */
 function onTrackingChanged() {
   updateTrayTooltip();
@@ -1457,6 +1479,7 @@ function createExtensionHost() {
     installedDir: path.join(app.getPath('userData'), 'extensions'),
     dataDir: path.join(app.getPath('userData'), 'extension-data'),
     getGames: gamesForExtensions,
+    getPlayingIds: () => (playtime ? playtime.playingIds() : []),
     sendToRenderer,
     ipcMain,
     steamGenres: Object.values(STEAM_GENRES),
@@ -1562,6 +1585,7 @@ if (!app.requestSingleInstanceLock()) {
       if (game) game.playtime = { totalMs: update.totalMs, sessions: update.sessions, lastPlayed: update.lastPlayed, playingSince: update.playingSince };
       sendToRenderer('playtime', update);
       onTrackingChanged();
+      notifyPlayingChanged();
     });
     registerIPCHandlers();
     registerAccentHandlers();
