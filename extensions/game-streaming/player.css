@@ -51,6 +51,11 @@ video {
   background: rgba(20, 21, 24, 0.85);
   transform: translateX(-50%);
   transition: opacity 0.6s;
+  pointer-events: none;
+}
+
+body.captured video {
+  cursor: none;
 }
 
 .hint.fade {

@@ -1,6 +1,7 @@
 // ===================================
 // Game Streaming, client stream window: plays the host's video and sound,
-// with a stats overlay. Signaling goes through main.js (window.gsBridge).
+// with a stats overlay, and sends this PC's keyboard and mouse to the host.
+// Signaling goes through main.js (window.gsBridge).
 // ===================================
 (() => {
   const bridge = window.gsBridge;
@@ -23,10 +24,13 @@
     statusEl.hidden = !text;
   }
 
-  function showHint() {
+  let hintTimer = null;
+  function showHint(text) {
+    if (text) hintEl.textContent = text;
     hintEl.hidden = false;
+    clearTimeout(hintTimer);
     hintEl.classList.remove('fade');
-    setTimeout(() => hintEl.classList.add('fade'), 5000);
+    hintTimer = setTimeout(() => hintEl.classList.add('fade'), 5000);
   }
 
   async function onOffer(msg) {
@@ -38,6 +42,7 @@
       const target = e.track.kind === 'audio' ? audio : video;
       if (target.srcObject !== e.streams[0]) target.srcObject = e.streams[0] || new MediaStream([e.track]);
     };
+    pc.ondatachannel = e => attachChannel(e.channel);
     pc.onicecandidate = (e) => {
       if (e.candidate) bridge.send({ type: 'candidate', candidate: e.candidate.toJSON() });
     };
@@ -56,7 +61,7 @@
   video.addEventListener('playing', () => {
     firstFrameShown = true;
     status('');
-    showHint();
+    showHint(controlHint());
   });
 
   bridge.on(async (msg) => {
@@ -82,6 +87,7 @@
           hostState = msg.state;
           break;
         case 'ended':
+          release();
           ended = true;
           if (pc) pc.close();
           pc = null;
@@ -150,6 +156,152 @@
 
   setInterval(() => updateStats().catch(() => {}), 1000);
 
+  // ---------- keyboard and mouse ----------
+  //
+  // Click the picture to control the game: the mouse is locked to this window
+  // and keys go to the host. Ctrl+Alt+Shift+Z gives them back. Mouse moves go
+  // on the 'input' channel (may be lost), everything else on 'input-keys'.
+
+  const channels = {};
+  let captured = false;
+  let absolute = false; // the host's pointer follows this one, instead of locking it
+  const held = new Set();        // KeyboardEvent.code of keys sent down
+  const heldButtons = new Set(); // mouse buttons sent down
+  let wheelY = 0;
+  let wheelX = 0;
+  const BUTTONS = { 0: 0, 1: 2, 2: 1, 3: 3, 4: 4 }; // DOM order -> left, right, middle, back, forward
+
+  const canControl = () => Boolean(channels['input-keys'] && channels['input-keys'].readyState === 'open');
+
+  function sendOn(label, event) {
+    const channel = channels[label];
+    if (channel && channel.readyState === 'open') channel.send(JSON.stringify(event));
+  }
+  const sendKey = event => sendOn('input-keys', event);
+
+  function controlHint() {
+    if (!canControl()) return 'Double-click or F11: full screen · Ctrl+Alt+Shift+S: stats · Ctrl+Alt+Shift+M: mute · Close the window to stop';
+    if (captured) return `Ctrl+Alt+Shift+Z: let go of the mouse and keyboard · Ctrl+Alt+Shift+X: ${absolute ? 'locked' : 'free'} mouse · F11: full screen`;
+    return 'Click the picture to play · Double-click or F11: full screen · Ctrl+Alt+Shift+S: stats · Ctrl+Alt+Shift+M: mute';
+  }
+
+  function attachChannel(channel) {
+    channels[channel.label] = channel;
+    channel.onopen = () => showHint(controlHint());
+    channel.onclose = () => { if (captured) release(); };
+  }
+
+  function lockPointer() {
+    try {
+      const p = video.requestPointerLock({ unadjustedMovement: true }); // raw mouse, no acceleration twice
+      if (p && p.catch) p.catch(() => { try { video.requestPointerLock(); } catch { /* not allowed now */ } });
+    } catch {
+      video.requestPointerLock();
+    }
+  }
+
+  function capture() {
+    if (captured || ended || !canControl()) return;
+    captured = true;
+    if (!absolute) lockPointer();
+    if (document.fullscreenElement && navigator.keyboard) navigator.keyboard.lock().catch(() => {});
+    document.body.classList.add('captured');
+    showHint(controlHint());
+  }
+
+  function releaseHeld() {
+    if (held.size || heldButtons.size) sendKey({ t: 'r' });
+    held.clear();
+    heldButtons.clear();
+  }
+
+  function release() {
+    if (!captured) return;
+    captured = false;
+    sendKey({ t: 'r' });
+    held.clear();
+    heldButtons.clear();
+    if (document.pointerLockElement) document.exitPointerLock();
+    if (navigator.keyboard) navigator.keyboard.unlock();
+    document.body.classList.remove('captured');
+    if (!ended) showHint(controlHint());
+  }
+
+  function toggleAbsolute() {
+    absolute = !absolute;
+    if (!captured) return;
+    if (absolute && document.pointerLockElement) document.exitPointerLock();
+    else if (!absolute) lockPointer();
+    showHint(controlHint());
+  }
+
+  document.addEventListener('pointerlockchange', () => {
+    // Lost the lock (Esc held, Alt+Tab, another window): stop sending.
+    if (!document.pointerLockElement && captured && !absolute) release();
+  });
+  window.addEventListener('blur', () => { if (captured) release(); else releaseHeld(); });
+  document.addEventListener('fullscreenchange', () => {
+    if (!navigator.keyboard) return;
+    if (document.fullscreenElement && captured) navigator.keyboard.lock().catch(() => {});
+    else navigator.keyboard.unlock();
+  });
+
+  /** Where the pointer is on the picture, 0-65535 each way (the video is letterboxed). */
+  function pictureSpot(e) {
+    const r = video.getBoundingClientRect();
+    const vw = video.videoWidth || r.width;
+    const vh = video.videoHeight || r.height;
+    const scale = Math.min(r.width / vw, r.height / vh);
+    const w = vw * scale;
+    const h = vh * scale;
+    const x = (e.clientX - r.left - (r.width - w) / 2) / w;
+    const y = (e.clientY - r.top - (r.height - h) / 2) / h;
+    const clamp = v => Math.max(0, Math.min(65535, Math.round(v * 65535)));
+    return { x: clamp(x), y: clamp(y) };
+  }
+
+  video.addEventListener('mousemove', (e) => {
+    if (!captured) return;
+    if (absolute) sendOn('input', { t: 'a', ...pictureSpot(e) });
+    else if (document.pointerLockElement === video && (e.movementX || e.movementY)) {
+      sendOn('input', { t: 'm', x: e.movementX, y: e.movementY });
+    }
+  });
+
+  video.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    if (!captured) {
+      if (e.button === 0) capture(); // this click only takes control
+      return;
+    }
+    if (absolute) sendOn('input-keys', { t: 'a', ...pictureSpot(e) });
+    if (e.button in BUTTONS) {
+      heldButtons.add(e.button);
+      sendKey({ t: 'b', b: BUTTONS[e.button], d: 1 });
+    }
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (!heldButtons.delete(e.button)) return; // e.g. the click that took control
+    e.preventDefault();
+    sendKey({ t: 'b', b: BUTTONS[e.button], d: 0 });
+  });
+  video.addEventListener('contextmenu', e => e.preventDefault());
+  video.addEventListener('auxclick', e => e.preventDefault());
+
+  video.addEventListener('wheel', (e) => {
+    if (!captured) return;
+    e.preventDefault();
+    // 120 is one notch on Windows; Chromium reports a notch as 100 pixels (or 3 lines).
+    const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1.2;
+    wheelY += -e.deltaY * unit;
+    wheelX += e.deltaX * unit;
+    const y = Math.trunc(wheelY);
+    const x = Math.trunc(wheelX);
+    wheelY -= y;
+    wheelX -= x;
+    if (x || y) sendKey({ t: 'w', y, x });
+  }, { passive: false });
+
   // ---------- keys ----------
 
   function toggleFullscreen() {
@@ -157,19 +309,37 @@
     else document.documentElement.requestFullscreen().catch(() => {});
   }
 
-  video.addEventListener('dblclick', toggleFullscreen);
-  window.addEventListener('keydown', (e) => {
-    if (e.key === 'F11') {
-      e.preventDefault();
-      toggleFullscreen();
-    } else if (e.ctrlKey && e.shiftKey && e.code === 'KeyS') {
-      e.preventDefault();
-      statsEl.hidden = !statsEl.hidden;
-      updateStats().catch(() => {});
-    } else if (e.ctrlKey && e.shiftKey && e.code === 'KeyM') {
-      e.preventDefault();
-      audio.muted = !audio.muted;
+  video.addEventListener('dblclick', () => { if (!captured) toggleFullscreen(); });
+
+  /** This window's own shortcuts: never sent to the host. */
+  function shortcut(e) {
+    if (e.code === 'F11') return toggleFullscreen;
+    if (!(e.ctrlKey && e.altKey && e.shiftKey)) return null;
+    switch (e.code) {
+      case 'KeyZ': return release;
+      case 'KeyX': return toggleAbsolute;
+      case 'KeyS': return () => { statsEl.hidden = !statsEl.hidden; updateStats().catch(() => {}); };
+      case 'KeyM': return () => { audio.muted = !audio.muted; };
+      default: return null;
     }
+  }
+
+  window.addEventListener('keydown', (e) => {
+    const action = shortcut(e);
+    if (action) {
+      e.preventDefault();
+      if (!e.repeat) action();
+      return;
+    }
+    if (!captured) return;
+    e.preventDefault();
+    held.add(e.code);
+    sendKey({ t: 'k', c: e.code, d: 1 }); // repeats too, as a real keyboard does
+  });
+  window.addEventListener('keyup', (e) => {
+    if (!captured && !held.has(e.code)) return;
+    e.preventDefault();
+    if (held.delete(e.code)) sendKey({ t: 'k', c: e.code, d: 0 });
   });
 
   bridge.send({ type: 'ready' });

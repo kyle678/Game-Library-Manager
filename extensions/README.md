@@ -1216,9 +1216,9 @@ remove it, from the game's panel or its right-click menu.
 
 Pairs two PCs that both run the app, so one (the client) can browse the
 other's (the host's) library, start a game there and watch it with its sound.
-*Version 0.2.0 has two of four steps: pairing and browsing, then launching
-and streaming at a fixed quality. Keyboard, mouse and controller input, then
-adaptive quality, are still to come.*
+*Version 0.3.0 has three of four steps: pairing and browsing, launching and
+streaming at a fixed quality, then the client's keyboard and mouse. Controller
+input and adaptive quality are still to come.*
 
 - Uses `ctx.games.launch` and `ctx.games.image` (added for it in 1.5.0).
 - `secure-channel.js`: the connection between the two PCs, with no extra
@@ -1288,14 +1288,53 @@ adaptive quality, are still to come.*
     (`gs-capture`, `gs-player`) and their own `webContents.ipc`, so the app's
     session and IPC are untouched; both are destroyed when the stream ends or
     the extension turns off.
-  - The stream window: double-click or F11 for full screen, Ctrl+Shift+S for
-    stats (resolution, frame rate, bitrate, codec, buffer, decode time, round
-    trip, losses, and the host's encoder and what limits it), Ctrl+Shift+M to
-    mute. Closing it stops the stream on the host. The host shows a toast and
-    a "Streaming *X* to *Y* · Stop" line in Settings.
-  - Not yet: input, choosing the display, adaptive quality.
+  - The stream window: double-click or F11 for full screen,
+    Ctrl+Alt+Shift+S for stats (resolution, frame rate, bitrate, codec,
+    buffer, decode time, round trip, losses, and the host's encoder and what
+    limits it), Ctrl+Alt+Shift+M to mute. Closing it stops the stream on the
+    host. The host shows a toast and a "Streaming *X* to *Y* · Stop" line in
+    Settings.
+  - An older host answers `'stream-start'` with "Unknown request"; the client
+    says the host needs updating (or restarting) instead.
+  - Not yet: controller input, choosing the display, adaptive quality.
+- **Keyboard and mouse** (`input.js`, `input-helper.cs`):
+  - Clicking the picture takes control: the mouse is locked to the window
+    (`requestPointerLock` with `unadjustedMovement`, so the host's own mouse
+    settings apply once) and keys go to the host; in full screen
+    `navigator.keyboard.lock()` also catches keys such as Alt+Tab and the
+    Windows key. Ctrl+Alt+Shift+Z gives control back, Ctrl+Alt+Shift+X
+    switches to a free mouse (the host's pointer goes where this one is on
+    the picture, for menus and desktop use). Leaving the window, losing the
+    pointer lock or the stream ending lets go of every key and button.
+  - The host opens two WebRTC data channels: `input` (unordered, no
+    retransmits) for mouse moves, `input-keys` (reliable, ordered) for keys,
+    buttons and the wheel. Events are small JSON objects (`{ t: 'k', c:
+    'KeyW', d: 1 }` and so on); the hidden capture window passes them to
+    `main.js`, which checks each one and maps `KeyboardEvent.code` to a scan
+    code, so the host's keyboard layout applies, as with a real keyboard.
+  - `input-helper.cs` is built on first use with the C# compiler that ships
+    with Windows (like the Controller extension's helper) into
+    `ctx.dataPath`, and runs only during a stream. It reads one command per
+    line and calls `SendInput`; when its input ends it releases everything
+    still held.
+  - **Let the other PC use this PC's keyboard and mouse** (on by default)
+    turns this off; the stream is then view-only.
+  - Limits: Windows doesn't let a program that isn't running as administrator
+    send input to one that is, so a game run as administrator (or a UAC
+    prompt) won't react; some anti-cheat software ignores sent input; the
+    host's own Ctrl+Alt+Del can't be sent.
+- **Closing a game no one watches**: when a game's stream ends because the
+  client stopped watching or the connection was lost (not when it's stopped
+  on the host), the host waits 10 minutes. If the game isn't streamed again
+  and no one used the host's own keyboard or mouse in that time
+  (`GetLastInputInfo`), every program running from the game's folder is asked
+  to close (`CloseMainWindow`), then ended after 20 s. Folders that are too
+  broad (a drive, a top-level folder, Windows, Program Files, the user
+  folder, the app's own folder) are never used. Settings shows the game and
+  when it will close, with **Keep it running**; **Close a streamed game when
+  no one has watched it for 10 minutes** (on by default) turns it off.
 - `renderer.js`: the Settings section (hosting, PC name, port, outside
-  connections, the PIN with a countdown, the lists of paired PCs) and a
+  connections, input, closing unwatched games, the PIN with a countdown, the lists of paired PCs) and a
   toolbar button (**📡**) that opens the browser. The browser is an overlay
   with paired PCs, PCs found on the network, pairing by PIN or by address,
   and the host's library as a grid of covers (loaded a few at a time, as they

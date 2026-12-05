@@ -86,7 +86,17 @@
           <span>Accept connections from outside my network</span>
         </label>
         <p class="setting-hint" id="gsOutsideHint"></p>
+        <label class="toggle-row">
+          <input type="checkbox" id="gsInput">
+          <span>Let the other PC use this PC's keyboard and mouse</span>
+        </label>
+        <label class="toggle-row">
+          <input type="checkbox" id="gsCloseUnwatched">
+          <span>Close a streamed game when no one has watched it for 10 minutes</span>
+        </label>
+        <p class="setting-hint">Counts from when the other PC stops watching or loses the connection. A game is never closed while someone uses this PC's own keyboard or mouse.</p>
         <div id="gsStreaming"></div>
+        <div id="gsClosing"></div>
         <div id="gsPairing" class="gs-pairing"></div>
         <div id="gsClients"></div>
       </div>
@@ -109,6 +119,8 @@
         'Accept outside connections');
       if (ok) save({ allowOutside: true });
     });
+    el.querySelector('#gsInput').addEventListener('change', e => save({ allowInput: e.target.checked }));
+    el.querySelector('#gsCloseUnwatched').addEventListener('change', e => save({ closeUnwatched: e.target.checked }));
     el.querySelector('#gsName').addEventListener('change', e => save({ name: e.target.value }));
     el.querySelector('#gsPort').addEventListener('change', e => save({ port: Number(e.target.value) }));
     el.addEventListener('click', onSettingsClick);
@@ -141,6 +153,8 @@
         apply(await call('revoke-client', btn.dataset.id));
       } else if (action === 'stop-stream') {
         apply(await call('stop-hosting-stream'));
+      } else if (action === 'keep-running') {
+        apply(await call('keep-running', btn.dataset.id));
       } else if (action === 'forget') {
         const name = btn.dataset.name;
         if (!await confirmBox(`Forget ${name}?`, `To play its games again you'll need to pair with it again.`, 'Forget')) return;
@@ -161,6 +175,8 @@
     const { settings, hosting } = current;
     el.querySelector('#gsHosting').checked = settings.hosting;
     el.querySelector('#gsOutside').checked = settings.allowOutside;
+    el.querySelector('#gsInput').checked = settings.allowInput;
+    el.querySelector('#gsCloseUnwatched').checked = settings.closeUnwatched;
     setValue(el.querySelector('#gsName'), settings.name);
     el.querySelector('#gsName').placeholder = current.defaultName;
     setValue(el.querySelector('#gsPort'), String(settings.port));
@@ -191,6 +207,14 @@
         </span>
         <button type="button" class="action-btn secondary small" data-gs="stop-stream">Stop</button>
       </div>` : '';
+    el.querySelector('#gsClosing').innerHTML = (current.closing || []).map(c => `
+      <div class="gs-row">
+        <span class="gs-row-main">
+          <span class="gs-row-name">${escapeHtml(c.title)} is no longer watched</span>
+          <span class="gs-row-meta">It will be closed at ${escapeHtml(new Date(c.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))} unless it's streamed again</span>
+        </span>
+        <button type="button" class="action-btn secondary small" data-gs="keep-running" data-id="${escapeHtml(c.gameId)}">Keep it running</button>
+      </div>`).join('');
 
     const pairingEl = el.querySelector('#gsPairing');
     clearInterval(countdown);

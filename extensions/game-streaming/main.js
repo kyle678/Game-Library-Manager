@@ -5,7 +5,7 @@
  *
  * Saved in storage:
  *   identity: { deviceId }                       this PC's random id
- *   settings: { hosting, name, port, allowOutside }
+ *   settings: { hosting, name, port, allowOutside, allowInput, closeUnwatched }
  *   clients:  [{ deviceId, name, pairedAt, lastSeen, lastAddress }]   PCs paired to stream from this one
  *   hosts:    [{ deviceId, name, address, port, pairedAt, lastConnected }] PCs this one streams from
  * The pairing secrets are kept apart, in ctx.dataPath\pairing-secrets.json
@@ -20,6 +20,7 @@ const path = require('path');
 const { clientHandshake, serverHandshake } = require('./secure-channel');
 const network = require('./network');
 const { HostSession, StreamWindow } = require('./streams');
+const { closeGame, idleMs } = require('./input');
 
 const DEFAULT_PORT = 47700;
 const DISCOVERY_PORT = 47701;
@@ -29,6 +30,8 @@ const MAX_HANDSHAKES = 8;
 const IP_FAILURE_LIMIT = 5;
 const IP_BLOCK_MS = 10 * 60 * 1000;
 const CONNECT_TIMEOUT_MS = 8000;
+const UNWATCHED_CLOSE_MS = 10 * 60 * 1000; // close a game no one has watched for this long
+const CLOSE_GRACE_S = 20;                  // time a game gets to close itself before it's ended
 
 let ctx = null;
 let server = null;
@@ -41,6 +44,7 @@ const sessions = new Set();   // host side: open channels from clients
 const remotes = new Map();    // client side: host deviceId -> { channel } | { connecting: Promise }
 let hostSession = null;       // host side: the stream being sent (one at a time)
 let streamWindow = null;      // client side: the stream being watched (one at a time)
+const unwatched = new Map();  // host side: gameId -> { timer, since, title }, games waiting to be closed
 
 // -----------------------------------------------------------------
 // Storage
@@ -133,6 +137,8 @@ function settings() {
     name: cleanName(s.name),
     port: Number.isInteger(port) && port >= 1024 && port <= 65535 && port !== DISCOVERY_PORT ? port : DEFAULT_PORT,
     allowOutside: s.allowOutside === true,
+    allowInput: s.allowInput !== false,
+    closeUnwatched: s.closeUnwatched !== false,
   };
 }
 
@@ -191,6 +197,7 @@ function state() {
       connected: Boolean(remotes.get(h.deviceId) && remotes.get(h.deviceId).channel),
       usable: Boolean(getSecret(`host:${h.deviceId}`)),
     })),
+    closing: [...unwatched].map(([gameId, u]) => ({ gameId, title: u.title, at: u.since + UNWATCHED_CLOSE_MS })),
     streaming: hostSession ? {
       title: hostSession.title, to: hostSession.channel.peer.name, state: hostSession.state, since: hostSession.startedAt,
     } : null,
@@ -315,14 +322,17 @@ async function startHostSession(channel, gameId) {
   }
   if (hostSession) {
     if (hostSession.channel !== channel) throw new Error(`${deviceName()} is already streaming to ${hostSession.channel.peer.name}`);
-    hostSession.end('Replaced by a new stream');
+    hostSession.end('Replaced by a new stream', { local: true });
   }
+  if (game) cancelUnwatched(game.id); // someone is watching it again
   const session = new HostSession({
     ctx,
     channel,
     game,
-    onEnd: (ended, reason) => {
+    allowInput: settings().allowInput,
+    onEnd: (ended, reason, local) => {
       if (hostSession === ended) hostSession = null;
+      if (ctx && ended.game && !local) watchUnwatched(ended.game);
       if (ctx) {
         ctx.notify(`Game Streaming: stopped streaming to ${channel.peer.name}. ${reason}`, 'info');
         pushState();
@@ -339,6 +349,55 @@ async function startHostSession(channel, gameId) {
   }
   ctx.notify(`Game Streaming: streaming ${session.title} to ${channel.peer.name}`, 'info');
   return { sessionId: session.id, title: session.title };
+}
+
+// -----------------------------------------------------------------
+// Closing games no one watches
+// -----------------------------------------------------------------
+
+/**
+ * A stream of `game` ended because the client stopped or the connection was
+ * lost. If no one streams it again within UNWATCHED_CLOSE_MS, and no one used
+ * this PC's own keyboard or mouse meanwhile, close the game.
+ */
+function watchUnwatched(game) {
+  if (!settings().closeUnwatched) return;
+  cancelUnwatched(game.id);
+  const since = Date.now();
+  const title = game.customName || game.name;
+  const timer = setTimeout(() => {
+    unwatched.delete(game.id);
+    closeUnwatched(game, since).catch(err => ctx && ctx.log.info(`Could not close ${title}: ${err.message}`))
+      .finally(() => pushState());
+  }, UNWATCHED_CLOSE_MS);
+  unwatched.set(game.id, { timer, since, title });
+  ctx.log.info(`${title} will be closed in ${UNWATCHED_CLOSE_MS / 60000} minutes unless it's streamed again`);
+}
+
+function cancelUnwatched(gameId) {
+  for (const [id, entry] of unwatched) {
+    if (gameId !== undefined && id !== gameId) continue;
+    clearTimeout(entry.timer);
+    unwatched.delete(id);
+  }
+}
+
+async function closeUnwatched(game, since) {
+  if (!ctx || !settings().closeUnwatched) return;
+  const title = game.customName || game.name;
+  const current = ctx.games.get(game.id) || game;
+  if (!ctx.games.playing().includes(game.id)) return; // already closed
+  // Someone is playing on this PC itself: leave the game alone.
+  const idle = await idleMs(ctx.dataPath);
+  if (idle < Date.now() - since - 15000) {
+    ctx.log.info(`Not closing ${title}: this PC was used ${Math.round(idle / 1000)} s ago`);
+    return;
+  }
+  const result = await closeGame(ctx.dataPath, current.path, CLOSE_GRACE_S);
+  ctx.log.info(`Closed ${title}: ${result.found} programs, ${result.asked} asked to close, ${result.ended} ended, ${result.failed} could not be ended`);
+  if (ctx) {
+    ctx.notify(`Game Streaming: closed ${title}, which no one had watched for ${UNWATCHED_CLOSE_MS / 60000} minutes`, 'info');
+  }
 }
 
 async function onConnection(socket) {
@@ -409,7 +468,8 @@ async function onConnection(socket) {
 
 function stopHosting() {
   cancelPairing();
-  if (hostSession) hostSession.end('Hosting turned off');
+  if (hostSession) hostSession.end('Hosting turned off', { local: true });
+  cancelUnwatched();
   if (responder) responder.close();
   responder = null;
   if (server) server.close();
@@ -645,6 +705,8 @@ function setSettings(patch) {
     if ('hosting' in patch) next.hosting = patch.hosting === true;
     if ('name' in patch) next.name = cleanName(patch.name);
     if ('allowOutside' in patch) next.allowOutside = patch.allowOutside === true;
+    if ('allowInput' in patch) next.allowInput = patch.allowInput === true;
+    if ('closeUnwatched' in patch) next.closeUnwatched = patch.closeUnwatched === true;
     if ('port' in patch) {
       const port = Number(patch.port);
       if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === DISCOVERY_PORT) {
@@ -654,6 +716,11 @@ function setSettings(patch) {
     }
   }
   ctx.storage.set('settings', next);
+  if (!next.closeUnwatched) cancelUnwatched();
+  if (!next.allowInput && hostSession && hostSession.input) {
+    hostSession.input.close(); // view-only from now on
+    hostSession.input = null;
+  }
   if (next.hosting !== before.hosting || next.port !== before.port) startHosting();
   if (!next.allowOutside && before.allowOutside) {
     for (const channel of [...sessions]) {
@@ -685,8 +752,9 @@ function activate(context) {
   ctx.ipc.handle('image', async (hostId, gameId, kind) => (await remote(String(hostId))).request('image', gameId, kind));
   ctx.ipc.handle('disconnect', () => { disconnectAll(); return true; });
   ctx.ipc.handle('watch', (hostId, gameId) => watch(String(hostId), typeof gameId === 'string' ? gameId : null));
+  ctx.ipc.handle('keep-running', (gameId) => { cancelUnwatched(String(gameId)); return state(); });
   ctx.ipc.handle('stop-hosting-stream', () => {
-    if (hostSession) hostSession.end(`Stopped on ${deviceName()}`);
+    if (hostSession) hostSession.end(`Stopped on ${deviceName()}`, { local: true });
     return state();
   });
 

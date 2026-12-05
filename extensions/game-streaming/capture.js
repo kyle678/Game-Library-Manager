@@ -2,7 +2,8 @@
 // Game Streaming, host capture window (hidden). Captures the chosen screen and
 // the PC's sound, sends them to the client over WebRTC, and reports encoder
 // stats. Signaling goes through main.js (window.gsBridge), which relays it
-// over the paired, encrypted connection.
+// over the paired, encrypted connection. The client's keyboard and mouse
+// arrive on data channels and are passed to main.js.
 // ===================================
 (() => {
   const bridge = window.gsBridge;
@@ -108,6 +109,29 @@
     await videoSender.setParameters(params);
   }
 
+  /**
+   * The client's keyboard and mouse. Two channels: mouse moves may be lost
+   * (the next one makes up for it) and must never wait behind a lost packet;
+   * keys, buttons and the wheel arrive reliably and in order.
+   * main.js checks every event before anything is typed or clicked.
+   */
+  function openInputChannels() {
+    const channels = [
+      pc.createDataChannel('input', { ordered: false, maxRetransmits: 0 }),
+      pc.createDataChannel('input-keys', { ordered: true }),
+    ];
+    for (const channel of channels) {
+      channel.onmessage = (e) => {
+        if (typeof e.data !== 'string' || e.data.length > 200) return;
+        let event;
+        try { event = JSON.parse(e.data); } catch { return; }
+        send({ type: 'input', e: event });
+      };
+      // The client went away: let go of anything it was holding.
+      channel.onclose = () => send({ type: 'input', e: { t: 'r' } });
+    }
+  }
+
   async function start(cfg) {
     config = cfg;
     stream = await capture(cfg);
@@ -131,6 +155,7 @@
     for (const audioTrack of stream.getAudioTracks()) {
       pc.addTransceiver(audioTrack, { direction: 'sendonly', streams: [new MediaStream([audioTrack])] });
     }
+    if (cfg.input) openInputChannels();
     pc.onicecandidate = (e) => {
       if (e.candidate) send({ type: 'candidate', candidate: e.candidate.toJSON() });
     };

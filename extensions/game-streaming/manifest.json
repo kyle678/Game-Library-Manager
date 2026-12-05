@@ -1,8 +1,8 @@
 {
   "id": "game-streaming",
   "name": "Game Streaming",
-  "version": "0.2.0",
-  "description": "Stream games from another PC that runs Game Library Manager: pair the two, browse its library and play a game from it in a window. Keyboard, mouse and controller input come next.",
+  "version": "0.3.0",
+  "description": "Stream games from another PC that runs Game Library Manager: pair the two, browse its library and play a game from it in a window with your keyboard and mouse. Controller input comes next.",
   "apiVersion": 1,
   "main": "main.js",
   "renderer": "renderer.js",

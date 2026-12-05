@@ -14,12 +14,17 @@
  *   host -> client pushes:   'signal' { sessionId, msg }, 'stream-ended' { sessionId, reason }
  * Signal messages: offer / answer / candidate (WebRTC), and stats / state from the host.
  *
+ * Keyboard and mouse go the other way over WebRTC data channels (the host
+ * opens them, the client's player.js writes to them); capture.js passes each
+ * event to HostSession, which hands it to input.js's InputSink.
+ *
  * Both windows use their own in-memory session (partition), so nothing here
  * changes the app's own session or permissions.
  */
 const crypto = require('crypto');
 const path = require('path');
 const { BrowserWindow, desktopCapturer, screen } = require('electron');
+const { InputSink } = require('./input');
 
 const PRELOAD = path.join(__dirname, 'window-preload.js');
 const CONNECT_TIMEOUT_MS = 30000;
@@ -51,6 +56,7 @@ async function primaryScreenSource() {
     sourceId: source.id,
     width: Math.round(display.size.width * display.scaleFactor),
     height: Math.round(display.size.height * display.scaleFactor),
+    rect: screen.dipToScreenRect(null, display.bounds), // physical pixels, for the mouse
   };
 }
 
@@ -64,12 +70,16 @@ class HostSession {
    * @param {object} opts.ctx
    * @param {object} opts.channel  the client's SecureChannel
    * @param {object|null} opts.game the game to launch, or null for the desktop
-   * @param {(session: HostSession, reason: string) => void} opts.onEnd
+   * @param {boolean} opts.allowInput let the client use this PC's keyboard and mouse
+   * @param {(session: HostSession, reason: string, local: boolean) => void} opts.onEnd
+   *        local: stopped on this PC (not by the client or a lost connection)
    */
-  constructor({ ctx, channel, game, onEnd }) {
+  constructor({ ctx, channel, game, allowInput, onEnd }) {
     this.ctx = ctx;
     this.channel = channel;
     this.game = game;
+    this.allowInput = allowInput;
+    this.input = null;
     this.onEnd = onEnd;
     this.id = crypto.randomBytes(8).toString('hex');
     this.win = null;
@@ -92,8 +102,9 @@ class HostSession {
         if (!result.success) throw new Error(`Could not start ${this.title}: ${result.error || 'unknown error'}`);
       }
     }
-    const source = await primaryScreenSource();
+    const { rect, ...source } = await primaryScreenSource();
     if (this.ended) return;
+    if (this.allowInput) this.input = new InputSink(this.ctx.dataPath, rect, this.ctx.log);
     this.win = new BrowserWindow({ show: false, width: 320, height: 240, webPreferences: windowPrefs('gs-capture') });
     const { ipc } = this.win.webContents;
     ipc.on('gs', (event, msg) => this._fromCapture(msg, source));
@@ -109,7 +120,10 @@ class HostSession {
     if (!msg || typeof msg !== 'object' || this.ended) return;
     switch (msg.type) {
       case 'ready':
-        this._toCapture({ type: 'init', ...source, ...VIDEO });
+        this._toCapture({ type: 'init', ...source, ...VIDEO, input: Boolean(this.input) });
+        break;
+      case 'input':
+        if (this.input) this.input.send(msg.e);
         break;
       case 'offer':
       case 'candidate':
@@ -137,6 +151,7 @@ class HostSession {
   _onState(state) {
     this.state = state;
     clearTimeout(this.disconnectTimer);
+    if (state !== 'connected' && this.input) this.input.send({ t: 'r' }); // don't leave keys held
     if (state === 'failed' || state === 'closed') this.end('The connection was lost');
     else if (state === 'disconnected') {
       this.disconnectTimer = setTimeout(() => this.end('The connection was lost'), DISCONNECTED_GRACE_MS);
@@ -165,16 +180,22 @@ class HostSession {
     }
   }
 
-  end(reason = 'Stopped') {
+  /**
+   * @param {string} reason shown to both sides
+   * @param {{ local?: boolean }} [opts] local: stopped on this PC
+   */
+  end(reason = 'Stopped', { local = false } = {}) {
     if (this.ended) return;
     this.ended = true;
     for (const t of this.timers) clearTimeout(t);
     clearTimeout(this.disconnectTimer);
+    if (this.input) this.input.close();
+    this.input = null;
     if (this.win && !this.win.isDestroyed()) this.win.destroy();
     this.win = null;
     if (!this.channel.closed) this.channel.push('stream-ended', { sessionId: this.id, reason });
     this.ctx.log.info(`Stream of ${this.title} to ${this.channel.peer.name} ended: ${reason}`);
-    this.onEnd(this, reason);
+    this.onEnd(this, reason, local);
   }
 }
 
@@ -237,7 +258,10 @@ class StreamWindow {
       for (const msg of this.pending.splice(0)) this.fromHost('signal', msg);
     } catch (err) {
       this.ended = true;
-      this._toPlayer({ type: 'ended', reason: err.message });
+      const reason = /^Unknown request/.test(err.message)
+        ? `${this.hostName} has an older version of Game Streaming that can't do this. Update Game Library Manager there, or restart it if it was just updated.`
+        : err.message;
+      this._toPlayer({ type: 'ended', reason });
     }
   }
 
