@@ -1,0 +1,82 @@
+/* Performance Mode: the game panel switch, the Settings section and the confirmation */
+
+.pm-toggle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.pm-toggle input {
+  accent-color: var(--accent);
+}
+
+/* .backup-row is display: flex, which would beat the hidden attribute */
+.pm-restore[hidden],
+#pmUltimateHint[hidden] {
+  display: none;
+}
+
+.pm-detail {
+  color: var(--text-muted);
+}
+
+.pm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.pm-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  resize: vertical;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 0;
+}
+
+.pm-field textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.pm-restore {
+  margin-top: 4px;
+}
+
+#pmUltimateHint code {
+  user-select: all;
+}
+
+.pm-confirm {
+  max-width: 480px;
+}
+
+.pm-confirm h2 {
+  margin: 0 0 10px;
+}
+
+.pm-list {
+  margin: 6px 0 12px;
+  padding-left: 20px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.pm-why {
+  color: var(--text-muted);
+}
+
+.pm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}

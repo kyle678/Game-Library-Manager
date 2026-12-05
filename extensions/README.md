@@ -1113,3 +1113,50 @@ each row only has **Open folder**.
 - Shows: read-only use of the game list, opening a game's folder safely from
   an extension, controls in an overlay styled like the app's
   (`action-btn secondary small`).
+
+### `performance-mode/`: Performance Mode
+
+Switches Windows to a high-performance power plan while a game started from
+the app runs, and back once the last such game is over. Can also ask programs
+the user listed to close before a game starts. On for every game unless turned
+off in the game's panel.
+
+- `powercfg.js`: runs `powercfg /list`, `/getactivescheme` and `/setactive`
+  and `taskkill /IM <name>` (no `/F`: the program is asked to close, like
+  clicking its ✕). It only switches between plans Windows already has; it never
+  creates, changes or deletes one. Calls go through the `child_process` module
+  object (`cp.execFile`), so tests can replace it and never touch the real plan.
+- `main.js`:
+  - The target is the plan picked in Settings, or by default Ultimate
+    Performance if the PC shows it, else High Performance. If there is neither
+    (many laptops only offer Balanced), nothing is switched.
+  - `ctx.onBeforeLaunch`: reads the active plan, saves `state` (`previous`,
+    `switchedTo`, and the games it is held for) in storage **before**
+    switching, then switches. A second game while switched is only added to
+    `state`. Nothing is saved if the target is already active.
+  - `ctx.onAfterExit`, for every outcome (`played`, `short`, `not-started`,
+    `launch-failed`): the game is dropped from `state`; when none is left, the
+    saved plan is put back, but only if the active plan is still the one it
+    switched to (if the user picked another plan meanwhile, theirs stays).
+    Launches and exits run one at a time, so two games starting together
+    switch once.
+  - At start, games in a saved `state` that aren't running any more (the app
+    was closed or crashed mid-game) are dropped and the plan is put back once
+    none is left. A game the tracker never reports on (it left the library
+    while running) is let go 20 minutes after it was last seen running.
+  - `deactivate()` puts the plan back with `execFileSync`, so turning the
+    extension off or quitting the app never leaves the PC switched.
+  - If switching back fails, `state` is kept (when the old plan still exists)
+    for the next start or **Switch back now**, and the user gets an error toast.
+  - Programs: names are checked (`name.exe` only, at most 30) and Windows
+    processes, Steam and this app are refused. Only the saved list is closed,
+    only for games with performance mode on, never the game's own exe, and the
+    launch waits at most 5 seconds for it.
+- `renderer.js`: a checkbox in the game panel (stored as `skipped` game ids),
+  and a Settings section with the current plan, **Switch back now** while
+  switched, the plan picker, how to add Ultimate Performance when the PC
+  doesn't show it, and the program list, which is saved only after a
+  confirmation that lists what will be closed and what was left out and why.
+- Shows: `onBeforeLaunch` / `onAfterExit` as a pair with state that survives a
+  restart, undoing system changes in `deactivate()`, running Windows commands
+  safely, confirming a risky setting before saving it.
