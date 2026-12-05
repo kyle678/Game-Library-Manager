@@ -77,6 +77,10 @@
           document.title = `${msg.title} on ${msg.hostName}`;
           if (QUALITY_NAMES[msg.quality]) qualityMode = msg.quality;
           hostName = msg.hostName;
+          if (msg.kind === 'desktop') {
+            desktop = true;
+            absolute = true; // a desktop: the host's pointer follows this one by default
+          }
           break;
         case 'paused':
           // The host hides its screen while the game isn't in front.
@@ -221,6 +225,7 @@ Click here to bring it back.`);
   const channels = {};
   let captured = false;
   let absolute = false; // the host's pointer follows this one, instead of locking it
+  let desktop = false;  // a whole desktop (Remote Desktop), not a game
   const held = new Set();        // KeyboardEvent.code of keys sent down
   const heldButtons = new Set(); // mouse buttons sent down
   let wheelY = 0;
@@ -238,7 +243,7 @@ Click here to bring it back.`);
   function controlHint() {
     if (!canControl()) return 'Double-click or F11: full screen · Ctrl+Alt+Shift+S: stats · Ctrl+Alt+Shift+Q: quality · Ctrl+Alt+Shift+M: mute · Close the window to stop';
     if (captured) return `Ctrl+Alt+Shift+Z: let go of the mouse and keyboard · Ctrl+Alt+Shift+X: ${absolute ? 'locked' : 'free'} mouse · F11: full screen`;
-    return 'Click the picture to play · Double-click or F11: full screen · Ctrl+Alt+Shift+S: stats · Ctrl+Alt+Shift+M: mute';
+    return `Click the picture to ${desktop ? 'take control' : 'play'} · Double-click or F11: full screen · Ctrl+Alt+Shift+S: stats · Ctrl+Alt+Shift+M: mute`;
   }
 
   function attachChannel(channel) {

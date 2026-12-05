@@ -70,6 +70,12 @@ off and shows the error in Settings instead of breaking the app.
 - Folders whose name starts with `_` or `.` are skipped. `extensions/_template/`
   (the [starter template](#installing-testing-and-debugging)) is one; it isn't
   packed into builds either.
+- Bundled extensions can share code through such a folder: `extensions/_streaming/`
+  is the engine Game Streaming and Remote Desktop both `require('../_streaming/…')`.
+  It is packed into builds but never loaded as an extension. Two things to know:
+  an *installed* copy of either extension has no `../_streaming` next to it, so
+  it must bring its own; and turning an extension off and on reloads only its
+  own folder, so after changing a shared module, restart the app.
 - If the same id exists in both places, the **installed** copy is used (Settings
   shows "Installed · replaces the bundled copy"). Removing the installed copy
   brings the bundled one back, turned off.
@@ -1218,7 +1224,18 @@ Pairs two PCs that both run the app, so one (the client) can browse the
 other's (the host's) library, start a game there and watch it with its sound.
 *Version 0.5.0 has all four planned steps: pairing and browsing, launching
 and streaming, the client's keyboard, mouse and controllers, and quality that
-adapts to the connection. Tested on one PC (both ends); not yet between two.*
+adapts to the connection. Tested on one PC (both ends); not yet between two.
+In 0.5.1 everything but the game-specific parts moved to `extensions/_streaming/`,
+shared with [Remote Desktop](#remote-desktop-remote-desktop); pairings saved
+by 0.5.0 still work.*
+
+- Files: `main.js` (the library, covers, which game may be streamed, closing
+  unwatched games), `renderer.js`, `styles.css`. The rest is in
+  `extensions/_streaming/`: `link.js` (hosting, discovery, pairing,
+  connecting, one stream each way: what both extensions share in the main
+  process, made per extension with `createLink()`), `secure-channel.js`,
+  `network.js`, `streams.js`, `input.js`, `input-helper.cs`, `adapt.js`,
+  `capture.*`, `player.*`, `window-preload.js`.
 
 - Uses `ctx.games.launch` and `ctx.games.image` (added for it in 1.5.0).
 - `secure-channel.js`: the connection between the two PCs, with no extra
@@ -1229,12 +1246,15 @@ adapts to the connection. Tested on one PC (both ends); not yet between two.*
   has the same secret or PIN by decrypting the other's first message.
   Requests and answers, pushes from the host, a ping every 15 s, and the
   connection closes after 45 s of silence or on any message that fails its
-  integrity check.
+  integrity check. The hello names the service (`game-streaming` or
+  `remote-desktop`, missing = `game-streaming` for 0.5.0 clients) and the
+  HKDF info includes it (`glm-<service> v1`); a host refuses another
+  service's client with "This address is for *X*, not *Y*".
 - `network.js`: the "private network" check (loopback, 10/8, 172.16/12,
   192.168/16, 169.254/16, IPv6 fc00::/7 and fe80::/10), and discovery. A
   client broadcasts `GLMSTREAM?` on UDP port 47701 to each network it's on
   (and 127.0.0.1); hosts answer private addresses with their name, id and port.
-- `main.js`:
+- `link.js` (with `main.js` adding the library):
   - **Hosting** is off until the user turns it on. Then it listens on TCP
     47700 (it can be changed) and answers discovery. Connections from outside
     the private ranges are dropped unless **Accept connections from outside my
@@ -1414,3 +1434,39 @@ adapts to the connection. Tested on one PC (both ends); not yet between two.*
   `deactivate()`; extension windows with their own preload, session and IPC;
   secrets kept out of exported storage; images from another PC sent to the
   page as `data:` URLs.
+
+### `remote-desktop/`: Remote Desktop
+
+See and use another PC's whole desktop, or share this PC's, between two PCs
+that both run the app. Game Streaming stays games-only on purpose; this is the
+separate, deliberate way to reach the rest of a PC. *Version 0.1.0, tested on
+one PC (both ends).*
+
+- Built on `extensions/_streaming/` (see Game Streaming for the connection,
+  pairing, video, sound, quality and input): `main.js` only adds the displays
+  and the "shared" bar, `renderer.js` the Settings section and the connect
+  window.
+- **Separate from Game Streaming**: its own switch in Settings → Extensions
+  (off, like every extension), its own **Allow remote desktop to this PC**
+  (off, with a confirmation that says what a paired PC can do), its own
+  pairings (a PC paired for Game Streaming can't connect here, and the other
+  way round), its own ports (TCP 47710, discovery on UDP 47711) and its own
+  service name in the handshake.
+- The client asks the host for its displays (`'displays'`: id, name,
+  resolution) and picks one; `'stream-start'` takes a display id (`null` for
+  the main one). One display per stream, at most 1080p like a game stream.
+- Input: keyboard and mouse with nothing held back (no game check, the
+  Windows key and Alt+Tab included); the pointer is kept on the shared
+  display. The stream window starts in free-mouse mode (the host's pointer
+  follows this one); Ctrl+Alt+Shift+X switches to a locked mouse.
+  **Let the other PC use this PC's keyboard and mouse** off makes it
+  view-only. Controllers work too, as in Game Streaming.
+- While a display is shared, the host shows a red always-on-top bar at the top
+  of that display, "*PC* can see and use *Display*", with **Stop**. It is
+  part of the picture, so the other side sees it too. It's a sandboxed
+  window without scripts; Stop is a link the main process catches in
+  `will-navigate`. Settings also shows "*PC* is using *Display* · Stop", and a
+  toast says when sharing starts and stops.
+- Limits as for Game Streaming's input: programs running as administrator and
+  UAC prompts don't react, and Ctrl+Alt+Del can't be sent. No clipboard or
+  file transfer, no choosing a display during a stream.

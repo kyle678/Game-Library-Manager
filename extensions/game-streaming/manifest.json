@@ -1,7 +1,7 @@
 {
   "id": "game-streaming",
   "name": "Game Streaming",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Stream games from another PC that runs Game Library Manager: pair the two, browse its library and play a game from it in a window with your keyboard, mouse and controller (controllers need ViGEmBus on the host). The quality follows the connection.",
   "apiVersion": 1,
   "main": "main.js",

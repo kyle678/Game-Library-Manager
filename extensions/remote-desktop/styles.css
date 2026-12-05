@@ -1,0 +1,205 @@
+/* Remote Desktop: the Settings section and the connect window. Classes start with rd-. */
+
+.rd-block + .rd-block {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-color);
+}
+
+.rd-heading {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.rd-subheading {
+  margin: 14px 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.rd-subheading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.rd-subheading-row .link-btn {
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.rd-fields {
+  display: flex;
+  gap: 10px;
+  margin: 8px 0;
+}
+
+.rd-field {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.rd-field-port {
+  flex: 0 0 110px;
+}
+
+.rd-field input,
+.rd-field select,
+.rd-pin-form input,
+.rd-search {
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 0;
+  outline: none;
+}
+
+.rd-field input:focus,
+.rd-pin-form input:focus,
+.rd-search:focus {
+  border-color: var(--accent);
+}
+
+.rd-pairing {
+  margin: 10px 0;
+}
+
+.rd-pin {
+  margin: 6px 0;
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.rd-row,
+.rd-host-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  background: var(--bg-tertiary);
+}
+
+.rd-row + .rd-row,
+.rd-host + .rd-host {
+  margin-top: 4px;
+}
+
+.rd-row-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rd-row-name {
+  overflow: hidden;
+  font-size: 14px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rd-row-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.rd-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  vertical-align: 1px;
+  background: #4caf50;
+  border-radius: 50%;
+}
+
+.rd-pin-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.rd-pin-form input {
+  flex: 1;
+}
+
+.rd-pin-form .rd-pin-input {
+  flex: 0 0 110px;
+}
+
+.rd-host .rd-pin-form {
+  padding: 0 10px;
+}
+
+.rd-host .setting-hint {
+  padding: 0 10px;
+}
+
+/* The browser overlay */
+
+.rd-browser {
+  width: min(1000px, 94vw);
+  max-width: none;
+}
+
+.rd-browser h2 {
+  margin: 0 0 10px;
+}
+
+.rd-confirm {
+  width: min(460px, 92vw);
+}
+
+.rd-stream-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rd-streaming {
+  margin: 10px 0;
+  border-left: 3px solid var(--accent);
+}
+
+.rd-displays {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px 8px;
+}
+
+.rd-display-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.rd-display-btn small {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.rd-warning {
+  margin: 8px 0;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+  border-left: 3px solid #e0a030;
+}

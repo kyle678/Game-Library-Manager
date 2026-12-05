@@ -5,13 +5,17 @@
  * hello frames are plain JSON; every frame after them is AES-256-GCM.
  *
  * Handshake (the client speaks first):
- *   1. client -> hello { mode: 'pair' | 'auth', deviceId, name, eph, nonce }
+ *   1. client -> hello { mode: 'pair' | 'auth', service, deviceId, name, eph, nonce }
  *   2. host   -> hello { deviceId, name, eph, nonce }   (or { t: 'error' } and close)
  *   3. Both: shared = X25519(own ephemeral, peer's ephemeral);
  *      transcript = SHA-256 of both hello frames;
  *      proof material = the 256-bit pairing secret ('auth'), or
  *                       scrypt(PIN, transcript) ('pair');
- *      keys = HKDF-SHA256(shared || proof material, salt transcript) -> one key per direction.
+ *      keys = HKDF-SHA256(shared || proof material, salt transcript,
+ *                         info "glm-<service> v1") -> one key per direction.
+ *   The service ('game-streaming', 'remote-desktop') keeps the two apart:
+ *   pairing one never lets a PC into the other, even on the wrong port. A
+ *   hello without one is Game Streaming (its first versions).
  *   4. client -> encrypted { t: 'auth' }: the host can only decrypt it if the client
  *      used the same PIN or secret.
  *   5. host   -> encrypted { t: 'welcome', ... }: the client can only decrypt it if
@@ -32,7 +36,9 @@ const HANDSHAKE_TIMEOUT_MS = 20000;
 const REQUEST_TIMEOUT_MS = 30000;
 const PING_EVERY_MS = 15000;
 const IDLE_TIMEOUT_MS = 45000;
-const HKDF_INFO = 'glm-game-streaming v1';
+const DEFAULT_SERVICE = 'game-streaming';
+const SERVICES = new Set(['game-streaming', 'remote-desktop']);
+const SERVICE_NAMES = { 'game-streaming': 'Game Streaming', 'remote-desktop': 'Remote Desktop' };
 const SCRYPT = { N: 1 << 16, r: 8, p: 1, maxmem: 128 * 1024 * 1024 };
 const TAG_BYTES = 16;
 
@@ -64,10 +70,10 @@ function lengthPrefixed(...parts) {
   }));
 }
 
-async function deriveKeys(shared, proofMaterial, helloClient, helloHost) {
+async function deriveKeys(shared, proofMaterial, helloClient, helloHost, service) {
   const transcript = crypto.createHash('sha256').update(lengthPrefixed(helloClient, helloHost)).digest();
   const material = proofMaterial.kind === 'pin' ? await scryptAsync(proofMaterial.pin, transcript) : proofMaterial.secret;
-  const okm = Buffer.from(crypto.hkdfSync('sha256', Buffer.concat([shared, material]), transcript, HKDF_INFO, 64));
+  const okm = Buffer.from(crypto.hkdfSync('sha256', Buffer.concat([shared, material]), transcript, `glm-${service} v1`, 64));
   return { c2s: okm.subarray(0, 32), s2c: okm.subarray(32, 64) };
 }
 
@@ -311,12 +317,12 @@ function checkHello(msg) {
  * expectHostId: in 'auth' mode, the host's device id we paired with.
  * Resolves to { channel, welcome } or rejects with a HandshakeError.
  */
-async function clientHandshake(socket, { mode, identity, proof, expectHostId = null }) {
+async function clientHandshake(socket, { mode, identity, proof, expectHostId = null, service = DEFAULT_SERVICE }) {
   const queue = frameQueue(socket);
   const run = async () => {
     const eph = makeEphemeral();
     const helloClient = Buffer.from(JSON.stringify({
-      t: 'hello', v: PROTOCOL_VERSION, mode, deviceId: identity.deviceId, name: identity.name,
+      t: 'hello', v: PROTOCOL_VERSION, mode, service, deviceId: identity.deviceId, name: identity.name,
       eph: eph.raw.toString('base64'), nonce: crypto.randomBytes(32).toString('base64'),
     }));
     writeFrame(socket, helloClient);
@@ -326,7 +332,7 @@ async function clientHandshake(socket, { mode, identity, proof, expectHostId = n
     if (!checkHello(msg)) throw new HandshakeError('protocol', 'The other PC answered with something unexpected');
     if (expectHostId && msg.deviceId !== expectHostId) throw new HandshakeError('wrong-host', 'A different PC answered at this address');
     const shared = x25519(eph.privateKey, Buffer.from(msg.eph, 'base64'));
-    const keys = await deriveKeys(shared, proof, helloClient, helloHost);
+    const keys = await deriveKeys(shared, proof, helloClient, helloHost, service);
     const peer = { deviceId: msg.deviceId, name: msg.name };
     // Our first encrypted frame; then the host's welcome proves it knew the same PIN or secret.
     const tmp = new SecureChannelBuilder(keys.c2s, keys.s2c);
@@ -361,7 +367,7 @@ async function clientHandshake(socket, { mode, identity, proof, expectHostId = n
  * welcomeFor(hello) returns extra fields for the welcome (e.g. a new pairing secret).
  * Resolves to { channel, hello } or rejects.
  */
-async function serverHandshake(socket, { identity, decide, onProofFailed, welcomeFor }) {
+async function serverHandshake(socket, { identity, decide, onProofFailed, welcomeFor, service = DEFAULT_SERVICE }) {
   const queue = frameQueue(socket);
   const run = async () => {
     const helloClient = await queue.next();
@@ -369,6 +375,13 @@ async function serverHandshake(socket, { identity, decide, onProofFailed, welcom
     if (!checkHello(msg) || (msg.mode !== 'pair' && msg.mode !== 'auth')) {
       writeFrame(socket, Buffer.from(JSON.stringify({ t: 'error', code: 'protocol', message: 'Unsupported client version' })));
       throw new HandshakeError('protocol', 'Bad hello');
+    }
+    const theirs = msg.service === undefined ? DEFAULT_SERVICE : msg.service;
+    if (theirs !== service) {
+      const name = SERVICE_NAMES[theirs] || 'another service';
+      const message = `This address is for ${SERVICE_NAMES[service]}, not ${name}. Check the port.`;
+      writeFrame(socket, Buffer.from(JSON.stringify({ t: 'error', code: 'wrong-service', message })));
+      throw new HandshakeError('wrong-service', message);
     }
     const decision = await decide(msg);
     if (decision.error) {
@@ -382,7 +395,7 @@ async function serverHandshake(socket, { identity, decide, onProofFailed, welcom
     }));
     writeFrame(socket, helloHost);
     const shared = x25519(eph.privateKey, Buffer.from(msg.eph, 'base64'));
-    const keys = await deriveKeys(shared, decision.proof, helloClient, helloHost);
+    const keys = await deriveKeys(shared, decision.proof, helloClient, helloHost, service);
     const tmp = new SecureChannelBuilder(keys.s2c, keys.c2s);
     const auth = await queue.next();
     let opened;
@@ -433,4 +446,4 @@ class SecureChannelBuilder {
   }
 }
 
-module.exports = { clientHandshake, serverHandshake, HandshakeError, PROTOCOL_VERSION };
+module.exports = { clientHandshake, serverHandshake, HandshakeError, PROTOCOL_VERSION, SERVICES };

@@ -59,7 +59,7 @@ function compilerPath() {
   return null;
 }
 
-let building = null;
+const building = new Map(); // dir -> Promise<exe path>; each extension builds into its own folder
 
 /**
  * Build the helper into `dir` once per version of its source and return the
@@ -67,8 +67,8 @@ let building = null;
  * inside the app's asar archive, where bundled extensions are packed.
  */
 function buildHelper(dir) {
-  if (building) return building;
-  building = new Promise((resolve, reject) => {
+  if (building.has(dir)) return building.get(dir);
+  const promise = new Promise((resolve, reject) => {
     const source = fs.readFileSync(HELPER_SOURCE, 'utf8');
     const version = crypto.createHash('sha1').update(source).digest('hex').slice(0, 10);
     const exe = path.join(dir, `glm-stream-input-${version}.exe`);
@@ -110,8 +110,9 @@ function buildHelper(dir) {
         resolve(exe);
       });
   });
-  building.catch(() => { building = null; }); // try again next time
-  return building;
+  building.set(dir, promise);
+  promise.catch(() => building.delete(dir)); // try again next time
+  return promise;
 }
 
 const int = (v, min, max) => (Number.isFinite(v) ? Math.max(min, Math.min(max, Math.round(v))) : null);

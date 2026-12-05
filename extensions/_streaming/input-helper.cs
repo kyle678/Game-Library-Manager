@@ -435,7 +435,7 @@ static class GlmStreamInput {
         int scan = Int(p, 1, 1, 0xFF);
         bool ext = Int(p, 2, 0, 1) == 1, down = Int(p, 3, 0, 1) == 1;
         if (!down) { if (Held(scan, ext)) Key(scan, ext, false); break; } // a release always gets through
-        if (InputAllowed() && !LeavesGame(scan, ext)) Key(scan, ext, true);
+        if (InputAllowed() && (gameDir == null || !LeavesGame(scan, ext))) Key(scan, ext, true); // no game: a whole desktop, every key
         break;
       }
       case "m": if (InputAllowed()) { KeepOnDisplay(); Mouse(Int(p, 1, -10000, 10000), Int(p, 2, -10000, 10000), 0, MOUSEEVENTF_MOVE); } break;

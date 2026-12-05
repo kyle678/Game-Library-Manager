@@ -1,0 +1,10 @@
+{
+  "id": "remote-desktop",
+  "name": "Remote Desktop",
+  "version": "0.1.0",
+  "description": "See and use another PC's whole desktop from this one, or share this PC's desktop with a paired PC: one display at a time, with keyboard, mouse and sound. Its pairings are separate from Game Streaming's, and the shared PC shows a bar with a Stop button while it's in use.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}

@@ -1,15 +1,17 @@
 /**
  * Streaming sessions, main process.
  *
- * Host side (HostSession): launches the game, opens a hidden capture window
- * (capture.html) that captures the screen and sound, and relays WebRTC
- * signaling between it and the client over the paired SecureChannel.
+ * Host side (HostSession): launches the game (Game Streaming) or picks a
+ * display (Remote Desktop), opens a hidden capture window (capture.html) that
+ * captures the screen and sound, and relays WebRTC signaling between it and
+ * the client over the paired SecureChannel.
  *
  * Client side (StreamWindow): opens the stream window (player.html), asks the
  * host to start, and relays signaling between the window and the host.
  *
  * Over the SecureChannel:
- *   client -> host requests: 'stream-start' (gameId | null, { quality }) -> { sessionId, title }
+ *   client -> host requests: 'stream-start' (what to stream, { quality }) -> { sessionId, title }
+ *                            (Game Streaming: a game id; Remote Desktop: a display id)
  *                            'signal' (sessionId, msg), 'stream-stop' (sessionId)
  *                            'stream-quality' (sessionId, mode): auto | high | medium | low
  *   host -> client pushes:   'signal' { sessionId, msg }, 'stream-ended' { sessionId, reason }
@@ -51,11 +53,28 @@ function windowPrefs(partition) {
   };
 }
 
-/** The screen to capture: the one with the game's window would be ideal; for now the main display. */
-async function primaryScreenSource() {
+/** This PC's displays, main one first: [{ id, name, width, height, primary }] (physical pixels). */
+function listDisplays() {
+  const primary = screen.getPrimaryDisplay();
+  const all = screen.getAllDisplays().sort((a, b) => (b.id === primary.id) - (a.id === primary.id) || a.bounds.x - b.bounds.x);
+  return all.map((d, i) => ({
+    id: String(d.id),
+    name: `Display ${i + 1}${d.id === primary.id ? ' (main)' : ''}`,
+    width: Math.round(d.size.width * d.scaleFactor),
+    height: Math.round(d.size.height * d.scaleFactor),
+    primary: d.id === primary.id,
+  }));
+}
+
+/**
+ * The screen to capture: a display by id, or the main one (games: the one
+ * with the game's window would be ideal; for now the main display).
+ */
+async function screenSource(displayId = null) {
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
-  const display = screen.getPrimaryDisplay();
-  const source = sources.find(s => s.display_id === String(display.id)) || sources[0];
+  const display = (displayId && screen.getAllDisplays().find(d => String(d.id) === String(displayId))) || screen.getPrimaryDisplay();
+  if (displayId && String(display.id) !== String(displayId)) throw new Error('That display is no longer connected');
+  const source = sources.find(s => s.display_id === String(display.id)) || (displayId ? null : sources[0]);
   if (!source) throw new Error('No screen to capture');
   return {
     sourceId: source.id,
@@ -74,16 +93,20 @@ class HostSession {
    * @param {object} opts
    * @param {object} opts.ctx
    * @param {object} opts.channel  the client's SecureChannel
-   * @param {object} opts.game the game to launch (only games are streamed, never the desktop)
+   * @param {{ kind: 'game', game: object } | { kind: 'desktop', displayId: string, name: string }} opts.target
+   *        what to stream. A game: input only reaches it, and the picture is hidden while it isn't
+   *        in front (Game Streaming). A desktop: one display, all of it (Remote Desktop).
    * @param {boolean} opts.allowInput let the client use this PC's keyboard and mouse
    * @param {string} [opts.quality] auto | high | medium | low
    * @param {(session: HostSession, reason: string, local: boolean) => void} opts.onEnd
    *        local: stopped on this PC (not by the client or a lost connection)
    */
-  constructor({ ctx, channel, game, allowInput, quality, onEnd }) {
+  constructor({ ctx, channel, target, allowInput, quality, onEnd }) {
     this.ctx = ctx;
     this.channel = channel;
-    this.game = game;
+    this.target = target;
+    this.kind = target.kind === 'desktop' ? 'desktop' : 'game';
+    this.game = this.kind === 'game' ? target.game : null;
     this.allowInput = allowInput;
     this.quality = cleanMode(quality);
     this.input = null;
@@ -95,22 +118,23 @@ class HostSession {
     this.startedAt = Date.now();
     this.timers = [];
     this.lastStats = null;
-    this.paused = true;        // the picture is hidden until the game is in front
+    this.paused = this.kind === 'game'; // a game's picture is hidden until the game is in front
     this.gameSeen = false;     // its programs have been seen running
   }
 
   get title() {
-    return this.game.customName || this.game.name;
+    return this.game ? this.game.customName || this.game.name : this.target.name;
   }
 
   async start() {
+    if (this.kind === 'desktop') return this._startDesktop();
     if (!safeGameFolder(this.game.path)) throw new Error(`${this.title} can't be streamed: its folder (${this.game.path}) is too broad to tell the game apart from other programs`);
     const running = this.ctx.games.playing().includes(this.game.id);
     if (!running) {
       const result = await this.ctx.games.launch(this.game.id);
       if (!result.success) throw new Error(`Could not start ${this.title}: ${result.error || 'unknown error'}`);
     }
-    const { rect, ...source } = await primaryScreenSource();
+    const { rect, ...source } = await screenSource();
     if (this.ended) return;
     // The helper always runs: it tells when the game is in front and when it
     // has closed, and only passes input to the game.
@@ -122,6 +146,24 @@ class HostSession {
     this.timers.push(setTimeout(() => {
       if (!this.gameSeen) this.end(`${this.title} didn't start`, { local: true });
     }, GAME_START_TIMEOUT_MS));
+    await this._openCapture(source);
+  }
+
+  /** A whole display, with this PC's keyboard and mouse (pointer kept on that display). */
+  async _startDesktop() {
+    const { rect, ...source } = await screenSource(this.target.displayId);
+    if (this.ended) return;
+    if (this.allowInput) {
+      this.input = new InputSink(this.ctx.dataPath, rect, this.ctx.log, {
+        onNotice: text => this._toClient({ type: 'notice', text }),
+        onGame: e => { if (e.failed) this._toClient({ type: 'notice', text: `Keyboard and mouse stopped working: ${e.failed}` }); },
+      });
+    }
+    await this._openCapture(source);
+  }
+
+  async _openCapture(source) {
+    if (this.ended) return;
     this.win = new BrowserWindow({ show: false, width: 320, height: 240, webPreferences: windowPrefs('gs-capture') });
     const { ipc } = this.win.webContents;
     ipc.on('gs', (event, msg) => this._fromCapture(msg, source));
@@ -138,7 +180,7 @@ class HostSession {
     switch (msg.type) {
       case 'ready':
         this._toCapture({ type: 'init', ...source, ...VIDEO, mode: this.quality, input: this.allowInput, paused: this.paused });
-        this._toClient({ type: 'paused', paused: this.paused, starting: !this.gameSeen });
+        if (this.kind === 'game') this._toClient({ type: 'paused', paused: this.paused, starting: !this.gameSeen });
         break;
       case 'input':
         if (this.input && this.allowInput) this.input.send(msg.e);
@@ -263,13 +305,15 @@ class StreamWindow {
    * @param {string} opts.hostId
    * @param {string} opts.hostName
    * @param {() => Promise<object>} opts.getChannel  an open channel to the host
-   * @param {string|null} opts.gameId
+   * @param {string} opts.arg  what 'stream-start' asks for (a game id, a display id)
    * @param {string} opts.title
+   * @param {'game'|'desktop'} [opts.kind]
+   * @param {string} [opts.serviceName]  'Game Streaming', for messages
    * @param {string} opts.quality auto | high | medium | low
    * @param {(w: StreamWindow) => void} opts.onClosed
    */
-  constructor({ ctx, hostId, hostName, getChannel, gameId, title, quality, onClosed }) {
-    Object.assign(this, { ctx, hostId, hostName, getChannel, gameId, title, onClosed });
+  constructor({ ctx, hostId, hostName, getChannel, arg, title, kind = 'game', serviceName = 'Game Streaming', quality, onClosed }) {
+    Object.assign(this, { ctx, hostId, hostName, getChannel, arg, title, kind, serviceName, onClosed });
     this.quality = cleanMode(quality);
     this.sessionId = null;
     this.channel = null;
@@ -302,8 +346,8 @@ class StreamWindow {
   async _begin() {
     try {
       this.channel = await this.getChannel();
-      this._toPlayer({ type: 'status', text: `Asking ${this.hostName} to start ${this.title}…` });
-      const result = await this.channel.request('stream-start', this.gameId, { quality: this.quality });
+      this._toPlayer({ type: 'status', text: this.kind === 'desktop' ? `Asking ${this.hostName} to share ${this.title}…` : `Asking ${this.hostName} to start ${this.title}…` });
+      const result = await this.channel.request('stream-start', this.arg, { quality: this.quality });
       if (this.closed) {
         this.channel.request('stream-stop', result.sessionId).catch(() => {});
         return;
@@ -314,7 +358,7 @@ class StreamWindow {
     } catch (err) {
       this.ended = true;
       const reason = /^Unknown request/.test(err.message)
-        ? `${this.hostName} has an older version of Game Streaming that can't do this. Update Game Library Manager there, or restart it if it was just updated.`
+        ? `${this.hostName} has an older version of ${this.serviceName} that can't do this. Update Game Library Manager there, or restart it if it was just updated.`
         : err.message;
       this._toPlayer({ type: 'ended', reason });
     }
@@ -324,7 +368,7 @@ class StreamWindow {
     if (!msg || typeof msg !== 'object' || this.closed) return;
     if (msg.type === 'ready') {
       this.ready = true;
-      this._toPlayer({ type: 'init', title: this.title, hostName: this.hostName, quality: this.quality });
+      this._toPlayer({ type: 'init', title: this.title, hostName: this.hostName, quality: this.quality, kind: this.kind });
       this._begin();
     } else if ((msg.type === 'answer' || msg.type === 'candidate') && this.sessionId && this.channel) {
       this.channel.request('signal', this.sessionId, msg).catch(() => {});
@@ -388,4 +432,4 @@ class StreamWindow {
   }
 }
 
-module.exports = { HostSession, StreamWindow };
+module.exports = { HostSession, StreamWindow, listDisplays };
