@@ -4,7 +4,8 @@
 // doing and picks a step on a ladder of resolution, frame rate and bitrate,
 // to keep latency steady rather than to keep the picture sharp at any cost.
 //
-// Signs of trouble (any of them, two seconds in a row, steps down):
+// Signs of trouble (any of them, two seconds in a row, steps down; severe
+// trouble steps down two at once, after one second):
 //   - packets lost (over 3 %)
 //   - the round trip grows well past its usual value (a queue is building)
 //   - the client's buffer grows, or its picture freezes, or it shows far
@@ -16,6 +17,10 @@
 // Steps up after a quiet spell (10 s at first). A step up that's followed by
 // trouble within 15 s doubles that wait, up to 2 minutes, so the quality
 // doesn't keep bouncing at the edge of what the network can carry.
+//
+// The client picks a priority for Automatic (how much delay and buffering
+// count as trouble: PRIORITIES) and a frame rate cap (30, 60 or 120; 120 lifts
+// the 60 fps steps when the host's display is fast enough).
 // ===================================
 (function (root) {
   // Lowest to highest. Resolution goes before frame rate: for games a smooth
@@ -40,9 +45,22 @@
     low: { label: 'Low (540p, 60 fps)', fixed: 2 },
   };
 
+  // What Automatic aims for: lowest delay drops sooner and climbs slower.
+  //   jitterMs  the client's buffer counts as trouble past this
+  //   rttAdd, rttMul  the round trip counts as trouble past base + rttAdd and base * rttMul
+  //   upWait    seconds of quiet before the first step up
+  //   headroom  the share of the bandwidth estimate a step's bitrate may use
+  const PRIORITIES = {
+    latency: { label: 'Lowest delay', jitterMs: 40, rttAdd: 25, rttMul: 1.3, upWait: 15, headroom: 0.75 },
+    balanced: { label: 'Balanced', jitterMs: 80, rttAdd: 40, rttMul: 1.5, upWait: 10, headroom: 0.9 },
+    quality: { label: 'Sharpest picture', jitterMs: 150, rttAdd: 80, rttMul: 2, upWait: 8, headroom: 0.95 },
+  };
+  const FPS_CAPS = [30, 60, 120];
+  const cleanPriority = p => (PRIORITIES[p] ? p : 'balanced');
+  const cleanFps = f => (FPS_CAPS.includes(Number(f)) ? Number(f) : 60);
+
   const BAD_TICKS_TO_DROP = 2;
   const HOLD_AFTER_DROP_S = 4;
-  const UP_WAIT_START_S = 10;
   const UP_WAIT_MAX_S = 120;
   const UNSTABLE_AFTER_UP_S = 15;
   const RTT_WINDOW = 30;
@@ -52,22 +70,26 @@
   const SETTLE_S = 6;
 
   /** The highest step whose bitrate fits a bandwidth estimate, or null without one. */
-  function bandwidthLevel(kbps) {
+  function bandwidthLevel(kbps, headroom = 0.9) {
     if (!(kbps > 0)) return null;
     let best = 0;
-    for (let i = 0; i < LADDER.length; i++) if (LADDER[i].kbps <= kbps * 0.9) best = i;
+    for (let i = 0; i < LADDER.length; i++) if (LADDER[i].kbps <= kbps * headroom) best = i;
     return best;
   }
 
   class QualityController {
-    /** @param {string} mode one of MODES */
-    constructor(mode = 'auto') {
+    /**
+     * @param {string} mode one of MODES
+     * @param {{ priority?: string, fps?: number }} [opts] see PRIORITIES and FPS_CAPS
+     */
+    constructor(mode = 'auto', { priority = 'balanced', fps = 60 } = {}) {
+      this.priority = cleanPriority(priority);
+      this.fpsCap = cleanFps(fps);
       this.setMode(mode);
       this.rtts = [];
       this.badTicks = 0;
       this.goodTicks = 0;
       this.holdTicks = 0;
-      this.upWait = UP_WAIT_START_S;
       this.sinceUp = Infinity;
       this.reason = 'starting';
       this.lastClient = null;
@@ -83,12 +105,28 @@
       this.reason = m.fixed !== null ? 'fixed' : 'starting';
       this.badTicks = 0;
       this.goodTicks = 0;
-      this.upWait = UP_WAIT_START_S;
+      this.upWait = PRIORITIES[this.priority].upWait;
+      return this.current();
+    }
+
+    /** What Automatic aims for (PRIORITIES); doesn't move the current step. */
+    setPriority(priority) {
+      this.priority = cleanPriority(priority);
+      this.upWait = Math.max(this.upWait, PRIORITIES[this.priority].upWait);
+      return this.current();
+    }
+
+    /** 30, 60 or 120 frames a second at most. */
+    setFpsCap(fps) {
+      this.fpsCap = cleanFps(fps);
       return this.current();
     }
 
     current() {
-      return { ...LADDER[this.level], level: this.level, mode: this.mode, reason: this.reason };
+      const step = LADDER[this.level];
+      // The full-rate steps (60) follow the cap up to 120; the 30 fps steps stay at 30 or less.
+      const fps = step.fps >= 60 ? this.fpsCap : Math.min(step.fps, this.fpsCap);
+      return { ...step, fps, level: this.level, mode: this.mode, reason: this.reason, priority: this.priority, fpsCap: this.fpsCap };
     }
 
     /**
@@ -110,7 +148,7 @@
       this.ticks += 1;
       if (this.settle > 0) this.settle -= 1;
       const trouble = this._trouble(s);
-      const fit = bandwidthLevel(s.availableKbps);
+      const fit = bandwidthLevel(s.availableKbps, PRIORITIES[this.priority].headroom);
       // Only when the encoder says bandwidth holds it back: on a quiet scene the
       // estimate stays low just because little is sent.
       // And only when most of the estimate is in use: Chromium also says
@@ -125,8 +163,11 @@
       } else if (trouble) {
         this.badTicks += 1;
         this.goodTicks = 0;
-        if (this.badTicks >= BAD_TICKS_TO_DROP && this.holdTicks === 0 && this.level > 0) {
-          this._down(this.level - 1, trouble);
+        // Severe: two steps at once, right away (and again 2 s after a drop, not sooner:
+        // a queue takes a moment to drain).
+        if (trouble.severe && this.holdTicks <= HOLD_AFTER_DROP_S - 2 && this.level > 0) this._down(this.level - 2, trouble.reason);
+        else if (this.badTicks >= BAD_TICKS_TO_DROP && this.holdTicks === 0 && this.level > 0) {
+          this._down(this.level - 1, trouble.reason);
         }
       } else {
         this.badTicks = 0;
@@ -157,33 +198,41 @@
       this.sinceUp = Infinity;
     }
 
-    /** A short reason when the stream is in trouble this second, else null. */
+    /** { reason, severe } when the stream is in trouble this second, else null. */
     _trouble(s) {
+      const p = PRIORITIES[this.priority];
+      const bad = (reason, severe = false) => ({ reason, severe });
       if (typeof s.rttMs === 'number' && s.rttMs >= 0) {
         this.rtts.push(s.rttMs);
         if (this.rtts.length > RTT_WINDOW) this.rtts.shift();
       }
-      if (s.lossFraction > 0.03) return `${Math.round(s.lossFraction * 100)} % of packets lost`;
+      // The network: losses and a growing queue (the worse of the two).
       const base = this.rtts.length >= 3 ? Math.min(...this.rtts) : null;
-      if (base !== null && s.rttMs > base + 40 && s.rttMs > base * 1.5) return `delay up to ${Math.round(s.rttMs)} ms`;
-      if (s.limitedBy === 'cpu') return 'the encoder is busy';
+      // A queue that's already draining (after a drop) isn't new trouble.
+      const draining = typeof this.prevRtt === 'number' && s.rttMs < this.prevRtt * 0.9;
+      this.prevRtt = s.rttMs;
+      const lost = s.lossFraction > 0.03 ? bad(`${Math.round(s.lossFraction * 100)} % of packets lost`, s.lossFraction > 0.1) : null;
+      const delayed = base !== null && !draining && s.rttMs > base + p.rttAdd && s.rttMs > base * p.rttMul
+        ? bad(`delay up to ${Math.round(s.rttMs)} ms`, s.rttMs > base + p.rttAdd * 4) : null;
+      if (lost || delayed) return (delayed && delayed.severe ? delayed : null) || lost || delayed;
+      if (s.limitedBy === 'cpu') return bad('the encoder is busy');
       const c = s.client;
       const fresh = c && typeof s.now === 'number' && s.now - c.at < 3000 && this.settle === 0;
       if (fresh) {
         // A still screen sends few frames, which the client can mistake for
         // freezes and buffering: judge those only while frames flow at full rate.
-        const flowing = c.sentFps >= LADDER[this.level].fps * 0.8;
+        const flowing = c.sentFps >= this.current().fps * 0.8;
         const froze = this.lastClient && c.freezes > this.lastClient.freezes;
         this.lastClient = c;
-        if (flowing && c.jitterMs > 80) return `the other PC is buffering ${Math.round(c.jitterMs)} ms`;
-        if (flowing && froze) return 'the picture froze';
-        if (flowing && c.fps > 0 && c.fps < c.sentFps * 0.75) return 'the other PC drops frames';
+        if (flowing && c.jitterMs > p.jitterMs) return bad(`the other PC is buffering ${Math.round(c.jitterMs)} ms`, c.jitterMs > p.jitterMs * 3);
+        if (flowing && froze) return bad('the picture froze');
+        if (flowing && c.fps > 0 && c.fps < c.sentFps * 0.75) return bad('the other PC drops frames');
       }
       return null;
     }
   }
 
-  const api = { LADDER, MODES, QualityController };
+  const api = { LADDER, MODES, PRIORITIES, FPS_CAPS, QualityController };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.GsAdapt = api;
 }(typeof window !== 'undefined' ? window : globalThis));

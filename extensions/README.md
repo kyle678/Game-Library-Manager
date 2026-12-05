@@ -1227,7 +1227,10 @@ and streaming, the client's keyboard, mouse and controllers, and quality that
 adapts to the connection. Tested on one PC (both ends); not yet between two.
 In 0.5.1 everything but the game-specific parts moved to `extensions/_streaming/`,
 shared with [Remote Desktop](#remote-desktop-remote-desktop); pairings saved
-by 0.5.0 still work.*
+by 0.5.0 still work. 0.6.0 adds the stream window's menu, a frame rate cap
+(30, 60 or 120 fps), a choice of what Automatic quality aims for, Stop the
+game from the client, faster steps down on severe trouble, and less work in
+the stream window (see the Streaming notes below).*
 
 - Files: `main.js` (the library, covers, which game may be streamed, closing
   unwatched games), `renderer.js`, `styles.css`. The rest is in
@@ -1307,20 +1310,38 @@ by 0.5.0 still work.*
     client's receiver reports, the bandwidth estimate, what limits the
     encoder) and the client's own (frames shown, buffer, freezes; sent back
     on a `feedback` data channel), and applies a step with `setParameters`.
-    Trouble two seconds running steps down one; an encoder held back by
+    Trouble two seconds running steps down one; severe trouble (over 10 %
+    lost, a round trip far past its usual value, or buffering three times
+    the limit) steps down two at once, after one second, and again at most
+    every 2 s; a round trip that's already falling (a queue draining after a
+    drop) doesn't count. An encoder held back by
     bandwidth while using most of the estimate jumps to a step that fits.
     It steps up after 10 s without trouble; trouble within 15 s of a step up
-    doubles that wait (up to 2 minutes). Not judged as trouble: the client's
+    doubles that wait (up to 2 minutes). Simulated drop from plenty to
+    4 Mbit/s: settled in 14 s instead of 31 s, with about a third of the
+    excess delay. **Automatic aims for** sets the limits: *Fast* (buffering
+    over 40 ms, a round trip 25 ms and 30 % past its usual value, 15 s
+    before stepping up, steps use at most 75 % of the estimate), *Balanced*
+    (80 ms, 40 ms and 50 %, 10 s, 90 %; the old behaviour) or *Sharp*
+    (150 ms, 80 ms and 100 %, 8 s, 95 %). Not judged as trouble: the client's
     buffer and freezes for 6 s after a change and in the first seconds, or
     while a still screen sends few frames (Chromium counts those as
     freezes); a low estimate while little is sent. On one PC with a moving
     test picture it settled at 720p 60 fps with 10-50 ms of buffering and
     tried 900p at growing intervals.
   - **Modes**: Settings → Client → **Stream quality**: Automatic (default),
-    High (1080p), Medium (720p), Low (540p), sent with `'stream-start'`.
-    Ctrl+Alt+Shift+Q in the stream window cycles them for that stream
-    (`'stream-quality'`). The stats overlay shows the step, why, and the
-    bandwidth estimate.
+    High (1080p), Medium (720p), Low (540p); **Frame rate**: up to 30, 60
+    (default) or 120 fps; **Automatic aims for**: Fast, Balanced (default),
+    Sharp. All three go with `'stream-start'` (`{ quality, fps, priority }`)
+    and change during a stream with `'stream-quality'` (`sessionId, mode,
+    { fps, priority }`; an older host reads only the mode). 120 fps lifts the
+    60 fps steps to 120 when the host's display refreshes at 100 Hz or more
+    (`display.displayFrequency`); the capture grabs the screen at the cap but
+    never faster than the display, and a new cap is applied to the running
+    capture (`applyConstraints`). Encoder changes are queued, one
+    `setParameters` at a time (two quick changes used to fail and end the
+    stream). The video encoding asks for high network priority. The stats
+    overlay shows the step, why, and the bandwidth estimate.
   - **Sound**: Opus in stereo at up to 128 kbit/s with in-band error
     correction (`stereo`, `sprop-stereo`, `maxaveragebitrate`, `useinbandfec`
     in both offer and answer); WebRTC's default is mono, tuned for speech.
@@ -1343,6 +1364,26 @@ by 0.5.0 still work.*
     mode, Ctrl+Alt+Shift+M to mute. Closing it stops the stream on the
     host. The host shows a toast and a "Streaming *X* to *Y* · Stop" line in
     Settings.
+  - **The menu** (Ctrl+Alt+Shift+O, the ☰ button that shows while the
+    pointer is near the top of the window and not playing, or Back + Start
+    held for a second on a controller): a panel on the right with
+    *Picture* (quality, frame rate, what Automatic aims for, what the host
+    sends now, **Save as my defaults**), *Sound* (volume, mute), *Controls*
+    (locked or free mouse, the controllers found and whether the host can use
+    them), *View* (stats overlay, full screen) and **Disconnect** (the game
+    keeps running) or **Stop the game** (press twice; Game Streaming only:
+    `'stream-stop'` with `{ closeGame: true }`, the host ends the stream
+    and closes every program from the game's folder as for an unwatched
+    game; an older host only stops the stream). Opening it lets go of the
+    mouse and keyboard; Esc, the controller's B or a click on the picture
+    closes it, and a click on the picture then plays again. Arrow keys, the
+    d-pad or the left stick move between rows (up and down) and change a
+    row's choice (left and right), Enter or A presses. While it's open the
+    host gets a resting controller, and buttons still held when it closes
+    stay out of the game until let go. Picture choices are for that stream
+    until saved; volume, mute and the stats overlay are remembered as they
+    change (`settings.volume`, `muted`, `showStats`, saved through the
+    window's bridge).
   - An older host answers `'stream-start'` with "Unknown request"; the client
     says the host needs updating (or restarting) instead.
   - Not yet: choosing the display, controller rumble, muting the host's own
@@ -1350,7 +1391,8 @@ by 0.5.0 still work.*
 - **Keyboard and mouse** (`input.js`, `input-helper.cs`):
   - Clicking the picture takes control: the mouse is locked to the window
     (`requestPointerLock` with `unadjustedMovement`, so the host's own mouse
-    settings apply once) and keys go to the host; in full screen
+    settings apply once; moves are read from `pointerrawupdate`, as the mouse
+    reports them, rather than once per drawn frame) and keys go to the host; in full screen
     `navigator.keyboard.lock()` also catches keys such as Alt+Tab and the
     Windows key. Ctrl+Alt+Shift+Z gives control back, Ctrl+Alt+Shift+X
     switches to a free mouse (the host's pointer goes where this one is on
@@ -1374,8 +1416,8 @@ by 0.5.0 still work.*
     line and calls `SendInput`; when its input ends it releases everything
     still held.
   - **Controllers**: the stream window reads each controller with the
-    standard layout (`navigator.getGamepads()`, every 8 ms, only while the
-    window is in front) and sends its whole state on the `input` channel when
+    standard layout (`navigator.getGamepads()`, every 8 ms while one is
+    connected, only while the window is in front) and sends its whole state on the `input` channel when
     it changes and every 100 ms, numbered so the host drops states that
     arrive late. On the host each one becomes an Xbox 360 controller through
     the [ViGEmBus](https://github.com/nefarius/ViGEmBus) driver, which the
@@ -1425,7 +1467,8 @@ by 0.5.0 still work.*
   when it will close, with **Keep it running**; **Close a streamed game when
   no one has watched it for 10 minutes** (on by default) turns it off.
 - `renderer.js`: the Settings section (hosting, PC name, port, outside
-  connections, input, closing unwatched games, stream quality, the PIN with a countdown, the lists of paired PCs) and a
+  connections, input, closing unwatched games, stream quality, frame rate,
+  what Automatic aims for, the PIN with a countdown, the lists of paired PCs) and a
   toolbar button (**📡**) that opens the browser. The browser is an overlay
   with paired PCs, PCs found on the network, pairing by PIN or by address,
   and the host's library as a grid of covers (loaded a few at a time, as they
@@ -1440,7 +1483,9 @@ by 0.5.0 still work.*
 See and use another PC's whole desktop, or share this PC's, between two PCs
 that both run the app. Game Streaming stays games-only on purpose; this is the
 separate, deliberate way to reach the rest of a PC. *Version 0.1.0, tested on
-one PC (both ends).*
+one PC (both ends). 0.2.0 has the shared engine's stream-window menu, frame
+rate cap and quality priority (see Game Streaming); its menu has no Stop the
+game, and Disconnect ends the sharing.*
 
 - Built on `extensions/_streaming/` (see Game Streaming for the connection,
   pairing, video, sound, quality and input): `main.js` only adds the displays

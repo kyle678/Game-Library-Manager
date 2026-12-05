@@ -1,15 +1,18 @@
 // ===================================
 // Game Streaming, client stream window: plays the host's video and sound,
-// with a stats overlay, and sends this PC's keyboard and mouse to the host.
-// Signaling goes through main.js (window.gsBridge).
+// with a stats overlay and a menu, and sends this PC's keyboard, mouse and
+// controllers to the host. Signaling goes through main.js (window.gsBridge).
 // ===================================
 (() => {
   const bridge = window.gsBridge;
-  const video = document.getElementById('video');
-  const audio = document.getElementById('audio');
-  const statusEl = document.getElementById('status');
-  const hintEl = document.getElementById('hint');
-  const statsEl = document.getElementById('stats');
+  const $ = id => document.getElementById(id);
+  const video = $('video');
+  const audio = $('audio');
+  const statusEl = $('status');
+  const hintEl = $('hint');
+  const statsEl = $('stats');
+  const menuEl = $('menu');
+  const menuBtn = $('menuBtn');
 
   let pc = null;
   let ended = false;
@@ -17,10 +20,14 @@
   let hostState = null;
   let last = null;
   let firstFrameShown = false;
-  let qualityMode = 'auto';
   let hostName = 'the host';
+  let streamTitle = '';
+  let canStopGame = false;
+  // Picture settings for this stream (the menu can save them as the defaults).
+  const picture = { quality: 'auto', fps: 60, priority: 'balanced' };
   const QUALITY_NAMES = { auto: 'Automatic', high: 'High (1080p)', medium: 'Medium (720p)', low: 'Low (540p)' };
   const QUALITY_ORDER = ['auto', 'high', 'medium', 'low'];
+  const PRIORITY_NAMES = { latency: 'lowest delay', balanced: 'balanced', quality: 'sharpest picture' };
 
   function status(text, isError = false) {
     statusEl.textContent = text;
@@ -67,7 +74,20 @@
     firstFrameShown = true;
     if (!paused) status('');
     showHint(controlHint());
+    syncCursor();
+    peekMenuButton();
   });
+
+  // Hide this PC's pointer over a game while this window is in front, also
+  // before it's clicked (a click anywhere on the picture starts playing). The
+  // pointer comes back when the window loses focus, the picture is hidden, the
+  // menu is open or the stream ends. A shared desktop keeps it until it's clicked.
+  function syncCursor() {
+    const hide = !desktop && !ended && !paused && !menuOpen && firstFrameShown && document.hasFocus();
+    document.body.classList.toggle('hide-cursor', hide);
+  }
+  window.addEventListener('focus', syncCursor);
+  window.addEventListener('blur', syncCursor);
 
   bridge.on(async (msg) => {
     if (!msg || ended) return;
@@ -75,12 +95,20 @@
       switch (msg.type) {
         case 'init':
           document.title = `${msg.title} on ${msg.hostName}`;
-          if (QUALITY_NAMES[msg.quality]) qualityMode = msg.quality;
+          streamTitle = msg.title;
           hostName = msg.hostName;
+          if (QUALITY_NAMES[msg.quality]) picture.quality = msg.quality;
+          if ([30, 60, 120].includes(msg.fps)) picture.fps = msg.fps;
+          if (PRIORITY_NAMES[msg.priority]) picture.priority = msg.priority;
+          if (Number.isFinite(msg.volume)) audio.volume = Math.max(0, Math.min(1, msg.volume));
+          audio.muted = msg.muted === true;
+          statsEl.hidden = msg.showStats !== true;
+          canStopGame = msg.canStopGame === true;
           if (msg.kind === 'desktop') {
             desktop = true;
             absolute = true; // a desktop: the host's pointer follows this one by default
           }
+          renderMenu();
           break;
         case 'paused':
           // The host hides its screen while the game isn't in front.
@@ -90,6 +118,7 @@
           else if (msg.starting) status(`Waiting for the game to start on ${hostName}…`);
           else status(`The game isn't in front on ${hostName}, so the picture is hidden.
 Click here to bring it back.`);
+          syncCursor();
           break;
         case 'status':
           status(msg.text);
@@ -102,9 +131,12 @@ Click here to bring it back.`);
           break;
         case 'stats':
           hostStats = msg;
+          if (menuOpen) renderPictureNow();
           break;
         case 'notice':
+          if (/controller|ViGEmBus/i.test(String(msg.text))) padNotice = String(msg.text);
           showHint(String(msg.text || ''));
+          if (menuOpen) renderMenu();
           break;
         case 'state':
           hostState = msg.state;
@@ -118,6 +150,9 @@ Click here to bring it back.`);
           audio.srcObject = null;
           status(`${msg.reason}\n\nClose this window to go back.`, true);
           statsEl.hidden = true;
+          stopPadPolling();
+          syncCursor();
+          if (menuOpen) renderMenu();
           break;
         default:
           break;
@@ -127,11 +162,13 @@ Click here to bring it back.`);
     }
   });
 
-  // ---------- stats overlay ----------
+  // ---------- stats overlay and feedback to the host ----------
+  //
+  // One getStats() a second serves both: the overlay (when shown) and what
+  // this PC sees, sent to the host so it can lower the quality when the
+  // picture buffers, freezes or loses frames here (adapt.js).
 
-  async function updateStats() {
-    if (statsEl.hidden || !pc) return;
-    const report = await pc.getStats();
+  function renderStats(report) {
     let inbound = null;
     let audioIn = null;
     let pair = null;
@@ -182,21 +219,15 @@ Click here to bring it back.`);
       lines.push(`Host sends ${hostStats.width}×${hostStats.height}  ${Math.round(hostStats.fps)} fps  ${(hostStats.kbps / 1000).toFixed(1)} Mbit/s${hostStats.estimateKbps ? `  (room for about ${(hostStats.estimateKbps / 1000).toFixed(1)})` : ''}`);
       lines.push(`Encoder    ${hostStats.encoder || '?'}${hostStats.hardware ? ' (graphics card)' : ''}   limited by ${hostStats.limitedBy}`);
       const q = hostStats.quality;
-      if (q) lines.push(`Quality    ${QUALITY_NAMES[q.mode] || q.mode}: ${q.height}p ${q.fps} fps up to ${q.kbps / 1000} Mbit/s${q.mode === 'auto' ? `  (${q.reason})` : ''}   Ctrl+Alt+Shift+Q to change`);
+      if (q) lines.push(`Quality    ${QUALITY_NAMES[q.mode] || q.mode}: ${q.height}p ${q.fps} fps up to ${q.kbps / 1000} Mbit/s${q.mode === 'auto' ? `  (${q.reason})` : ''}   Ctrl+Alt+Shift+O: menu`);
     }
     statsEl.textContent = lines.join('\n');
   }
 
-  setInterval(() => updateStats().catch(() => {}), 1000);
-
-  // ---------- feedback to the host ----------
-  // What this PC sees, once a second, so the host can lower the quality when
-  // the picture buffers, freezes or loses frames here (adapt.js).
   let fbLast = null;
-  async function sendFeedback() {
+  function sendFeedback(report) {
     const channel = channels.feedback;
-    if (!pc || !channel || channel.readyState !== 'open') return;
-    const report = await pc.getStats();
+    if (!channel || channel.readyState !== 'open') return;
     let v = null;
     report.forEach((s) => { if (s.type === 'inbound-rtp' && s.kind === 'video') v = s; });
     if (!v) return;
@@ -208,19 +239,55 @@ Click here to bring it back.`);
     fbLast = v;
     channel.send(JSON.stringify({ fps: v.framesPerSecond || 0, jitterMs, freezes: v.freezeCount || 0 }));
   }
-  setInterval(() => sendFeedback().catch(() => {}), 1000);
+
+  async function everySecond() {
+    if (!pc) return;
+    const report = await pc.getStats();
+    sendFeedback(report);
+    if (!statsEl.hidden) renderStats(report);
+  }
+  setInterval(() => everySecond().catch(() => {}), 1000);
+
+  function toggleStats() {
+    statsEl.hidden = !statsEl.hidden;
+    if (!statsEl.hidden && pc) pc.getStats().then(renderStats).catch(() => {});
+    bridge.send({ type: 'prefs', showStats: !statsEl.hidden });
+    renderMenu();
+  }
+
+  // ---------- picture settings ----------
+
+  function sendPicture() {
+    bridge.send({ type: 'quality', mode: picture.quality, fps: picture.fps, priority: picture.priority });
+  }
 
   function nextQuality() {
-    qualityMode = QUALITY_ORDER[(QUALITY_ORDER.indexOf(qualityMode) + 1) % QUALITY_ORDER.length];
-    bridge.send({ type: 'quality', mode: qualityMode });
-    showHint(`Quality: ${QUALITY_NAMES[qualityMode]} (for this stream; the default is in Settings)`);
+    picture.quality = QUALITY_ORDER[(QUALITY_ORDER.indexOf(picture.quality) + 1) % QUALITY_ORDER.length];
+    sendPicture();
+    showHint(`Quality: ${QUALITY_NAMES[picture.quality]} (for this stream; Ctrl+Alt+Shift+O for the menu)`);
+    renderMenu();
+  }
+
+  // ---------- sound ----------
+
+  let prefsTimer = null;
+  function saveSound() {
+    clearTimeout(prefsTimer);
+    prefsTimer = setTimeout(() => bridge.send({ type: 'prefs', volume: audio.volume, muted: audio.muted }), 400);
+  }
+
+  function toggleMute() {
+    audio.muted = !audio.muted;
+    saveSound();
+    renderMenu();
   }
 
   // ---------- keyboard and mouse ----------
   //
   // Click the picture to control the game: the mouse is locked to this window
-  // and keys go to the host. Ctrl+Alt+Shift+Z gives them back. Mouse moves go
-  // on the 'input' channel (may be lost), everything else on 'input-keys'.
+  // and keys go to the host. Ctrl+Alt+Shift+Z (or opening the menu) gives them
+  // back. Mouse moves go on the 'input' channel (may be lost), everything else
+  // on 'input-keys'.
 
   const channels = {};
   let captured = false;
@@ -241,9 +308,9 @@ Click here to bring it back.`);
   const sendKey = event => sendOn('input-keys', event);
 
   function controlHint() {
-    if (!canControl()) return 'Double-click or F11: full screen · Ctrl+Alt+Shift+S: stats · Ctrl+Alt+Shift+Q: quality · Ctrl+Alt+Shift+M: mute · Close the window to stop';
-    if (captured) return `Ctrl+Alt+Shift+Z: let go of the mouse and keyboard · Ctrl+Alt+Shift+X: ${absolute ? 'locked' : 'free'} mouse · F11: full screen`;
-    return `Click the picture to ${desktop ? 'take control' : 'play'} · Double-click or F11: full screen · Ctrl+Alt+Shift+S: stats · Ctrl+Alt+Shift+M: mute`;
+    if (!canControl()) return 'Ctrl+Alt+Shift+O: menu · Double-click or F11: full screen · Close the window to stop';
+    if (captured) return `Ctrl+Alt+Shift+O: menu · Ctrl+Alt+Shift+Z: let go of the mouse and keyboard · F11: full screen`;
+    return `Click the picture to ${desktop ? 'take control' : 'play'} · Ctrl+Alt+Shift+O: menu · Double-click or F11: full screen`;
   }
 
   function attachChannel(channel) {
@@ -262,11 +329,12 @@ Click here to bring it back.`);
   }
 
   function capture() {
-    if (captured || ended || !canControl()) return;
+    if (captured || ended || menuOpen || !canControl()) return;
     captured = true;
     if (!absolute) lockPointer();
     if (document.fullscreenElement && navigator.keyboard) navigator.keyboard.lock().catch(() => {});
     document.body.classList.add('captured');
+    menuBtn.hidden = true;
     showHint(controlHint());
   }
 
@@ -285,16 +353,20 @@ Click here to bring it back.`);
     if (document.pointerLockElement) document.exitPointerLock();
     if (navigator.keyboard) navigator.keyboard.unlock();
     document.body.classList.remove('captured');
-    if (!ended) showHint(controlHint());
+    if (!ended && !menuOpen) showHint(controlHint());
   }
 
-  function toggleAbsolute() {
-    absolute = !absolute;
-    if (!captured) return;
-    if (absolute && document.pointerLockElement) document.exitPointerLock();
-    else if (!absolute) lockPointer();
-    showHint(controlHint());
+  function setAbsolute(on) {
+    if (absolute === on) return;
+    absolute = on;
+    if (captured) {
+      if (absolute && document.pointerLockElement) document.exitPointerLock();
+      else if (!absolute) lockPointer();
+      showHint(controlHint());
+    }
+    renderMenu();
   }
+  const toggleAbsolute = () => setAbsolute(!absolute);
 
   document.addEventListener('pointerlockchange', () => {
     // Lost the lock (Esc held, Alt+Tab, another window): stop sending.
@@ -302,6 +374,7 @@ Click here to bring it back.`);
   });
   window.addEventListener('blur', () => { if (captured) release(); else releaseHeld(); });
   document.addEventListener('fullscreenchange', () => {
+    renderMenu();
     if (!navigator.keyboard) return;
     if (document.fullscreenElement && captured) navigator.keyboard.lock().catch(() => {});
     else navigator.keyboard.unlock();
@@ -321,16 +394,28 @@ Click here to bring it back.`);
     return { x: clamp(x), y: clamp(y) };
   }
 
+  // A locked mouse: every movement as the mouse reports it (pointerrawupdate),
+  // not gathered up until the next frame is drawn (mousemove), so a move
+  // reaches the host up to a frame sooner.
+  const RAW = 'onpointerrawupdate' in window;
+  function relativeMove(e) {
+    if (!captured || absolute || document.pointerLockElement !== video) return;
+    if (e.movementX || e.movementY) sendOn('input', { t: 'm', x: e.movementX, y: e.movementY });
+  }
+  if (RAW) video.addEventListener('pointerrawupdate', relativeMove);
+
   video.addEventListener('mousemove', (e) => {
     if (!captured) return;
     if (absolute) sendOn('input', { t: 'a', ...pictureSpot(e) });
-    else if (document.pointerLockElement === video && (e.movementX || e.movementY)) {
-      sendOn('input', { t: 'm', x: e.movementX, y: e.movementY });
-    }
+    else if (!RAW) relativeMove(e);
   });
 
   video.addEventListener('mousedown', (e) => {
     e.preventDefault();
+    if (menuOpen) {
+      closeMenu(); // this click only closes the menu
+      return;
+    }
     if (!captured) {
       if (e.button === 0) capture(); // this click only takes control
       return;
@@ -370,15 +455,26 @@ Click here to bring it back.`);
   // changes and every 100 ms anyway (a lost packet is soon made up for), with
   // a number so the host can drop states that arrive late. Only while this
   // window is in front, so a controller used in another program isn't sent.
+  // Polled only while a controller is connected. While the menu is open, the
+  // controller moves around the menu and the host gets a resting controller.
 
   const PAD_BUTTONS = [ // standard Gamepad button index -> XUSB button
     [0, 0x1000], [1, 0x2000], [2, 0x4000], [3, 0x8000], // A B X Y
     [4, 0x0100], [5, 0x0200], [8, 0x0020], [9, 0x0010], // LB RB Back Start
     [10, 0x0040], [11, 0x0080], [12, 0x0001], [13, 0x0002], [14, 0x0004], [15, 0x0008], [16, 0x0400], // sticks, d-pad, guide
   ];
-  const pads = new Map(); // gamepad index (0-3) -> { key, sentAt }
+  const XB = { up: 0x0001, down: 0x0002, left: 0x0004, right: 0x0008, start: 0x0010, back: 0x0020, a: 0x1000, b: 0x2000 };
+  const MENU_HOLD_MS = 1000;
+  const pads = new Map(); // gamepad index (0-3) -> { state, sentAt }
   let padSeq = 0;
   let padNoticeShown = false;
+  let padNotice = '';     // the host's word on controllers (ViGEmBus missing)
+  let padTimer = null;
+  let comboSince = 0;     // Back + Start held since (opens the menu)
+  let menuPadPrev = 0;    // menu navigation: buttons (and stick directions) held last poll
+  let menuPadRepeatAt = 0;
+  let padMuteHeld = false; // the menu just closed: buttons still held then stay out of the game until let go
+  const padMuted = new Map(); // gamepad index -> buttons kept out of the game until released
 
   const axis = v => Math.max(-32768, Math.min(32767, Math.round((v || 0) * 32767)));
   const trigger = b => Math.round(Math.max(0, Math.min(1, b ? b.value : 0)) * 255);
@@ -398,41 +494,115 @@ Click here to bring it back.`);
   }
 
   const NEUTRAL = { b: 0, lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0 };
+  const sameState = (a, b) => a.b === b.b && a.lt === b.lt && a.rt === b.rt && a.lx === b.lx && a.ly === b.ly && a.rx === b.rx && a.ry === b.ry;
 
   function sendPad(i, state) {
     padSeq += 1;
     sendOn('input', { t: 'g', i, s: padSeq, ...state });
   }
 
+  /** The d-pad, left stick, A and B move around the open menu. */
+  function menuPad(state, now) {
+    let dirs = state.b & (XB.up | XB.down | XB.left | XB.right | XB.a | XB.b);
+    if (state.ly > 16000) dirs |= XB.up;
+    if (state.ly < -16000) dirs |= XB.down;
+    if (state.lx < -16000) dirs |= XB.left;
+    if (state.lx > 16000) dirs |= XB.right;
+    const pressed = dirs & ~menuPadPrev;
+    // Holding a direction repeats it, after 400 ms, every 120 ms.
+    const repeat = dirs && dirs === menuPadPrev && now >= menuPadRepeatAt ? dirs & (XB.up | XB.down | XB.left | XB.right) : 0;
+    if (pressed) menuPadRepeatAt = now + 400;
+    else if (repeat) menuPadRepeatAt = now + 120;
+    menuPadPrev = dirs;
+    const act = pressed | repeat;
+    if (act & XB.up) menuMove(-1);
+    if (act & XB.down) menuMove(1);
+    if (act & XB.left) menuSide(-1);
+    if (act & XB.right) menuSide(1);
+    if (pressed & XB.a) menuActivate();
+    if (pressed & XB.b) closeMenu();
+  }
+
   function pollPads() {
-    if (!canControl() || ended) return;
+    const list = navigator.getGamepads ? [...navigator.getGamepads()].filter(gp => gp && gp.connected) : [];
+    if (!list.length && !pads.size) {
+      stopPadPolling();
+      return;
+    }
+    if (ended) return;
+    const control = canControl();
     const now = performance.now();
     const focused = document.hasFocus();
     const seen = new Set();
-    for (const gp of navigator.getGamepads()) {
-      if (!gp || !gp.connected || gp.index > 3 || gp.mapping !== 'standard') continue;
+    const wasOpen = menuOpen;
+    let combo = false;
+    for (const gp of list) {
+      if (gp.index > 3 || gp.mapping !== 'standard') continue;
       seen.add(gp.index);
-      const state = focused ? padState(gp) : NEUTRAL;
-      const key = JSON.stringify(state);
-      const last = pads.get(gp.index);
-      if (!last && !focused) continue;
-      if (!last && !padNoticeShown) {
-        padNoticeShown = true;
-        showHint(`Controller found: it plays as an Xbox controller on the other PC · ${controlHint()}`);
+      let state = focused ? padState(gp) : NEUTRAL;
+      if ((state.b & (XB.back | XB.start)) === (XB.back | XB.start)) combo = true;
+      if (menuOpen) {
+        if (gp.index === firstPadIndex(list)) menuPad(state, now);
+        state = NEUTRAL;
+      } else if (combo) {
+        state = NEUTRAL; // Back + Start held: opening the menu, not pressing them in the game
+      } else {
+        if (padMuteHeld) padMuted.set(gp.index, state.b);
+        const muted = (padMuted.get(gp.index) || 0) & state.b;
+        if (muted) state = { ...state, b: state.b & ~muted };
+        if (padMuted.has(gp.index)) {
+          if (muted) padMuted.set(gp.index, muted);
+          else padMuted.delete(gp.index);
+        }
       }
-      if (!last || last.key !== key || now - last.sentAt > 100) {
+      if (!control) continue;
+      const lastSent = pads.get(gp.index);
+      if (!lastSent && !focused) continue;
+      if (!lastSent && !padNoticeShown) {
+        padNoticeShown = true;
+        showHint(`Controller found: it plays as an Xbox controller on the other PC · hold Back + Start for the menu`);
+        if (menuOpen) renderMenu();
+      }
+      if (!lastSent || !sameState(lastSent.state, state) || now - lastSent.sentAt > 100) {
         sendPad(gp.index, state);
-        pads.set(gp.index, { key, sentAt: now });
+        pads.set(gp.index, { state, sentAt: now });
       }
     }
+    if (combo && !menuOpen) {
+      if (!comboSince) comboSince = now;
+      else if (now - comboSince >= MENU_HOLD_MS) {
+        comboSince = 0;
+        menuPadPrev = XB.a | XB.b | XB.up | XB.down | XB.left | XB.right; // nothing counts as pressed until let go
+        openMenu();
+      }
+    } else if (!combo) comboSince = 0;
+    if (!wasOpen) padMuteHeld = false; // applied this poll (not the poll that closed the menu)
     for (const i of [...pads.keys()]) {
       if (seen.has(i)) continue;
       sendKey({ t: 'gx', i }); // unplugged here: unplug it there too
       pads.delete(i);
+      if (menuOpen) renderMenu();
     }
   }
 
-  setInterval(pollPads, 8);
+  const firstPadIndex = list => list.filter(gp => gp.mapping === 'standard' && gp.index <= 3).reduce((m, gp) => Math.min(m, gp.index), 4);
+
+  function startPadPolling() {
+    if (!padTimer && !ended) padTimer = setInterval(pollPads, 8);
+  }
+  function stopPadPolling() {
+    clearInterval(padTimer);
+    padTimer = null;
+  }
+  window.addEventListener('gamepadconnected', () => {
+    startPadPolling();
+    if (menuOpen) renderMenu();
+  });
+  window.addEventListener('gamepaddisconnected', () => {
+    startPadPolling(); // one more poll unplugs it on the host
+    if (menuOpen) renderMenu();
+  });
+  if (navigator.getGamepads && [...navigator.getGamepads()].some(Boolean)) startPadPolling();
 
   // A click on "the game isn't in front": the host brings the game back (input-helper.cs).
   statusEl.addEventListener('click', () => {
@@ -441,27 +611,284 @@ Click here to bring it back.`);
     sendKey({ t: 'b', b: 0, d: 0 });
   });
 
-  // ---------- keys ----------
+  // ---------- full screen ----------
 
   function toggleFullscreen() {
     if (document.fullscreenElement) document.exitFullscreen();
     else document.documentElement.requestFullscreen().catch(() => {});
   }
 
-  video.addEventListener('dblclick', () => { if (!captured) toggleFullscreen(); });
+  video.addEventListener('dblclick', () => { if (!captured && !menuOpen) toggleFullscreen(); });
+
+  // ---------- menu ----------
+  //
+  // Opening it lets go of the mouse and keyboard; closing it leaves them free
+  // until the picture is clicked. Arrow keys (or the d-pad and left stick) move
+  // between rows and change a row's choice, Enter (A) presses, Esc (B) closes.
+
+  let menuOpen = false;
+  let stopConfirmTimer = null;
+
+  function openMenu() {
+    if (menuOpen) return;
+    release();
+    menuOpen = true;
+    menuEl.hidden = false;
+    menuBtn.hidden = true;
+    document.body.classList.add('menu-open');
+    syncCursor();
+    renderMenu();
+    const first = navItems()[0];
+    if (first) first.focus();
+  }
+
+  function closeMenu() {
+    if (!menuOpen) return;
+    menuOpen = false;
+    padMuteHeld = true; // e.g. the B that closed it isn't pressed in the game
+    menuEl.hidden = true;
+    document.body.classList.remove('menu-open');
+    cancelStopConfirm();
+    if (document.activeElement && menuEl.contains(document.activeElement)) document.activeElement.blur();
+    syncCursor();
+    if (!ended) showHint(controlHint());
+  }
+
+  const toggleMenu = () => (menuOpen ? closeMenu() : openMenu());
+
+  menuBtn.addEventListener('click', openMenu);
+
+  // The ☰ button: shown while the pointer is near the top of the window (not
+  // while playing), and for a few seconds when the picture first appears.
+  let menuBtnTimer = null;
+  function peekMenuButton() {
+    if (captured || menuOpen || ended) return;
+    menuBtn.hidden = false;
+    menuBtn.classList.remove('fade');
+    clearTimeout(menuBtnTimer);
+    menuBtnTimer = setTimeout(() => menuBtn.classList.add('fade'), 2500);
+  }
+  window.addEventListener('mousemove', (e) => {
+    if (captured || menuOpen) return;
+    if (e.clientY < 64 || e.target === menuBtn) peekMenuButton();
+  });
+
+  const SEG_SETTINGS = {
+    quality: { get: () => picture.quality, set: (v) => { picture.quality = v; sendPicture(); } },
+    fps: { get: () => String(picture.fps), set: (v) => { picture.fps = Number(v); sendPicture(); } },
+    priority: { get: () => picture.priority, set: (v) => { picture.priority = v; sendPicture(); } },
+    mouse: { get: () => (absolute ? 'free' : 'locked'), set: v => setAbsolute(v === 'free') },
+  };
+
+  function segDisabled(seg) {
+    return seg.closest('.menu-row').classList.contains('disabled');
+  }
+
+  function chooseSeg(seg, value) {
+    const btn = seg.querySelector(`button[data-value="${value}"]`);
+    if (!btn || btn.disabled || segDisabled(seg)) return;
+    const setting = SEG_SETTINGS[seg.dataset.setting];
+    if (setting.get() === value) return;
+    setting.set(value);
+    renderMenu();
+  }
+
+  /** Left/right on a row: the previous or next choice, or the volume down or up. */
+  function menuSide(dir) {
+    const el = document.activeElement;
+    if (!el || !menuEl.contains(el)) return;
+    if (el.classList.contains('seg')) {
+      const options = [...el.querySelectorAll('button')].filter(b => !b.disabled);
+      const i = options.findIndex(b => b.classList.contains('on'));
+      const next = options[Math.max(0, Math.min(options.length - 1, i + dir))];
+      if (next) chooseSeg(el, next.dataset.value);
+    } else if (el.id === 'volume') {
+      el.value = String(Math.max(0, Math.min(100, Number(el.value) + dir * 5)));
+      onVolume();
+    }
+  }
+
+  const navItems = () => [...menuEl.querySelectorAll('[data-nav]')].filter(el => !el.hidden && !el.closest('[hidden]') && el.offsetParent !== null);
+
+  /** Up/down: the previous or next row. */
+  function menuMove(dir) {
+    const items = navItems();
+    if (!items.length) return;
+    const i = items.indexOf(document.activeElement);
+    const next = items[i < 0 ? 0 : Math.max(0, Math.min(items.length - 1, i + dir))];
+    next.focus();
+    next.scrollIntoView({ block: 'nearest' });
+  }
+
+  function menuActivate() {
+    const el = document.activeElement;
+    if (el && menuEl.contains(el) && el.tagName === 'BUTTON') el.click();
+  }
+
+  menuEl.addEventListener('click', (e) => {
+    const option = e.target.closest('.seg button');
+    if (option) {
+      const seg = option.closest('.seg');
+      seg.focus();
+      chooseSeg(seg, option.dataset.value);
+      return;
+    }
+    const actor = e.target.closest('[data-act]');
+    if (actor) menuAction(actor.dataset.act);
+  });
+  menuEl.addEventListener('mousedown', e => e.stopPropagation());
+  menuEl.addEventListener('dblclick', e => e.stopPropagation());
+
+  function menuAction(act) {
+    switch (act) {
+      case 'close': closeMenu(); break;
+      case 'save':
+        bridge.send({ type: 'save-defaults', quality: picture.quality, fps: picture.fps, priority: picture.priority });
+        break;
+      case 'mute': toggleMute(); break;
+      case 'stats': toggleStats(); break;
+      case 'fullscreen': toggleFullscreen(); break;
+      case 'disconnect': bridge.send({ type: 'disconnect' }); break;
+      case 'stop': stopGame(); break;
+      default: break;
+    }
+  }
+
+  /** Stop the game: the first press asks, a second press within 5 s closes it on the host. */
+  function stopGame() {
+    const btn = $('stopGame');
+    if (!btn.classList.contains('confirm')) {
+      btn.classList.add('confirm');
+      btn.textContent = `Press again to close ${streamTitle} on ${hostName}`;
+      stopConfirmTimer = setTimeout(cancelStopConfirm, 5000);
+      return;
+    }
+    cancelStopConfirm();
+    bridge.send({ type: 'stop', closeGame: true });
+    status(`Closing ${streamTitle} on ${hostName}…`);
+    closeMenu();
+  }
+
+  function cancelStopConfirm() {
+    clearTimeout(stopConfirmTimer);
+    const btn = $('stopGame');
+    btn.classList.remove('confirm');
+    btn.textContent = 'Stop the game';
+  }
+
+  const volumeEl = $('volume');
+  function onVolume() {
+    audio.volume = Number(volumeEl.value) / 100;
+    if (audio.muted && audio.volume > 0) audio.muted = false;
+    saveSound();
+    renderMenu();
+  }
+  volumeEl.addEventListener('input', onVolume);
+
+  function setToggle(act, on) {
+    const t = menuEl.querySelector(`.toggle[data-act="${act}"]`);
+    t.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
+
+  function renderPictureNow() {
+    const el = $('pictureNow');
+    const q = hostStats && hostStats.quality;
+    el.textContent = q
+      ? `Now ${q.height}p, ${q.fps} fps, up to ${q.kbps / 1000} Mbit/s${q.mode === 'auto' ? ` (${q.reason})` : ''}. For this stream until saved.`
+      : 'For this stream until saved.';
+  }
+
+  function renderMenu() {
+    if (!menuOpen) return;
+    $('menuTitle').textContent = streamTitle ? `${streamTitle} on ${hostName}` : 'Stream';
+    // 120 fps needs a host display that refreshes that fast (and a host that says so).
+    const hz = hostStats && hostStats.displayHz;
+    const fast = hz >= 100;
+    const b120 = menuEl.querySelector('.seg[data-setting="fps"] button[data-value="120"]');
+    b120.disabled = !fast && picture.fps !== 120;
+    b120.title = fast ? `The host's display runs at ${hz} Hz` : hz ? `The host's display runs at ${hz} Hz` : 'Needs a host display of 100 Hz or more';
+    $('priorityRow').classList.toggle('disabled', picture.quality !== 'auto');
+    for (const seg of menuEl.querySelectorAll('.seg')) {
+      const value = SEG_SETTINGS[seg.dataset.setting].get();
+      for (const b of seg.querySelectorAll('button')) {
+        const on = b.dataset.value === value;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+        b.setAttribute('role', 'radio');
+      }
+    }
+    renderPictureNow();
+    volumeEl.value = String(Math.round(audio.volume * 100));
+    $('volumeValue').textContent = audio.muted ? 'off' : String(Math.round(audio.volume * 100));
+    setToggle('mute', audio.muted);
+    setToggle('stats', !statsEl.hidden);
+    setToggle('fullscreen', Boolean(document.fullscreenElement));
+    $('mouseNote').textContent = absolute
+      ? `Free: ${hostName}'s pointer follows this one. Better for menus and desktops.`
+      : 'Locked: the mouse stays in this window and moves the game\'s camera.';
+    renderPads();
+    $('stopGame').hidden = !canStopGame || ended;
+    menuEl.querySelector('[data-act="disconnect"]').textContent = ended ? 'Close this window' : 'Disconnect';
+    $('endNote').textContent = ended ? '' : canStopGame
+      ? `Disconnect leaves ${streamTitle || 'the game'} running on ${hostName}; Stop the game closes it there.`
+      : `Disconnect ends the stream; nothing is closed on ${hostName}.`;
+    $('menuKeys').textContent = [
+      'Ctrl+Alt+Shift+O  menu (or hold Back + Start)',
+      'Ctrl+Alt+Shift+Z  let go of the mouse and keyboard',
+      'Ctrl+Alt+Shift+Q  quality · S stats · M mute · X mouse mode',
+      'F11 or double-click  full screen',
+    ].join('\n');
+  }
+
+  function renderPads() {
+    const el = $('pads');
+    const list = navigator.getGamepads ? [...navigator.getGamepads()].filter(gp => gp && gp.connected) : [];
+    const lines = list.map((gp) => {
+      const name = String(gp.id || 'Controller').replace(/\s*\(.*$/, '').slice(0, 40) || 'Controller';
+      if (gp.mapping !== 'standard') return `${name}: unknown layout, not sent`;
+      if (gp.index > 3) return `${name}: only four controllers are sent`;
+      return `${name}: an Xbox controller on ${hostName}`;
+    });
+    if (!lines.length) lines.push('No controller found. Press a button on one to connect it.');
+    if (padNotice) lines.push(padNotice);
+    el.textContent = lines.join('\n');
+    el.classList.add('menu-note');
+  }
+
+  // ---------- keys ----------
 
   /** This window's own shortcuts: never sent to the host. */
   function shortcut(e) {
     if (e.code === 'F11') return toggleFullscreen;
     if (!(e.ctrlKey && e.altKey && e.shiftKey)) return null;
     switch (e.code) {
+      case 'KeyO': return toggleMenu;
       case 'KeyZ': return release;
       case 'KeyX': return toggleAbsolute;
-      case 'KeyS': return () => { statsEl.hidden = !statsEl.hidden; updateStats().catch(() => {}); };
-      case 'KeyM': return () => { audio.muted = !audio.muted; };
+      case 'KeyS': return toggleStats;
+      case 'KeyM': return toggleMute;
       case 'KeyQ': return nextQuality;
       default: return null;
     }
+  }
+
+  /** Keys while the menu is open: they move around it, none go to the host. */
+  function menuKey(e) {
+    const inRange = document.activeElement === volumeEl;
+    switch (e.key) {
+      case 'Escape': closeMenu(); break;
+      case 'ArrowUp': menuMove(-1); break;
+      case 'ArrowDown': menuMove(1); break;
+      case 'ArrowLeft': if (!inRange) menuSide(-1); else return; break;
+      case 'ArrowRight': if (!inRange) menuSide(1); else return; break;
+      case 'Enter':
+      case ' ':
+        if (e.repeat || !document.activeElement || document.activeElement.tagName !== 'BUTTON') return;
+        menuActivate();
+        break;
+      default: return; // Tab works as usual
+    }
+    e.preventDefault();
   }
 
   window.addEventListener('keydown', (e) => {
@@ -469,6 +896,10 @@ Click here to bring it back.`);
     if (action) {
       e.preventDefault();
       if (!e.repeat) action();
+      return;
+    }
+    if (menuOpen) {
+      menuKey(e);
       return;
     }
     if (!captured) return;

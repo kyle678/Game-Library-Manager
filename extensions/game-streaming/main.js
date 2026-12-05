@@ -128,6 +128,16 @@ function activate(context) {
       kind: 'game',
       target: streamTarget,
       onEnded: (session, reason, local) => { if (!local) watchUnwatched(session.game); },
+      canStopGame: true,
+      // The client chose Stop the game in its stream window's menu.
+      async closeGame(session) {
+        const { game } = session;
+        cancelUnwatched(game.id);
+        if (!ctx.games.playing().includes(game.id)) return;
+        const current = ctx.games.get(game.id) || game;
+        const result = await closeGame(ctx.dataPath, current.path, CLOSE_GRACE_S);
+        ctx.log.info(`Closed ${session.title} for ${session.channel.peer.name}: ${result.found} programs, ${result.asked} asked to close, ${result.ended} ended, ${result.failed} could not be ended`);
+      },
       async title(hostId, gameId, channel) {
         if (typeof gameId !== 'string') throw new Error('Choose a game to stream');
         const lib = await channel.request('library');

@@ -35,6 +35,8 @@ const IP_FAILURE_LIMIT = 5;
 const IP_BLOCK_MS = 10 * 60 * 1000;
 const CONNECT_TIMEOUT_MS = 8000;
 const QUALITY_MODES = ['auto', 'high', 'medium', 'low'];
+const FPS_CAPS = [30, 60, 120];
+const PRIORITIES = ['latency', 'balanced', 'quality'];
 
 /**
  * @param {object} o
@@ -53,6 +55,9 @@ const QUALITY_MODES = ['auto', 'high', 'medium', 'low'];
  * @param {(hostId, arg, channel) => Promise<string>} o.stream.title
  *        client: the stream window's title for 'stream-start' arg (throws if it can't be streamed)
  * @param {'game'|'desktop'} [o.stream.kind]  what the player shows (default 'game')
+ * @param {boolean} [o.stream.canStopGame]  client: the stream window's menu offers Stop the game
+ * @param {(session) => Promise} [o.stream.closeGame]
+ *        host: the client chose Stop the game; the session has already ended
  * @param {(hostId, type, payload) => void} [o.onPush]   other pushes from a host
  * @param {() => object} [o.extraState]
  * @param {(next, before) => void} [o.onSettings]
@@ -158,7 +163,13 @@ function createLink(o) {
       port: Number.isInteger(port) && port >= 1024 && port <= 65535 && port !== discoveryPort ? port : defaultPort,
       allowOutside: s.allowOutside === true,
       allowInput: s.allowInput !== false,
-      quality: QUALITY_MODES.includes(s.quality) ? s.quality : 'auto', // as a client
+      // As a client: what new streams start with (the stream window's menu can save these)
+      quality: QUALITY_MODES.includes(s.quality) ? s.quality : 'auto',
+      fps: FPS_CAPS.includes(s.fps) ? s.fps : 60,
+      priority: PRIORITIES.includes(s.priority) ? s.priority : 'balanced',
+      volume: Number.isFinite(s.volume) ? Math.max(0, Math.min(1, s.volume)) : 1,
+      muted: s.muted === true,
+      showStats: s.showStats === true,
     };
     for (const [key, def] of Object.entries(extraSettings)) {
       const v = key in s ? def.clean(s[key]) : undefined;
@@ -274,9 +285,9 @@ function createLink(o) {
       return true;
     });
     channel.handle('stream-start', (arg, opts) => startHostSession(channel, arg, opts));
-    channel.handle('stream-quality', (sessionId, mode) => {
+    channel.handle('stream-quality', (sessionId, mode, opts) => {
       if (!ownsSession(channel, sessionId)) return false;
-      hostSession.setQuality(String(mode));
+      hostSession.setQuality(String(mode), opts);
       return true;
     });
     channel.handle('signal', (sessionId, msg) => {
@@ -284,8 +295,16 @@ function createLink(o) {
       hostSession.signal(msg);
       return true;
     });
-    channel.handle('stream-stop', (sessionId) => {
-      if (ownsSession(channel, sessionId)) hostSession.end('Stopped by the other PC');
+    channel.handle('stream-stop', (sessionId, opts) => {
+      if (!ownsSession(channel, sessionId)) return true;
+      const session = hostSession;
+      const closing = Boolean(opts && opts.closeGame === true && o.stream.closeGame && session.game);
+      // local: the game is being closed, so it isn't left waiting for someone to watch it again
+      session.end(closing ? `${session.title} was closed from ${channel.peer.name}` : 'Stopped by the other PC', { local: closing });
+      if (closing) {
+        Promise.resolve(o.stream.closeGame(session))
+          .catch(err => ctx.log.info(`Could not close ${session.title}: ${err.message}`));
+      }
       return true;
     });
     if (o.serve) o.serve(channel);
@@ -312,6 +331,8 @@ function createLink(o) {
       target,
       allowInput: settings().allowInput,
       quality: opts && typeof opts === 'object' ? String(opts.quality) : 'auto',
+      fps: opts && typeof opts === 'object' ? opts.fps : undefined,
+      priority: opts && typeof opts === 'object' ? opts.priority : undefined,
       onEnd: (ended, reason, local) => {
         if (hostSession === ended) hostSession = null;
         if (!active) return;
@@ -598,7 +619,9 @@ function createLink(o) {
       title: windowTitle,
       kind: o.stream.kind || 'game',
       serviceName: title,
-      quality: settings().quality,
+      prefs: settings(),
+      savePrefs: patch => setSettings(patch),
+      canStopGame: Boolean(o.stream.canStopGame),
       onClosed: (closed) => {
         if (streamWindow === closed) streamWindow = null;
         pushState();
@@ -631,6 +654,11 @@ function createLink(o) {
       if ('allowOutside' in patch) next.allowOutside = patch.allowOutside === true;
       if ('allowInput' in patch) next.allowInput = patch.allowInput === true;
       if ('quality' in patch && QUALITY_MODES.includes(patch.quality)) next.quality = patch.quality;
+      if ('fps' in patch && FPS_CAPS.includes(Number(patch.fps))) next.fps = Number(patch.fps);
+      if ('priority' in patch && PRIORITIES.includes(patch.priority)) next.priority = patch.priority;
+      if ('volume' in patch && Number.isFinite(patch.volume)) next.volume = Math.max(0, Math.min(1, patch.volume));
+      if ('muted' in patch) next.muted = patch.muted === true;
+      if ('showStats' in patch) next.showStats = patch.showStats === true;
       for (const [key, def] of Object.entries(extraSettings)) {
         if (!(key in patch)) continue;
         const v = def.clean(patch[key]);

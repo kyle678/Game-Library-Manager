@@ -111,8 +111,24 @@
               <option value="low">Low: 540p, 60 fps, up to 2.8 Mbit/s</option>
             </select>
           </label>
+          <label class="rd-field">
+            <span>Frame rate</span>
+            <select id="rdFps">
+              <option value="30">Up to 30 fps</option>
+              <option value="60">Up to 60 fps</option>
+              <option value="120">Up to 120 fps (when the other PC's display runs at 120 Hz or more)</option>
+            </select>
+          </label>
+          <label class="rd-field">
+            <span>Automatic aims for</span>
+            <select id="rdPriority">
+              <option value="latency">Fast: the least delay, the picture gets softer sooner</option>
+              <option value="balanced">Balanced</option>
+              <option value="quality">Sharp: a sharper picture, allows a little more delay</option>
+            </select>
+          </label>
         </div>
-        <p class="setting-hint">For new connections. While connected, Ctrl+Alt+Shift+Q switches it.</p>
+        <p class="setting-hint">For new connections. During one, the menu in its window (Ctrl+Alt+Shift+O, or hold Back + Start on a controller) changes these for that connection and can save them here.</p>
         <div id="rdHosts"></div>
       </div>`;
 
@@ -142,6 +158,8 @@
     });
     el.querySelector('#rdInput').addEventListener('change', e => save({ allowInput: e.target.checked }));
     el.querySelector('#rdQuality').addEventListener('change', e => save({ quality: e.target.value }));
+    el.querySelector('#rdFps').addEventListener('change', e => save({ fps: Number(e.target.value) }));
+    el.querySelector('#rdPriority').addEventListener('change', e => save({ priority: e.target.value }));
     el.querySelector('#rdName').addEventListener('change', e => save({ name: e.target.value }));
     el.querySelector('#rdPort').addEventListener('change', e => save({ port: Number(e.target.value) }));
     el.addEventListener('click', onSettingsClick);
@@ -196,6 +214,8 @@
     el.querySelector('#rdOutside').checked = settings.allowOutside;
     el.querySelector('#rdInput').checked = settings.allowInput;
     el.querySelector('#rdQuality').value = settings.quality;
+    el.querySelector('#rdFps').value = String(settings.fps || 60);
+    el.querySelector('#rdPriority').value = settings.priority || 'balanced';
     setValue(el.querySelector('#rdName'), settings.name);
     el.querySelector('#rdName').placeholder = current.defaultName;
     setValue(el.querySelector('#rdPort'), String(settings.port));

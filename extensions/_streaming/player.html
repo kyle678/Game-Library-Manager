@@ -12,6 +12,91 @@
   <div id="status" class="status">Starting…</div>
   <div id="hint" class="hint" hidden></div>
   <pre id="stats" class="stats" hidden></pre>
+  <button id="menuBtn" class="menu-btn" type="button" title="Menu (Ctrl+Alt+Shift+O)" aria-label="Menu" hidden>☰</button>
+
+  <div id="menu" class="menu" role="dialog" aria-label="Stream menu" hidden>
+    <div class="menu-head">
+      <span id="menuTitle" class="menu-title">Stream</span>
+      <button type="button" class="menu-x" data-act="close" aria-label="Close the menu" title="Close (Esc)">✕</button>
+    </div>
+
+    <section class="menu-section">
+      <h3>Picture</h3>
+      <div class="menu-row">
+        <span class="menu-label">Quality</span>
+        <div class="seg" role="radiogroup" aria-label="Quality" tabindex="0" data-nav data-setting="quality">
+          <button type="button" tabindex="-1" data-value="auto">Auto</button>
+          <button type="button" tabindex="-1" data-value="high">1080p</button>
+          <button type="button" tabindex="-1" data-value="medium">720p</button>
+          <button type="button" tabindex="-1" data-value="low">540p</button>
+        </div>
+      </div>
+      <div class="menu-row">
+        <span class="menu-label">Frame rate</span>
+        <div class="seg" role="radiogroup" aria-label="Frame rate cap" tabindex="0" data-nav data-setting="fps">
+          <button type="button" tabindex="-1" data-value="30">30</button>
+          <button type="button" tabindex="-1" data-value="60">60</button>
+          <button type="button" tabindex="-1" data-value="120">120</button>
+        </div>
+      </div>
+      <div class="menu-row" id="priorityRow">
+        <span class="menu-label">Auto aims for</span>
+        <div class="seg" role="radiogroup" aria-label="What automatic quality aims for" tabindex="0" data-nav data-setting="priority">
+          <button type="button" tabindex="-1" data-value="latency">Fast</button>
+          <button type="button" tabindex="-1" data-value="balanced">Balanced</button>
+          <button type="button" tabindex="-1" data-value="quality">Sharp</button>
+        </div>
+      </div>
+      <p id="pictureNow" class="menu-note"></p>
+      <button type="button" class="menu-button" data-nav data-act="save">Save as my defaults</button>
+    </section>
+
+    <section class="menu-section">
+      <h3>Sound</h3>
+      <div class="menu-row">
+        <span class="menu-label">Volume</span>
+        <input id="volume" class="menu-range" type="range" min="0" max="100" step="5" value="100" data-nav aria-label="Volume">
+        <span id="volumeValue" class="menu-value">100</span>
+      </div>
+      <div class="menu-row">
+        <span class="menu-label">Mute</span>
+        <button type="button" class="toggle" role="switch" aria-checked="false" data-nav data-act="mute"><span></span></button>
+      </div>
+    </section>
+
+    <section class="menu-section" id="controlsSection">
+      <h3>Controls</h3>
+      <div class="menu-row">
+        <span class="menu-label">Mouse</span>
+        <div class="seg" role="radiogroup" aria-label="Mouse mode" tabindex="0" data-nav data-setting="mouse">
+          <button type="button" tabindex="-1" data-value="locked">Locked</button>
+          <button type="button" tabindex="-1" data-value="free">Free</button>
+        </div>
+      </div>
+      <p id="mouseNote" class="menu-note"></p>
+      <div id="pads" class="menu-pads"></div>
+    </section>
+
+    <section class="menu-section">
+      <h3>View</h3>
+      <div class="menu-row">
+        <span class="menu-label">Stats overlay</span>
+        <button type="button" class="toggle" role="switch" aria-checked="false" data-nav data-act="stats"><span></span></button>
+      </div>
+      <div class="menu-row">
+        <span class="menu-label">Full screen</span>
+        <button type="button" class="toggle" role="switch" aria-checked="false" data-nav data-act="fullscreen"><span></span></button>
+      </div>
+    </section>
+
+    <section class="menu-section menu-end">
+      <button type="button" class="menu-button" data-nav data-act="disconnect">Disconnect</button>
+      <button type="button" class="menu-button danger" data-nav data-act="stop" id="stopGame" hidden>Stop the game</button>
+      <p id="endNote" class="menu-note"></p>
+    </section>
+
+    <p id="menuKeys" class="menu-keys"></p>
+  </div>
   <script src="player.js"></script>
 </body>
 </html>

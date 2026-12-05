@@ -113,8 +113,24 @@
               <option value="low">Low: 540p, 60 fps, up to 2.8 Mbit/s</option>
             </select>
           </label>
+          <label class="gs-field">
+            <span>Frame rate</span>
+            <select id="gsFps">
+              <option value="30">Up to 30 fps</option>
+              <option value="60">Up to 60 fps</option>
+              <option value="120">Up to 120 fps (when the other PC's display runs at 120 Hz or more)</option>
+            </select>
+          </label>
+          <label class="gs-field">
+            <span>Automatic aims for</span>
+            <select id="gsPriority">
+              <option value="latency">Fast: the least delay, the picture gets softer sooner</option>
+              <option value="balanced">Balanced</option>
+              <option value="quality">Sharp: a sharper picture, allows a little more delay</option>
+            </select>
+          </label>
         </div>
-        <p class="setting-hint">For new streams. During a stream, Ctrl+Alt+Shift+Q switches it for that stream.</p>
+        <p class="setting-hint">For new streams. During one, the menu in its window (Ctrl+Alt+Shift+O, or hold Back + Start on a controller) changes these for that stream and can save them here.</p>
         <div id="gsHosts"></div>
       </div>`;
 
@@ -134,6 +150,8 @@
     el.querySelector('#gsInput').addEventListener('change', e => save({ allowInput: e.target.checked }));
     el.querySelector('#gsCloseUnwatched').addEventListener('change', e => save({ closeUnwatched: e.target.checked }));
     el.querySelector('#gsQuality').addEventListener('change', e => save({ quality: e.target.value }));
+    el.querySelector('#gsFps').addEventListener('change', e => save({ fps: Number(e.target.value) }));
+    el.querySelector('#gsPriority').addEventListener('change', e => save({ priority: e.target.value }));
     el.querySelector('#gsName').addEventListener('change', e => save({ name: e.target.value }));
     el.querySelector('#gsPort').addEventListener('change', e => save({ port: Number(e.target.value) }));
     el.addEventListener('click', onSettingsClick);
@@ -191,6 +209,8 @@
     el.querySelector('#gsInput').checked = settings.allowInput;
     el.querySelector('#gsCloseUnwatched').checked = settings.closeUnwatched;
     el.querySelector('#gsQuality').value = settings.quality;
+    el.querySelector('#gsFps').value = String(settings.fps || 60);
+    el.querySelector('#gsPriority').value = settings.priority || 'balanced';
     setValue(el.querySelector('#gsName'), settings.name);
     el.querySelector('#gsName').placeholder = current.defaultName;
     setValue(el.querySelector('#gsPort'), String(settings.port));

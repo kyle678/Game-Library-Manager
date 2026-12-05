@@ -18,9 +18,19 @@
   let quality = null;       // GsAdapt.QualityController
   let sourceHeight = 0;
   let feedback = null;      // the client's latest view of the stream
+  let capturedFps = 0;
 
   const send = msg => bridge.send(msg);
   const fail = (err) => send({ type: 'error', message: String((err && err.message) || err) });
+
+  /**
+   * How often to grab the screen: the frame rate cap, but never faster than
+   * the display refreshes (a 60 Hz display has no more than 60 new frames).
+   */
+  function captureFps(cap) {
+    const want = Math.min(Number(cap) || 60, config.fps);
+    return config.displayHz > 0 ? Math.min(want, Math.max(30, Math.round(config.displayHz))) : Math.min(want, 60);
+  }
 
   async function capture(cfg) {
     const video = {
@@ -29,7 +39,7 @@
         chromeMediaSourceId: cfg.sourceId,
         maxWidth: cfg.width,
         maxHeight: cfg.height,
-        maxFrameRate: cfg.fps,
+        maxFrameRate: captureFps(cfg.fpsCap),
       },
     };
     try {
@@ -107,9 +117,26 @@
     const height = Math.min(step.height, config.maxHeight);
     return {
       maxBitrate: Math.min(step.kbps * 1000, config.bitrate),
-      maxFramerate: Math.min(step.fps, config.fps),
+      maxFramerate: Math.min(step.fps, captureFps(step.fps)),
       scaleResolutionDownBy: Math.max(1, sourceHeight / height),
+      // Ahead of other traffic on this PC's network (DSCP), where the network honours it.
+      networkPriority: 'high',
+      priority: 'high',
     };
+  }
+
+  /** The frame rate cap changed: grab the screen as often as the new cap needs. */
+  async function applyCaptureRate() {
+    const [track] = stream ? stream.getVideoTracks() : [];
+    if (!track) return;
+    const fps = captureFps(quality.fpsCap);
+    if (fps === capturedFps) return;
+    try {
+      await track.applyConstraints({ frameRate: { max: fps } });
+      capturedFps = fps;
+    } catch (err) {
+      send({ type: 'log', message: `capture rate ${fps}: ${err.message}` });
+    }
   }
 
   /**
@@ -131,13 +158,22 @@
     });
   }
 
-  async function applyEncoding() {
-    if (!videoSender) return;
-    const params = videoSender.getParameters();
-    if (!params.encodings || !params.encodings.length) params.encodings = [{}];
-    Object.assign(params.encodings[0], encodingFor(quality.current()));
-    params.degradationPreference = 'maintain-framerate';
-    await videoSender.setParameters(params);
+  // One change at a time: a getParameters() made while another setParameters()
+  // is still pending is refused (quick changes from the menu, or the loop and the
+  // menu at once).
+  let encodingQueue = Promise.resolve();
+  function applyEncoding() {
+    const run = async () => {
+      if (!videoSender) return;
+      const params = videoSender.getParameters();
+      if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+      Object.assign(params.encodings[0], encodingFor(quality.current()));
+      params.degradationPreference = 'maintain-framerate';
+      await videoSender.setParameters(params);
+    };
+    const next = encodingQueue.then(run, run);
+    encodingQueue = next.catch(() => {});
+    return next;
   }
 
   const applyQuietly = () => applyEncoding().catch(err => send({ type: 'log', message: `setParameters: ${err.message}` }));
@@ -188,15 +224,16 @@
   }
 
   async function start(cfg) {
-    config = cfg;
-    stream = await capture(cfg);
+    config = { ...cfg, fps: cfg.fps || 60 };
+    stream = await capture(config);
+    capturedFps = captureFps(cfg.fpsCap);
     const [videoTrack] = stream.getVideoTracks();
     if (!videoTrack) throw new Error('The screen could not be captured');
     videoTrack.contentHint = 'motion';
     setPaused(cfg.paused);
     const settings = videoTrack.getSettings();
     sourceHeight = settings.height || cfg.height;
-    quality = new window.GsAdapt.QualityController(cfg.mode);
+    quality = new window.GsAdapt.QualityController(cfg.mode, { priority: cfg.priority, fps: cfg.fpsCap });
 
     pc = new RTCPeerConnection({ iceServers: [] }); // same network: direct connection only
     const transceiver = pc.addTransceiver(videoTrack, {
@@ -290,7 +327,11 @@
       limitedBy: out.qualityLimitationReason || 'none',
       estimateKbps: pair && pair.availableOutgoingBitrate ? Math.round(pair.availableOutgoingBitrate / 1000) : null,
       audioKbps,
-      quality: { mode: step.mode, height: Math.min(step.height, config.maxHeight), fps: Math.min(step.fps, config.fps), kbps: step.kbps, reason: step.reason },
+      quality: {
+        mode: step.mode, height: Math.min(step.height, config.maxHeight), fps: Math.min(step.fps, capturedFps || config.fps),
+        kbps: step.kbps, reason: step.reason, priority: step.priority, fpsCap: step.fpsCap,
+      },
+      displayHz: config.displayHz || null,
     });
   }
 
@@ -312,9 +353,13 @@
       } else if (msg.type === 'paused') {
         setPaused(msg.paused !== false);
       } else if (msg.type === 'quality' && quality) {
-        quality.setMode(String(msg.mode));
-        send({ type: 'log', message: `quality mode: ${quality.mode}` });
-        await applyEncoding();
+        // Older clients send only the mode: keep the cap and priority then.
+        if (msg.priority !== undefined) quality.setPriority(String(msg.priority));
+        if (msg.fps !== undefined) quality.setFpsCap(Number(msg.fps));
+        if (msg.mode !== undefined && msg.mode !== quality.mode) quality.setMode(String(msg.mode));
+        send({ type: 'log', message: `quality: ${quality.mode}, ${quality.fpsCap} fps cap, ${quality.priority}` });
+        await applyCaptureRate();
+        applyQuietly(); // a refused change is logged, never ends the stream
       } else if (msg.type === 'stop') stop();
     } catch (err) {
       fail(err);

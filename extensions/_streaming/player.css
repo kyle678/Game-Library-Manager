@@ -58,7 +58,8 @@ video {
   pointer-events: none;
 }
 
-body.captured video {
+body.captured video,
+body.hide-cursor video {
   cursor: none;
 }
 
@@ -76,4 +77,277 @@ body.captured video {
   color: #d6f5d6;
   background: rgba(0, 0, 0, 0.7);
   pointer-events: none;
+}
+
+/* ---------- menu (Ctrl+Alt+Shift+O, the ☰ button, or Back + Start held on a controller) ---------- */
+
+.menu-btn {
+  position: fixed;
+  top: 10px;
+  right: 10px;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  font-size: 18px;
+  line-height: 36px;
+  color: #e8e8ea;
+  background: rgba(20, 21, 24, 0.85);
+  border: 1px solid #3a3b40;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: opacity 0.4s;
+}
+
+.menu-btn:hover,
+.menu-btn:focus-visible {
+  background: #2a2b31;
+  outline: none;
+}
+
+.menu-btn.fade {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.menu-btn[hidden],
+.menu[hidden],
+.menu [hidden] {
+  display: none;
+}
+
+.menu {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  width: 340px;
+  max-width: 100vw;
+  padding: 14px 16px 16px;
+  overflow-y: auto;
+  font-size: 13px;
+  color: #e8e8ea;
+  background: rgba(20, 21, 24, 0.96);
+  border-left: 1px solid #2c2d32;
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.5);
+  cursor: default;
+  scrollbar-color: #3a3b40 transparent;
+  scrollbar-width: thin;
+}
+
+.menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.menu-title {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.menu-x {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: #c8c8cc;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.menu-x:hover {
+  background: #2a2b31;
+}
+
+.menu-section {
+  padding: 10px 0;
+  border-top: 1px solid #2c2d32;
+}
+
+.menu-section h3 {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: #8e8f96;
+  text-transform: uppercase;
+}
+
+.menu-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+}
+
+.menu-row.disabled .menu-label,
+.menu-row.disabled .seg {
+  opacity: 0.45;
+}
+
+.menu-label {
+  flex: 0 0 96px;
+  color: #c8c8cc;
+}
+
+.menu-value {
+  width: 28px;
+  text-align: right;
+  color: #c8c8cc;
+  font-variant-numeric: tabular-nums;
+}
+
+.seg {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+  border: 1px solid #3a3b40;
+  border-radius: 6px;
+  outline: none;
+}
+
+.seg button {
+  flex: 1;
+  padding: 6px 4px;
+  font: inherit;
+  color: #c8c8cc;
+  background: #1b1c20;
+  border: none;
+  border-left: 1px solid #3a3b40;
+  cursor: pointer;
+}
+
+.seg button:first-child {
+  border-left: none;
+}
+
+.seg button:hover:not(:disabled) {
+  background: #26272c;
+}
+
+.seg button.on {
+  color: #fff;
+  background: #3d5afe;
+}
+
+.seg button:disabled {
+  color: #5c5d63;
+  cursor: default;
+}
+
+/* Always shown in the menu (not only :focus-visible): it's moved around with arrow keys and a controller. */
+.seg:focus,
+.menu-button:focus,
+.toggle:focus,
+.menu-range:focus,
+.menu-x:focus {
+  box-shadow: 0 0 0 2px #8c9eff;
+  outline: none;
+}
+
+.menu-button {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px 10px;
+  font: inherit;
+  color: #e8e8ea;
+  background: #26272c;
+  border: 1px solid #3a3b40;
+  border-radius: 6px;
+  outline: none;
+  cursor: pointer;
+}
+
+.menu-button:hover {
+  background: #2f3036;
+}
+
+.menu-button.danger {
+  color: #ff8a80;
+}
+
+.menu-button.danger.confirm {
+  color: #fff;
+  background: #b3261e;
+  border-color: #b3261e;
+}
+
+.toggle {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  margin-left: auto;
+  padding: 0;
+  background: #3a3b40;
+  border: none;
+  border-radius: 11px;
+  outline: none;
+  cursor: pointer;
+}
+
+.toggle span {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  background: #c8c8cc;
+  border-radius: 50%;
+  transition: left 0.15s;
+}
+
+.toggle[aria-checked="true"] {
+  background: #3d5afe;
+}
+
+.toggle[aria-checked="true"] span {
+  left: 19px;
+  background: #fff;
+}
+
+.menu-range {
+  flex: 1;
+  accent-color: #3d5afe;
+  outline: none;
+  border-radius: 4px;
+}
+
+.menu-note {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #8e8f96;
+}
+
+.menu-note:empty {
+  display: none;
+}
+
+.menu-pads {
+  margin-top: 6px;
+  white-space: pre-line;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #c8c8cc;
+}
+
+.menu-keys {
+  margin: 4px 0 0;
+  padding-top: 10px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: #7a7b82;
+  white-space: pre-line;
+  border-top: 1px solid #2c2d32;
+}
+
+body.menu-open video {
+  cursor: default;
 }

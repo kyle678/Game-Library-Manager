@@ -13,7 +13,9 @@
  *   client -> host requests: 'stream-start' (what to stream, { quality }) -> { sessionId, title }
  *                            (Game Streaming: a game id; Remote Desktop: a display id)
  *                            'signal' (sessionId, msg), 'stream-stop' (sessionId)
- *                            'stream-quality' (sessionId, mode): auto | high | medium | low
+ *                            'stream-quality' (sessionId, mode, { fps, priority }): mode auto | high | medium | low,
+ *                              fps 30 | 60 | 120 (a cap), priority latency | balanced | quality (for auto)
+ *                            'stream-stop' (sessionId, { closeGame }) closeGame: also close the game (Game Streaming)
  *   host -> client pushes:   'signal' { sessionId, msg }, 'stream-ended' { sessionId, reason }
  * Signal messages: offer / answer / candidate (WebRTC), and stats / state from the host.
  *
@@ -35,10 +37,15 @@ const DISCONNECTED_GRACE_MS = 10000;
 const GAME_START_TIMEOUT_MS = 3 * 60 * 1000; // launchers may update the game first
 const GAME_GONE_MS = 8000;
 
-// The most a stream sends; adapt.js picks a step at or below it.
-const VIDEO = { maxHeight: 1080, fps: 60, bitrate: 20000000 };
+// The most a stream sends; adapt.js picks a step at or below it (fps: 120 only
+// with that cap chosen and a display that refreshes that fast).
+const VIDEO = { maxHeight: 1080, fps: 120, bitrate: 20000000 };
 const QUALITY_MODES = new Set(['auto', 'high', 'medium', 'low']);
+const PRIORITIES = new Set(['latency', 'balanced', 'quality']);
+const FPS_CAPS = new Set([30, 60, 120]);
 const cleanMode = mode => (QUALITY_MODES.has(mode) ? mode : 'auto');
+const cleanPriority = p => (PRIORITIES.has(p) ? p : 'balanced');
+const cleanFps = f => (FPS_CAPS.has(Number(f)) ? Number(f) : 60);
 
 function windowPrefs(partition) {
   return {
@@ -81,6 +88,7 @@ async function screenSource(displayId = null) {
     width: Math.round(display.size.width * display.scaleFactor),
     height: Math.round(display.size.height * display.scaleFactor),
     rect: screen.dipToScreenRect(null, display.bounds), // physical pixels, for the mouse
+    displayHz: Math.round(display.displayFrequency || 0) || null,
   };
 }
 
@@ -98,10 +106,12 @@ class HostSession {
    *        in front (Game Streaming). A desktop: one display, all of it (Remote Desktop).
    * @param {boolean} opts.allowInput let the client use this PC's keyboard and mouse
    * @param {string} [opts.quality] auto | high | medium | low
+   * @param {number} [opts.fps] frame rate cap: 30 | 60 | 120
+   * @param {string} [opts.priority] what auto aims for: latency | balanced | quality
    * @param {(session: HostSession, reason: string, local: boolean) => void} opts.onEnd
    *        local: stopped on this PC (not by the client or a lost connection)
    */
-  constructor({ ctx, channel, target, allowInput, quality, onEnd }) {
+  constructor({ ctx, channel, target, allowInput, quality, fps, priority, onEnd }) {
     this.ctx = ctx;
     this.channel = channel;
     this.target = target;
@@ -109,6 +119,8 @@ class HostSession {
     this.game = this.kind === 'game' ? target.game : null;
     this.allowInput = allowInput;
     this.quality = cleanMode(quality);
+    this.fps = cleanFps(fps);
+    this.priority = cleanPriority(priority);
     this.input = null;
     this.onEnd = onEnd;
     this.id = crypto.randomBytes(8).toString('hex');
@@ -179,7 +191,10 @@ class HostSession {
     if (!msg || typeof msg !== 'object' || this.ended) return;
     switch (msg.type) {
       case 'ready':
-        this._toCapture({ type: 'init', ...source, ...VIDEO, mode: this.quality, input: this.allowInput, paused: this.paused });
+        this._toCapture({
+          type: 'init', ...source, ...VIDEO, mode: this.quality, fpsCap: this.fps, priority: this.priority,
+          input: this.allowInput, paused: this.paused,
+        });
         if (this.kind === 'game') this._toClient({ type: 'paused', paused: this.paused, starting: !this.gameSeen });
         break;
       case 'input':
@@ -251,9 +266,14 @@ class HostSession {
     if (this.win && !this.win.isDestroyed()) this.win.webContents.send('gs', msg);
   }
 
-  setQuality(mode) {
+  /** From the client: the mode, and (newer clients) the frame rate cap and what auto aims for. */
+  setQuality(mode, opts) {
     this.quality = cleanMode(mode);
-    this._toCapture({ type: 'quality', mode: this.quality });
+    if (opts && typeof opts === 'object') {
+      if (opts.fps !== undefined) this.fps = cleanFps(opts.fps);
+      if (opts.priority !== undefined) this.priority = cleanPriority(opts.priority);
+    }
+    this._toCapture({ type: 'quality', mode: this.quality, fps: this.fps, priority: this.priority });
   }
 
   /** A signal from the client: only an answer or ICE candidates. */
@@ -309,12 +329,18 @@ class StreamWindow {
    * @param {string} opts.title
    * @param {'game'|'desktop'} [opts.kind]
    * @param {string} [opts.serviceName]  'Game Streaming', for messages
-   * @param {string} opts.quality auto | high | medium | low
+   * @param {object} opts.prefs the client's saved choices: { quality, fps, priority, volume, muted, showStats }
+   * @param {(patch: object) => void} opts.savePrefs save some of them (the menu's "Save as my defaults",
+   *        and the volume, mute and stats overlay, which are remembered as they change)
+   * @param {boolean} [opts.canStopGame] the menu offers to close the game on the host
    * @param {(w: StreamWindow) => void} opts.onClosed
    */
-  constructor({ ctx, hostId, hostName, getChannel, arg, title, kind = 'game', serviceName = 'Game Streaming', quality, onClosed }) {
-    Object.assign(this, { ctx, hostId, hostName, getChannel, arg, title, kind, serviceName, onClosed });
-    this.quality = cleanMode(quality);
+  constructor({ ctx, hostId, hostName, getChannel, arg, title, kind = 'game', serviceName = 'Game Streaming', prefs = {}, savePrefs = () => {}, canStopGame = false, onClosed }) {
+    Object.assign(this, { ctx, hostId, hostName, getChannel, arg, title, kind, serviceName, savePrefs, canStopGame, onClosed });
+    this.prefs = prefs;
+    this.quality = cleanMode(prefs.quality);
+    this.fps = cleanFps(prefs.fps);
+    this.priority = cleanPriority(prefs.priority);
     this.sessionId = null;
     this.channel = null;
     this.closed = false;
@@ -347,7 +373,7 @@ class StreamWindow {
     try {
       this.channel = await this.getChannel();
       this._toPlayer({ type: 'status', text: this.kind === 'desktop' ? `Asking ${this.hostName} to share ${this.title}…` : `Asking ${this.hostName} to start ${this.title}…` });
-      const result = await this.channel.request('stream-start', this.arg, { quality: this.quality });
+      const result = await this.channel.request('stream-start', this.arg, { quality: this.quality, fps: this.fps, priority: this.priority });
       if (this.closed) {
         this.channel.request('stream-stop', result.sessionId).catch(() => {});
         return;
@@ -368,15 +394,56 @@ class StreamWindow {
     if (!msg || typeof msg !== 'object' || this.closed) return;
     if (msg.type === 'ready') {
       this.ready = true;
-      this._toPlayer({ type: 'init', title: this.title, hostName: this.hostName, quality: this.quality, kind: this.kind });
+      const p = this.prefs;
+      this._toPlayer({
+        type: 'init', title: this.title, hostName: this.hostName, kind: this.kind, canStopGame: this.canStopGame,
+        quality: this.quality, fps: this.fps, priority: this.priority,
+        volume: Number.isFinite(p.volume) ? p.volume : 1, muted: p.muted === true, showStats: p.showStats === true,
+      });
       this._begin();
     } else if ((msg.type === 'answer' || msg.type === 'candidate') && this.sessionId && this.channel) {
       this.channel.request('signal', this.sessionId, msg).catch(() => {});
     } else if (msg.type === 'quality' && this.sessionId && this.channel) {
       this.quality = cleanMode(msg.mode);
-      this.channel.request('stream-quality', this.sessionId, this.quality)
+      if (msg.fps !== undefined) this.fps = cleanFps(msg.fps);
+      if (msg.priority !== undefined) this.priority = cleanPriority(msg.priority);
+      this.channel.request('stream-quality', this.sessionId, this.quality, { fps: this.fps, priority: this.priority })
         .catch(() => this._toPlayer({ type: 'notice', text: `${this.hostName} can't change the quality during a stream (older version)` }));
+    } else if (msg.type === 'save-defaults') {
+      this._save({ quality: cleanMode(msg.quality), fps: cleanFps(msg.fps), priority: cleanPriority(msg.priority) });
+      this._toPlayer({ type: 'notice', text: 'Saved: new streams start with these picture settings' });
+    } else if (msg.type === 'prefs') {
+      const patch = {};
+      if (Number.isFinite(msg.volume)) patch.volume = Math.max(0, Math.min(1, msg.volume));
+      if (typeof msg.muted === 'boolean') patch.muted = msg.muted;
+      if (typeof msg.showStats === 'boolean') patch.showStats = msg.showStats;
+      this._save(patch);
+    } else if (msg.type === 'stop') {
+      this._stop(msg.closeGame === true && this.canStopGame);
+    } else if (msg.type === 'disconnect') {
+      this.close();
     }
+  }
+
+  _save(patch) {
+    if (!Object.keys(patch).length) return;
+    Object.assign(this.prefs, patch);
+    try {
+      this.savePrefs(patch);
+    } catch (err) {
+      this.ctx.log.info(`Could not save the stream settings: ${err.message}`);
+    }
+  }
+
+  /** The menu's Stop the game: end the stream, and ask the host to close the game. */
+  _stop(closeGame) {
+    if (!this.sessionId || !this.channel) {
+      this.close();
+      return;
+    }
+    const sessionId = this.sessionId;
+    this.channel.request('stream-stop', sessionId, { closeGame })
+      .catch(err => this._toPlayer({ type: 'notice', text: `Could not stop the game: ${err.message}` }));
   }
 
   _toPlayer(msg) {
