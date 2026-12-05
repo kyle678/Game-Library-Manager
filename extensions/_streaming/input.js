@@ -176,6 +176,11 @@ function toCommand(e) {
     }
     case 'front':
       return 'front';
+    case 'tap': { // a tap on the phone's picture: a click there, only on the game (see input-helper.cs)
+      const x = int(e.x, 0, 65535);
+      const y = int(e.y, 0, 65535);
+      return x === null || y === null ? null : `t ${x} ${y}`;
+    }
     default:
       return null;
   }
@@ -190,10 +195,12 @@ class InputSink {
    * @param {object} [opts]
    * @param {(text: string) => void} [opts.onNotice] something the person watching should know
    * @param {string} [opts.gameDir] the game's folder: input only reaches the game (see input-helper.cs)
+   * @param {boolean} [opts.hidePointer] keep every Windows pointer blank for the whole stream, so the
+   *        capture never draws one (Phone Streaming); this.pointerReady settles once they are
    * @param {(e: { front?: boolean, procs?: number, failed?: string, adminPrompt?: boolean, region?: 'full'|number[][] }) => void} [opts.onGame]
    *        whether the game is in front, how many of its programs run, or that the helper failed
    */
-  constructor(helperDir, rect, log, { onNotice = () => {}, gameDir = null, onGame = () => {} } = {}) {
+  constructor(helperDir, rect, log, { onNotice = () => {}, gameDir = null, onGame = () => {}, hidePointer = false } = {}) {
     this.log = log;
     this.onNotice = onNotice;
     this.onGame = onGame;
@@ -201,6 +208,9 @@ class InputSink {
     this.proc = null;
     this.closed = false;
     this.queue = [`d ${Math.round(rect.x)} ${Math.round(rect.y)} ${Math.round(rect.width)} ${Math.round(rect.height)}`];
+    let pointerHidden = () => {};
+    this.pointerReady = hidePointer ? new Promise((resolve) => { pointerHidden = resolve; }) : Promise.resolve();
+    if (hidePointer) this.queue.push('p 0'); // before 'f'
     if (gameDir) this.queue.push(`f ${path.resolve(gameDir).replace(/[\r\n]/g, '')}`);
     this.ready = buildHelper(helperDir).then((exe) => {
       if (this.closed) return;
@@ -214,6 +224,7 @@ class InputSink {
           const line = out.slice(0, nl).trim();
           out = out.slice(nl + 1);
           if (line === 'fg 1' || line === 'fg 0') this.onGame({ front: line === 'fg 1' });
+          else if (line === 'pointer-hidden') pointerHidden();
           else if (/^procs \d+$/.test(line)) this.onGame({ procs: Number(line.slice(6)) });
           else if (line === 'uac 1' || line === 'uac 0') this.onGame({ adminPrompt: line === 'uac 1' });
           else if (line.startsWith('rects ')) {
@@ -231,6 +242,7 @@ class InputSink {
       });
       proc.on('error', err => this.log.info(`input helper: ${err.message}`));
       proc.on('exit', () => {
+        pointerHidden(); // nothing to wait for any more ('failed' ends the stream)
         if (this.proc !== proc) return;
         this.proc = null;
         if (!this.closed) this.onGame({ failed: 'the host helper stopped' });
@@ -240,6 +252,7 @@ class InputSink {
       this._write(this.queue.splice(0));
     });
     this.ready.catch((err) => {
+      pointerHidden();
       this.log.info(`input helper: ${err.message}`);
       this.onGame({ failed: err.message });
     });
@@ -332,6 +345,72 @@ class CursorHider {
   }
 }
 
+/**
+ * Host side of a game stream: the sound of the game's own programs only (the
+ * helper's "audio" mode, Windows' process loopback), never the rest of the
+ * PC's. Calls onSound with raw 48 kHz 16-bit stereo, 10 ms or more at a time,
+ * silence included, and onProblem once if a program's sound can't be
+ * recorded (that sound is then left out).
+ */
+const SOUND_BLOCK = 480 * 4; // 10 ms of 48 kHz 16-bit stereo
+
+class GameAudio {
+  constructor(helperDir, gameDir, log, { onSound = () => {}, onProblem = () => {} } = {}) {
+    this.log = log;
+    this.proc = null;
+    this.closed = false;
+    let problem = false;
+    const report = (why) => {
+      if (problem) return;
+      problem = true;
+      onProblem(why);
+    };
+    buildHelper(helperDir).then((exe) => {
+      if (this.closed) return;
+      const proc = spawn(exe, ['audio', path.resolve(gameDir)], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      let pending = Buffer.alloc(0);
+      proc.stdout.on('data', (chunk) => {
+        pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+        const whole = pending.length - (pending.length % SOUND_BLOCK);
+        if (!whole) return;
+        onSound(pending.subarray(0, whole));
+        pending = pending.subarray(whole);
+      });
+      let err = '';
+      proc.stderr.setEncoding('utf8');
+      proc.stderr.on('data', (chunk) => {
+        err += chunk;
+        let nl;
+        while ((nl = err.indexOf('\n')) >= 0) {
+          const line = err.slice(0, nl).trim();
+          err = err.slice(nl + 1);
+          if (!line) continue;
+          this.log.info(`game sound: ${line}`);
+          if (line.startsWith('audio-error ')) report(line.replace(/^audio-error \d+ /, ''));
+        }
+      });
+      proc.on('error', e => this.log.info(`game sound: ${e.message}`));
+      proc.on('exit', () => { if (this.proc === proc) this.proc = null; });
+      proc.stdin.on('error', () => {});
+      this.proc = proc;
+    }).catch((e) => {
+      this.log.info(`game sound: ${e.message}`);
+      report(e.message);
+    });
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.proc) {
+      const { proc } = this;
+      proc.stdin.end(); // it stops on its own
+      setTimeout(() => { if (proc.exitCode === null) proc.kill(); }, 1000);
+    }
+    this.proc = null;
+  }
+}
+
 function runHelper(helperDir, args, timeout) {
   return buildHelper(helperDir).then(exe => new Promise((resolve, reject) => {
     execFile(exe, args, { windowsHide: true, timeout }, (err, stdout) => {
@@ -379,4 +458,4 @@ async function closeGame(helperDir, dir, graceSeconds = 20) {
   return { asked: Number(m[1]), ended: Number(m[2]), failed: Number(m[3]), found: Number(m[4]) };
 }
 
-module.exports = { InputSink, CursorHider, parseRegion, toCommand, closeGame, idleMs, safeGameFolder, KEYS };
+module.exports = { InputSink, CursorHider, GameAudio, parseRegion, toCommand, closeGame, idleMs, safeGameFolder, KEYS };

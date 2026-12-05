@@ -337,6 +337,44 @@ If the PC shows a message, it needs an answer there.`);
     if (ch && ch.readyState === 'open') ch.send(JSON.stringify(event));
   }
 
+  // ---------- taps ----------
+  //
+  // A short tap on the picture is a click at that spot on the PC, for what a
+  // controller can't press (a launcher's Play button). The PC clicks only if
+  // the spot is on the game's own window; anywhere else does nothing.
+
+  const TAP_MOVE_PX = 12;
+  const TAP_MS = 500;
+  let touch = null;
+
+  /** Where on the PC's screen a point of the page is (0-65535 each way), or null if off the picture. */
+  function pictureAt(clientX, clientY) {
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    if (!vw || !vh) return null;
+    const r = video.getBoundingClientRect();
+    const scale = Math.min(r.width / vw, r.height / vh); // object-fit: contain
+    const w = vw * scale;
+    const h = vh * scale;
+    const fx = (clientX - (r.left + (r.width - w) / 2)) / w;
+    const fy = (clientY - (r.top + (r.height - h) / 2)) / h;
+    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return null;
+    return { x: Math.round(fx * 65535), y: Math.round(fy * 65535) };
+  }
+
+  video.addEventListener('pointerdown', (e) => {
+    touch = e.isPrimary ? { id: e.pointerId, x: e.clientX, y: e.clientY, at: performance.now() } : null;
+  });
+  video.addEventListener('pointercancel', () => { touch = null; });
+  video.addEventListener('pointerup', (e) => {
+    const t = touch;
+    touch = null;
+    if (!t || t.id !== e.pointerId || !active || ended || paused || menuOpen) return;
+    if (Math.hypot(e.clientX - t.x, e.clientY - t.y) > TAP_MOVE_PX || performance.now() - t.at > TAP_MS) return;
+    const at = pictureAt(e.clientX, e.clientY);
+    if (at) sendOn('input-keys', { t: 'tap', x: at.x, y: at.y });
+  });
+
   function pollPads() {
     const list = navigator.getGamepads ? [...navigator.getGamepads()].filter(gp => gp && gp.connected && gp.index <= 3) : [];
     const now = performance.now();

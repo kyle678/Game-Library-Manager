@@ -29,7 +29,7 @@
 const crypto = require('crypto');
 const path = require('path');
 const { BrowserWindow, desktopCapturer, screen } = require('electron');
-const { InputSink, CursorHider, safeGameFolder } = require('./input');
+const { InputSink, CursorHider, GameAudio, safeGameFolder } = require('./input');
 
 const PRELOAD = path.join(__dirname, 'window-preload.js');
 const CONNECT_TIMEOUT_MS = 30000;
@@ -43,7 +43,7 @@ const VIDEO = { maxHeight: 1080, fps: 120, bitrate: 20000000 };
 const QUALITY_MODES = new Set(['auto', 'high', 'medium', 'low']);
 const PRIORITIES = new Set(['latency', 'balanced', 'quality']);
 const FPS_CAPS = new Set([30, 60, 120]);
-const PAD_EVENTS = new Set(['g', 'gx', 'r', 'front']); // what a controller-only client may send
+const PAD_EVENTS = new Set(['g', 'gx', 'r', 'front', 'tap']); // what a controller-only client may send (and taps)
 const cleanMode = mode => (QUALITY_MODES.has(mode) ? mode : 'auto');
 const cleanPriority = p => (PRIORITIES.has(p) ? p : 'balanced');
 const cleanFps = f => (FPS_CAPS.has(Number(f)) ? Number(f) : 60);
@@ -112,9 +112,12 @@ class HostSession {
    * @param {(session: HostSession, reason: string, local: boolean) => void} opts.onEnd
    *        local: stopped on this PC (not by the client or a lost connection)
    * @param {'all'|'pad'} [opts.inputKinds] 'pad': only controllers (and bringing the game back to
-   *        the front); keyboard and mouse events from the client are dropped here (Phone Streaming)
+   *        the front, and taps on the picture: a click there, only on the game); keyboard and mouse
+   *        events from the client are dropped here (Phone Streaming)
+   * @param {boolean} [opts.hidePointer] a game: keep every Windows pointer blank for the whole
+   *        stream, so none is ever in the picture (Phone Streaming: a phone has no use for one)
    */
-  constructor({ ctx, channel, target, allowInput, quality, fps, priority, onEnd, inputKinds = 'all' }) {
+  constructor({ ctx, channel, target, allowInput, quality, fps, priority, onEnd, inputKinds = 'all', hidePointer = false }) {
     this.ctx = ctx;
     this.channel = channel;
     this.target = target;
@@ -122,6 +125,9 @@ class HostSession {
     this.game = this.kind === 'game' ? target.game : null;
     this.allowInput = allowInput;
     this.padOnly = inputKinds === 'pad';
+    this.hidePointer = hidePointer;
+    this.audio = null;          // a game: its own programs' sound (GameAudio)
+    this.captureReady = false;
     this.quality = cleanMode(quality);
     this.fps = cleanFps(fps);
     this.priority = cleanPriority(priority);
@@ -161,12 +167,21 @@ class HostSession {
     // has closed, and only passes input to the game.
     this.input = new InputSink(this.ctx.dataPath, rect, this.ctx.log, {
       gameDir: this.game.path,
+      hidePointer: this.hidePointer,
       onNotice: text => this._toClient({ type: 'notice', text }),
       onGame: e => this._onGame(e),
+    });
+    // The game's sound only: never the rest of this PC's. If Windows can't
+    // record it, the stream goes on without sound.
+    this.audio = new GameAudio(this.ctx.dataPath, this.game.path, this.ctx.log, {
+      onSound: (data) => { if (this.captureReady) this._toCapture({ type: 'sound', data }); },
+      onProblem: why => this._toClient({ type: 'notice', text: `Some of ${this.title}'s sound can't be streamed from this PC (${why}). Sound from the rest of the PC is never sent instead.` }),
     });
     this.timers.push(setTimeout(() => {
       if (!this.gameSeen) this.end(`${this.title} didn't start`, { local: true });
     }, GAME_START_TIMEOUT_MS));
+    // Pointers blank before the capture starts: it pictures the pointer as it first sees it.
+    await this.input.pointerReady;
     await this._openCapture(source);
   }
 
@@ -204,7 +219,9 @@ class HostSession {
           type: 'init', ...source, ...VIDEO, mode: this.quality, fpsCap: this.fps, priority: this.priority,
           input: this.allowInput, paused: this.paused,
           mask: this.kind === 'game', region: this.region,
+          gameSound: this.kind === 'game',
         });
+        this.captureReady = true;
         if (this.kind === 'game') this._toClient({ type: 'paused', paused: this.paused, starting: !this.gameSeen });
         break;
       case 'input':
@@ -325,6 +342,8 @@ class HostSession {
     clearTimeout(this.goneTimer);
     if (this.input) this.input.close();
     this.input = null;
+    if (this.audio) this.audio.close();
+    this.audio = null;
     if (this.win && !this.win.isDestroyed()) this.win.destroy();
     this.win = null;
     if (!this.channel.closed) this.channel.push('stream-ended', { sessionId: this.id, reason });

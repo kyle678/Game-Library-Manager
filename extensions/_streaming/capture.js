@@ -1,7 +1,7 @@
 // ===================================
 // Game Streaming, host capture window (hidden). Captures the chosen screen and
-// the PC's sound, sends them to the client over WebRTC, and reports encoder
-// stats. Signaling goes through main.js (window.gsBridge), which relays it
+// the sound (a game's own, or for a whole display the PC's), sends them to the
+// client over WebRTC, and reports encoder stats. Signaling goes through main.js (window.gsBridge), which relays it
 // over the paired, encrypted connection. The client's keyboard and mouse
 // arrive on data channels and are passed to main.js. adapt.js picks the
 // resolution, frame rate and bitrate as the connection changes.
@@ -20,6 +20,7 @@
   let feedback = null;      // the client's latest view of the stream
   let capturedFps = 0;
   let masker = null;        // a game: blacks out everything but the game's windows
+  let gameSound = null;     // a game: its own programs' sound, from main.js
 
   const send = msg => bridge.send(msg);
   const fail = (err) => send({ type: 'error', message: String((err && err.message) || err) });
@@ -43,8 +44,10 @@
         maxFrameRate: captureFps(cfg.fpsCap),
       },
     };
+    // A game: its own sound comes from main.js (see makeGameSound), never the PC's.
+    if (cfg.gameSound) return navigator.mediaDevices.getUserMedia({ audio: false, video });
     try {
-      // The PC's sound: Windows loopback of everything that plays.
+      // A whole display: the PC's sound, Windows loopback of everything that plays.
       return await navigator.mediaDevices.getUserMedia({ audio: { mandatory: { chromeMediaSource: 'desktop' } }, video });
     } catch (err) {
       send({ type: 'log', message: `No sound capture (${err.name}); streaming video only` });
@@ -276,12 +279,43 @@
     };
   }
 
+  // ---------- a game's own sound ----------
+  //
+  // main.js records only the game's programs (input-helper.cs "audio": Windows'
+  // process loopback) and passes raw 48 kHz 16-bit stereo here, silence
+  // included; it becomes a track like any other.
+  function makeGameSound() {
+    if (typeof MediaStreamTrackGenerator !== 'function' || typeof AudioData !== 'function') return null;
+    const track = new MediaStreamTrackGenerator({ kind: 'audio' });
+    const writer = track.writable.getWriter();
+    let timestamp = 0; // microseconds
+    let failed = false;
+    return {
+      track,
+      write(bytes) {
+        if (failed || !bytes || !bytes.byteLength) return;
+        const frames = Math.floor(bytes.byteLength / 4);
+        const data = new AudioData({ format: 's16', sampleRate: 48000, numberOfChannels: 2, numberOfFrames: frames, timestamp, data: bytes });
+        timestamp += (frames * 1e6) / 48000;
+        writer.write(data).catch((err) => {
+          failed = true;
+          send({ type: 'log', message: `game sound stopped: ${err.message}` });
+        });
+      },
+    };
+  }
+
   async function start(cfg) {
     config = { ...cfg, fps: cfg.fps || 60 };
     stream = await capture(config);
     capturedFps = captureFps(cfg.fpsCap);
     const [videoTrack] = stream.getVideoTracks();
     if (!videoTrack) throw new Error('The screen could not be captured');
+    if (cfg.gameSound) {
+      gameSound = makeGameSound();
+      if (gameSound) stream.addTrack(gameSound.track); // in the stream: hidden with the picture while paused
+      else send({ type: 'log', message: 'This version can’t send the game’s own sound; streaming without sound' });
+    }
     videoTrack.contentHint = 'motion';
     setPaused(cfg.paused);
     const settings = videoTrack.getSettings();
@@ -403,6 +437,7 @@
     stream = null;
     if (masker) masker.track.stop();
     masker = null;
+    gameSound = null;
   }
 
   bridge.on(async (msg) => {
@@ -414,6 +449,8 @@
         await pc.addIceCandidate(msg.candidate);
       } else if (msg.type === 'paused') {
         setPaused(msg.paused !== false);
+      } else if (msg.type === 'sound') {
+        if (gameSound) gameSound.write(msg.data);
       } else if (msg.type === 'mask') {
         if (masker) masker.set(msg.region);
       } else if (msg.type === 'quality' && quality) {

@@ -100,7 +100,8 @@ function createStreaming(o) {
       channel,
       target: { kind: 'game', game },
       allowInput: true,
-      inputKinds: 'pad', // controllers only: a phone never types or moves the mouse here
+      inputKinds: 'pad', // controllers and taps only: a phone never types or moves the mouse here
+      hidePointer: true, // no Windows pointer in the picture: a phone has no use for one
       quality,
       fps: body.fps,
       priority: body.priority,

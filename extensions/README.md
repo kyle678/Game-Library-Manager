@@ -1289,9 +1289,9 @@ the stream window (see the Streaming notes below).*
     anything else (there is no desktop streaming: see **Games only**). The
     host launches it with `ctx.games.launch(id, { noElevation: true })` (no
     admin prompt nobody could answer) unless it's already running, then
-    opens a hidden window (`capture.html`) that captures the main display and
-    the PC's sound (Windows loopback) with `getUserMedia` and a
-    `desktopCapturer` source, and sends them over WebRTC. The client shows them
+    opens a hidden window (`capture.html`) that captures the main display
+    with `getUserMedia` and a `desktopCapturer` source, adds the game's own
+    sound (see **Games only**), and sends them over WebRTC. The client shows them
     in its own window (`player.html`). One stream per host and per client.
   - WebRTC signaling (offer, answer, ICE candidates) and the host's encoder
     stats travel over the paired, encrypted connection; the media goes
@@ -1346,8 +1346,9 @@ the stream window (see the Streaming notes below).*
   - **Sound**: Opus in stereo at up to 128 kbit/s with in-band error
     correction (`stereo`, `sprop-stereo`, `maxaveragebitrate`, `useinbandfec`
     in both offer and answer); WebRTC's default is mono, tuned for speech.
-    Windows loopback capture comes without echo cancellation, gain control or
-    noise suppression (checked and logged). The overlay shows the codec,
+    A game's sound arrives as raw samples (no echo cancellation, gain control
+    or noise suppression to begin with); Remote Desktop's Windows loopback
+    capture comes without them too (checked and logged). The overlay shows the codec,
     channels, bitrate and buffer.
   - Latency: the client asks for no playout delay (`playoutDelayHint = 0`),
     the host offers the `playout-delay` RTP header extension (measured on one
@@ -1393,8 +1394,14 @@ the stream window (see the Streaming notes below).*
   - *Added for Phone Streaming (not used by this extension):* the event
     `{ t: 'front' }` (helper command `front`) brings a game that's behind
     something back to the front without clicking, and `HostSession`'s
-    `inputKinds: 'pad'` keeps only controller events from a client. Changing
-    the helper's source rebuilds it once on the next stream.
+    `inputKinds: 'pad'` keeps only controller events (and taps) from a
+    client. *0.6.4:* the event `{ t: 'tap', x, y }` (0-65535 across the
+    streamed display; helper command `t`) is a left click there, only inside
+    the game's window in front and only on one of the game's own windows
+    (anything else is ignored), and `HostSession`'s `hidePointer` (helper
+    command `p 0`, before `f`) keeps every Windows pointer blank for the whole
+    stream, restored when it ends; the capture waits until they're blank.
+    Changing the helper's source rebuilds it once on the next stream.
   - Clicking the picture takes control: the mouse is locked to the window
     (`requestPointerLock` with `unadjustedMovement`, so the host's own mouse
     settings apply once; moves are read from `pointerrawupdate`, as the mouse
@@ -1492,8 +1499,17 @@ the stream window (see the Streaming notes below).*
     stream ends ("*Game* was closed"). A game that doesn't start within 3
     minutes ends it too. A game whose folder is too broad to tell apart
     (the same check as for closing) can't be streamed.
-  - Sound is the whole PC's (Windows loopback): while the game is in front,
-    other programs' sounds on the host are heard too.
+  - *0.6.4:* only the game's own sound. The helper's `audio <folder>` mode
+    (`GameAudio` in `input.js`) records with Windows' process loopback
+    (`ActivateAudioInterfaceAsync` on `VAD\Process_Loopback`, Windows 10 2004
+    and later) each program from the game's folder that no other program from
+    it started (a launcher, or a game Steam started), together with the
+    programs it starts; they're mixed into 48 kHz 16-bit stereo, 10 ms at a
+    time with silence in between, and passed to the capture window, which
+    turns them into a track (`MediaStreamTrackGenerator` with `AudioData`).
+    Programs are looked for every second. If Windows can't record a program,
+    its sound is left out and the client is told; the PC's sound is never
+    sent instead. Silenced with the picture while the game isn't in front.
 - **Closing a game no one watches**: when a game's stream ends because the
   client stopped watching or the connection was lost (not when it's stopped
   on the host), the host waits 10 minutes. If the game isn't streamed again
@@ -1617,9 +1633,17 @@ landscape, screen kept on, the stream menu, the controller in the library).*
   ICE names are replaced with the address the phone reached the PC on, since
   phones can't always look those up. Game Streaming and Phone Streaming each
   have their own `HostSession`, so a PC could stream to both at once.
-- **Controller only**: `HostSession` gets `inputKinds: 'pad'`, which drops
-  keyboard and mouse events from the phone on the host (only `g`, `gx`, `r`
-  and `front` pass). The input helper's games-only rules apply as in Game
+- **Controller and taps only**: `HostSession` gets `inputKinds: 'pad'`, which
+  drops keyboard and mouse events from the phone on the host (only `g`, `gx`,
+  `r`, `front` and `tap` pass). *0.3.2:* a short tap on the picture (under
+  12 px of movement, under half a second) sends `{ t: 'tap', x, y }`, a click
+  there on the PC for what a controller can't press, such as a launcher's
+  Play button; the PC clicks only on the game's own window in front.
+- **No pointer in the picture** (0.3.2): `HostSession` gets `hidePointer:
+  true`, so every Windows pointer on the PC stays blank while a phone
+  streams (back when it ends), and the capture never pictures one, not even
+  the stand-in arrow it draws when a game hides the pointer. Someone at the
+  PC meanwhile has no visible pointer either. The input helper's games-only rules apply as in Game
   Streaming: input only while the game is in front, the Guide (PS) button
   never sent, the picture hidden while something else is in front. Tapping
   "the game isn't in front" sends `{ t: 'front' }`, which brings the game

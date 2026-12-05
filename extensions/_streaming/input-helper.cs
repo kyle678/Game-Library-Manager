@@ -19,6 +19,12 @@
 //   gx <pad 0-3>                      unplug that virtual controller
 //   front                             bring the game back to the front if it's behind
 //                                     something (as a click does, without clicking)
+//   t <x 0-65535> <y 0-65535>         a tap (Phone Streaming): with a game set, a left click
+//                                     there, only if that point is on the game's own window in
+//                                     front (see Tap)
+//   p 0                               before "f": keep every Windows pointer blank for the whole
+//                                     stream, so the capture never draws one (Phone Streaming);
+//                                     prints "pointer-hidden" once done
 //   f <folder>                        the game's folder: from then on, input only while the
 //                                     game is in front, never keys that leave it, no absolute
 //                                     moves, the pointer kept inside the game's window and
@@ -35,6 +41,10 @@
 // process exits.
 //
 // cursor: reads "h 1" / "h 0" and hides or shows this PC's pointer (see CursorMode).
+//
+// audio <folder>: the sound of the programs running from <folder> only (and of
+// the programs they start), as raw 48 kHz 16-bit stereo on stdout, without
+// break; silence when they play nothing. Text notes go to stderr (see AudioMode).
 //
 // close <folder> <grace seconds>: asks every process running from <folder> to
 // close (like clicking its X), waits up to <grace> seconds, then ends the ones
@@ -271,6 +281,10 @@ static class GlmStreamInput {
     if (gameDir == null) return true;
     POINT p;
     if (!GetCursorPos(out p)) return false;
+    return GameWindowAt(p);
+  }
+
+  static bool GameWindowAt(POINT p) {
     IntPtr h = WindowFromPoint(p);
     if (h == IntPtr.Zero) return false;
     IntPtr root = GetAncestor(h, 2); // GA_ROOT
@@ -339,6 +353,29 @@ static class GlmStreamInput {
     int ax = (int)Math.Round((px - vx) * 65535.0 / (vw - 1));
     int ay = (int)Math.Round((py - vy) * 65535.0 / (vh - 1));
     Mouse(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
+  }
+
+  /**
+   * A tap on the phone's picture: a left click at that point of the streamed
+   * display, only inside the game's window in front and only on one of the
+   * game's own windows there. Anything else is ignored.
+   */
+  static void Tap(int x, int y) {
+    if (!haveDisplay || gameDir == null) return;
+    var pt = new POINT {
+      x = (int)Math.Round(dispLeft + (x / 65535.0) * (dispWidth - 1)),
+      y = (int)Math.Round(dispTop + (y / 65535.0) * (dispHeight - 1)),
+    };
+    RECT r = AllowedRect();
+    if (pt.x < r.left || pt.x >= r.right || pt.y < r.top || pt.y >= r.bottom) return;
+    if (!GameWindowAt(pt)) return;
+    KeepOnDisplay();
+    Absolute(x, y);
+    Thread.Sleep(30); // let the window see the pointer arrive (hover) before the click
+    if (!PointerOnGame()) return;
+    Button(0, true);
+    Thread.Sleep(40);
+    Button(0, false);
   }
 
   static void ReleaseAll() {
@@ -624,6 +661,19 @@ static class GlmStreamInput {
         if (h != 0) Mouse(0, 0, unchecked((uint)h), MOUSEEVENTF_HWHEEL);
         break;
       }
+      case "t":
+        if (gameDir == null) break;
+        if (InputAllowed()) Tap(Int(p, 1, 0, 65535), Int(p, 2, 0, 65535));
+        else FocusGame(); // as a click while the game is behind something
+        break;
+      case "p":
+        if (gameDir == null && !pointerHidden) {
+          pointerHidden = true;
+          BlankCursors();
+          Console.WriteLine("pointer-hidden");
+          Console.Out.Flush();
+        }
+        break;
       case "r": ReleaseAll(); NeutralPads(); LetGo(); break;
       case "front": if (gameDir != null && !gameFront) FocusGame(); break;
       case "g":
@@ -736,7 +786,12 @@ static class GlmStreamInput {
   static IntPtr standardArrow;
   static bool arrowBlank, arrowGuardStopped;
 
+  // Phone Streaming ("p 0"): every pointer stays blank for the whole stream
+  // instead, so there's no moment for the capture to picture one.
+  static bool pointerHidden;
+
   static void StartArrowGuard() {
+    if (pointerHidden) return;
     standardArrow = LoadCursor(IntPtr.Zero, new IntPtr(OCR_NORMAL)); // the same handle whether blank or not
     if (standardArrow == IntPtr.Zero) return;
     RestoreCursors(); // an earlier run may have been killed while the arrow was blank
@@ -779,6 +834,269 @@ static class GlmStreamInput {
     }
   }
 
+  // ---------- the game's own sound (host) ----------
+  // "audio <folder>": Windows' process loopback (Windows 10 2004 and later)
+  // records what one program and the programs it started play, and nothing
+  // else. Each program running from the game's folder that wasn't started by
+  // another of them (a launcher, or the game started by Steam) gets its own
+  // recording; they're mixed and written to stdout as 48 kHz 16-bit stereo,
+  // 10 ms at a time, with silence while nothing plays. Programs are looked for
+  // every second. If Windows can't record a program's sound, it isn't sent:
+  // never the whole PC's sound instead.
+  [ComImport, Guid("41D949AB-9862-444A-80F6-C261334DA5EB"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IActivateAudioInterfaceCompletionHandler { void ActivateCompleted(IActivateAudioInterfaceAsyncOperation op); }
+  [ComImport, Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IActivateAudioInterfaceAsyncOperation { void GetActivateResult(out int hr, [MarshalAs(UnmanagedType.IUnknown)] out object iface); }
+  [ComImport, Guid("94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IAgileObject { }
+  [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IAudioClient {
+    [PreserveSig] int Initialize(int shareMode, int streamFlags, long bufferDuration, long periodicity, IntPtr format, IntPtr sessionGuid);
+    [PreserveSig] int GetBufferSize(out uint frames);
+    [PreserveSig] int GetStreamLatency(out long latency);
+    [PreserveSig] int GetCurrentPadding(out uint padding);
+    [PreserveSig] int IsFormatSupported(int shareMode, IntPtr format, IntPtr closest);
+    [PreserveSig] int GetMixFormat(out IntPtr format);
+    [PreserveSig] int GetDevicePeriod(out long def, out long min);
+    [PreserveSig] int Start();
+    [PreserveSig] int Stop();
+    [PreserveSig] int Reset();
+    [PreserveSig] int SetEventHandle(IntPtr handle);
+    [PreserveSig] int GetService([MarshalAs(UnmanagedType.LPStruct)] Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object service);
+  }
+  [ComImport, Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IAudioCaptureClient {
+    [PreserveSig] int GetBuffer(out IntPtr data, out uint frames, out uint flags, out ulong devicePosition, out ulong qpcPosition);
+    [PreserveSig] int ReleaseBuffer(uint frames);
+    [PreserveSig] int GetNextPacketSize(out uint frames);
+  }
+  [DllImport("Mmdevapi.dll", ExactSpelling = true, PreserveSig = false)]
+  static extern void ActivateAudioInterfaceAsync([MarshalAs(UnmanagedType.LPWStr)] string path, [MarshalAs(UnmanagedType.LPStruct)] Guid riid,
+    IntPtr activationParams, IActivateAudioInterfaceCompletionHandler handler, out IActivateAudioInterfaceAsyncOperation operation);
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct PROCESSENTRY32 {
+    public uint dwSize; public uint cntUsage; public uint th32ProcessID; public IntPtr th32DefaultHeapID; public uint th32ModuleID;
+    public uint cntThreads; public uint th32ParentProcessID; public int pcPriClassBase; public uint dwFlags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;
+  }
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32FirstW")] static extern bool Process32First(IntPtr snap, ref PROCESSENTRY32 e);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32NextW")] static extern bool Process32Next(IntPtr snap, ref PROCESSENTRY32 e);
+
+  class ActivationDone : IActivateAudioInterfaceCompletionHandler, IAgileObject {
+    public readonly ManualResetEvent done = new ManualResetEvent(false);
+    public void ActivateCompleted(IActivateAudioInterfaceAsyncOperation op) { done.Set(); }
+  }
+
+  const int AUDIO_RATE = 48000, AUDIO_BLOCK = 480; // 10 ms
+
+  /** One program's recording, waiting to be mixed. */
+  class AudioSource {
+    public int pid;
+    public volatile bool stop, done;
+    readonly short[] ring = new short[AUDIO_RATE * 2]; // 1 s of stereo
+    int start, count; // in samples (two per frame)
+    bool primed;
+
+    public void Write(short[] samples, int n) {
+      lock (ring) {
+        for (int i = 0; i < n; i++) {
+          if (count == ring.Length) { start = (start + 1) % ring.Length; count--; }
+          ring[(start + count) % ring.Length] = samples[i];
+          count++;
+        }
+        // Never more than 100 ms behind: drop the oldest (down to 40 ms).
+        if (count > AUDIO_RATE / 10 * 2) {
+          int drop = count - AUDIO_RATE / 25 * 2;
+          start = (start + drop) % ring.Length;
+          count -= drop;
+        }
+      }
+    }
+
+    /** Adds the next block to mix, after 20 ms have gathered (again after running dry). */
+    public void MixInto(int[] mix) {
+      lock (ring) {
+        if (!primed) {
+          if (count < AUDIO_BLOCK * 2 * 2) return;
+          primed = true;
+        }
+        int n = Math.Min(count, mix.Length);
+        for (int i = 0; i < n; i++) mix[i] += ring[(start + i) % ring.Length];
+        start = (start + n) % ring.Length;
+        count -= n;
+        if (n < mix.Length) primed = false;
+      }
+    }
+  }
+
+  static void AudioNote(string text) {
+    try { Console.Error.WriteLine(text); Console.Error.Flush(); } catch { }
+  }
+
+  static IAudioClient ActivateLoopback(int pid) {
+    IntPtr activation = Marshal.AllocHGlobal(12);
+    IntPtr variant = Marshal.AllocHGlobal(24);
+    try {
+      Marshal.WriteInt32(activation, 0, 1);   // AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
+      Marshal.WriteInt32(activation, 4, pid); // TargetProcessId
+      Marshal.WriteInt32(activation, 8, 0);   // PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE
+      for (int i = 0; i < 24; i++) Marshal.WriteByte(variant, i, 0);
+      Marshal.WriteInt16(variant, 0, 65);     // VT_BLOB
+      Marshal.WriteInt32(variant, 8, 12);     // cbSize
+      Marshal.WriteIntPtr(variant, IntPtr.Size == 8 ? 16 : 12, activation);
+      var handler = new ActivationDone();
+      IActivateAudioInterfaceAsyncOperation op;
+      ActivateAudioInterfaceAsync("VAD\\Process_Loopback", typeof(IAudioClient).GUID, variant, handler, out op);
+      if (!handler.done.WaitOne(5000)) throw new Exception("Windows didn't answer");
+      int hr;
+      object iface;
+      op.GetActivateResult(out hr, out iface);
+      if (hr < 0) throw new Exception("activation failed (0x" + hr.ToString("X8") + ")");
+      return (IAudioClient)iface;
+    } finally {
+      Marshal.FreeHGlobal(variant);
+      Marshal.FreeHGlobal(activation);
+    }
+  }
+
+  static void RecordProgram(AudioSource src) {
+    IntPtr format = Marshal.AllocHGlobal(18);
+    try {
+      IAudioClient client = ActivateLoopback(src.pid);
+      Marshal.WriteInt16(format, 0, 1);                  // WAVE_FORMAT_PCM
+      Marshal.WriteInt16(format, 2, 2);                  // stereo
+      Marshal.WriteInt32(format, 4, AUDIO_RATE);
+      Marshal.WriteInt32(format, 8, AUDIO_RATE * 4);     // bytes a second
+      Marshal.WriteInt16(format, 12, 4);                 // bytes a frame
+      Marshal.WriteInt16(format, 14, 16);                // bits a sample
+      Marshal.WriteInt16(format, 16, 0);
+      // Shared, loopback, event driven, 20 ms buffer.
+      int hr = client.Initialize(0, 0x00020000 | 0x00040000, 200000, 0, format, IntPtr.Zero);
+      if (hr < 0) throw new Exception("Initialize failed (0x" + hr.ToString("X8") + ")");
+      var ready = new AutoResetEvent(false);
+      client.SetEventHandle(ready.SafeWaitHandle.DangerousGetHandle());
+      object service;
+      hr = client.GetService(typeof(IAudioCaptureClient).GUID, out service);
+      if (hr < 0) throw new Exception("GetService failed (0x" + hr.ToString("X8") + ")");
+      var capture = (IAudioCaptureClient)service;
+      hr = client.Start();
+      if (hr < 0) throw new Exception("Start failed (0x" + hr.ToString("X8") + ")");
+      AudioNote("audio-on " + src.pid);
+      var samples = new short[AUDIO_RATE * 2];
+      while (!src.stop) {
+        ready.WaitOne(100);
+        uint frames;
+        while (capture.GetNextPacketSize(out frames) == 0 && frames > 0) {
+          IntPtr data;
+          uint flags;
+          ulong devicePosition, qpcPosition;
+          if (capture.GetBuffer(out data, out frames, out flags, out devicePosition, out qpcPosition) < 0) break;
+          int n = (int)Math.Min(frames * 2, (uint)samples.Length);
+          if ((flags & 2) != 0) Array.Clear(samples, 0, n); // AUDCLNT_BUFFERFLAGS_SILENT
+          else Marshal.Copy(data, samples, 0, n);
+          capture.ReleaseBuffer(frames);
+          src.Write(samples, n);
+        }
+      }
+      client.Stop();
+      Marshal.ReleaseComObject(capture);
+      Marshal.ReleaseComObject(client);
+    } catch (Exception e) {
+      AudioNote("audio-error " + src.pid + " " + e.Message);
+    } finally {
+      Marshal.FreeHGlobal(format);
+      src.done = true;
+    }
+  }
+
+  /** The game's programs not started by another of its programs (whose sound their recording already has). */
+  static List<int> GameRoots() {
+    var parent = new Dictionary<int, int>();
+    IntPtr snap = CreateToolhelp32Snapshot(0x2, 0); // TH32CS_SNAPPROCESS
+    if (snap == new IntPtr(-1)) return new List<int>();
+    try {
+      var e = new PROCESSENTRY32 { dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32)) };
+      for (bool ok = Process32First(snap, ref e); ok; ok = Process32Next(snap, ref e)) parent[(int)e.th32ProcessID] = (int)e.th32ParentProcessID;
+    } finally { CloseHandle(snap); }
+    int self = Process.GetCurrentProcess().Id;
+    var game = new HashSet<int>();
+    foreach (int pid in parent.Keys) if (pid != self && pid != 0 && IsGamePid(pid)) game.Add(pid);
+    var roots = new List<int>();
+    foreach (int pid in game) {
+      bool root = true;
+      int at = pid;
+      for (int depth = 0; depth < 64; depth++) {
+        int up;
+        if (!parent.TryGetValue(at, out up) || up == 0 || up == at) break;
+        if (game.Contains(up)) { root = false; break; }
+        at = up;
+      }
+      if (root) roots.Add(pid);
+    }
+    return roots;
+  }
+
+  static int AudioMode(string folder) {
+    gameDir = Path.GetFullPath(folder).TrimEnd('\\', '/').ToLowerInvariant() + "\\";
+    var output = Console.OpenStandardOutput();
+    var sources = new Dictionary<int, AudioSource>();
+    var mixing = new List<AudioSource>();
+    // The stream ended (stdin closed): stop.
+    new Thread(() => {
+      try { while (Console.In.ReadLine() != null) { } } catch { }
+      Environment.Exit(0);
+    }) { IsBackground = true }.Start();
+    // Look for the game's programs every second.
+    new Thread(() => {
+      while (true) {
+        try {
+          var roots = GameRoots();
+          lock (mixing) {
+            foreach (int pid in roots) {
+              if (sources.ContainsKey(pid)) continue; // one try per program
+              var src = new AudioSource { pid = pid };
+              sources[pid] = src;
+              mixing.Add(src);
+              new Thread(() => RecordProgram(src)) { IsBackground = true }.Start();
+            }
+            var alive = new HashSet<int>(roots);
+            foreach (var src in mixing) if (!alive.Contains(src.pid)) src.stop = true; // closed, or now started by another
+            mixing.RemoveAll(src => src.done);
+          }
+        } catch (Exception e) { AudioNote("audio-error 0 " + e.Message); }
+        Thread.Sleep(1000);
+      }
+    }) { IsBackground = true }.Start();
+    // Mix and write 10 ms at a time, on the clock.
+    var mix = new int[AUDIO_BLOCK * 2];
+    var bytes = new byte[AUDIO_BLOCK * 4];
+    var clock = Stopwatch.StartNew();
+    long sent = 0;
+    try {
+      while (true) {
+        long due = clock.ElapsedTicks * AUDIO_RATE / Stopwatch.Frequency;
+        if (due - sent > AUDIO_RATE / 5) sent = due - AUDIO_BLOCK; // far behind (the PC was busy): skip ahead
+        while (sent + AUDIO_BLOCK <= due) {
+          Array.Clear(mix, 0, mix.Length);
+          lock (mixing) foreach (var src in mixing) src.MixInto(mix);
+          for (int i = 0; i < mix.Length; i++) {
+            int v = Math.Max(-32768, Math.Min(32767, mix[i]));
+            bytes[i * 2] = (byte)v;
+            bytes[i * 2 + 1] = (byte)(v >> 8);
+          }
+          output.Write(bytes, 0, bytes.Length);
+          sent += AUDIO_BLOCK;
+        }
+        output.Flush();
+        Thread.Sleep(5);
+      }
+    } catch (IOException) {
+      return 0; // the stream ended
+    }
+  }
+
   static int CursorMode() {
     RestoreCursors();
     Console.WriteLine("ready");
@@ -804,6 +1122,7 @@ static class GlmStreamInput {
       return Close(args[1], Math.Max(0, Math.Min(120, grace)));
     }
     if (args.Length >= 1 && args[0] == "cursor") return CursorMode();
+    if (args.Length >= 2 && args[0] == "audio") return AudioMode(args[1]);
     if (args.Length >= 1 && args[0] == "idle") {
       var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
       if (!GetLastInputInfo(ref info)) return 1;
@@ -821,6 +1140,7 @@ static class GlmStreamInput {
       ReleaseAll(); // the stream ended: never leave a key held down
       LetGo();
       StopArrowGuard(); // the standard arrow back as it was
+      if (pointerHidden) RestoreCursors(); // and every pointer, after a phone stream
       for (int i = 0; i < 4; i++) Unplug(i);
       if (bus != IntPtr.Zero) CloseHandle(bus);
     }
