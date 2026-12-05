@@ -1535,3 +1535,58 @@ game, and Disconnect ends the sharing.*
 - Limits as for Game Streaming's input: programs running as administrator and
   UAC prompts don't react, and Ctrl+Alt+Del can't be sent. No clipboard or
   file transfer, no choosing a display during a stream.
+
+### `phone-streaming/`: Phone Streaming
+
+Play games from this PC in a phone's web browser, with a controller paired to
+the phone. Nothing to install on the phone: the PC serves a small web app over
+HTTPS on the home network. *Version 0.1.0: the server, pairing and the library.
+Streaming and the controller come in 0.2.0.*
+
+- **Off by default.** Settings → Extensions → Phone Streaming: **Let phones on
+  my home network play games from this PC**, the name phones see, the port
+  (TCP 47730 by default), the address with a QR code (`qr.js`, a small
+  encoder with no packages), **Pair a phone…** and the paired phones with
+  **Remove**.
+- **HTTPS with its own certificate** (`cert.js`): browsers only give the
+  Gamepad API and Screen Wake Lock to secure pages. An EC P-256 key and a
+  self-signed X.509 certificate written out with Node's `crypto`. It names this
+  PC's private IPv4 addresses, `<hostname>.local` and `localhost`, is valid for
+  800 days (Apple refuses more than 825), and is made again 30 days before it
+  runs out or when the PC has a new address (checked every minute; the server
+  switches with `setSecureContext`). It's kept in `ctx.dataPath\tls.json`, with
+  the private key sealed with DPAPI. The phone warns once per certificate; the
+  Settings section shows the SHA-256 fingerprint to compare.
+- **Home network only**: connections from addresses that aren't private
+  (`_streaming/network.js`'s `isPrivateAddress`) are dropped before TLS, so a
+  VPN such as Tailscale (100.64/10) can't reach it either. Nothing is opened on
+  the router.
+- **Pairing**: a 6-digit PIN shown in Settings, single use, 2 minutes, 3 tries;
+  5 wrong PINs from one address block it for 10 minutes. The phone then gets a
+  256-bit token in a cookie (`HttpOnly; Secure; SameSite=Strict`, 10 years);
+  the PC keeps only its SHA-256 in storage (`devices`). Everything except the
+  page's files, `GET /api/me` and `POST /api/pair` needs a paired phone.
+  Removing a phone in Settings tells its open page, which goes back to pairing.
+- **Requests from other sites**: every API write needs the header
+  `X-GLM-Phone: 1` (which needs a CORS preflight the server never allows) and,
+  when the browser sends one, a matching `Origin`. Pages get a strict CSP
+  (`'self'` only), `nosniff`, `no-referrer` and `frame-ancestors 'none'`.
+- **API** (`main.js` routes, `server.js` serving): `GET /api/me`,
+  `POST /api/pair { pin, name }`, `POST /api/unpair`, `GET /api/library`
+  (installed games that aren't hidden: id, name, favorite, playing,
+  lastPlayed, playtimeMs, launchable), `GET /api/cover?id=&kind=cover|hero`
+  (from `ctx.games.image`), and events: `POST /api/connect` → `{ cid }`, then
+  `GET /api/events?cid=&after=<seq>`, a long poll answered within 25 seconds,
+  with numbered events so a lost answer is sent again. A page that hasn't
+  polled for 20 seconds counts as gone. Events: `library-changed` (scans,
+  favorites, hidden games, a game starting or closing) and `revoked`.
+  Long polling instead of a WebSocket because Safari has refused WebSockets
+  to a self-signed certificate even after its warning was accepted.
+- **The phone page** (`web/`): pairing (the name is guessed from the browser),
+  then the library as cover tiles with search and sort (recent, A–Z, most
+  played) and a sheet per game.
+- Tested in 0.1.0 with an isolated copy of the app and a phone-sized Electron
+  window that trusts only the test certificate: pairing, wrong PINs, the
+  lockout, other-site requests refused, forged cookies, covers, live library
+  updates, removing a phone, port changes, turning it off, and a non-private
+  address being dropped. Not yet tested on a real phone.

@@ -1,0 +1,152 @@
+/* Phone Streaming: the Settings section. Classes start with ps-. */
+
+.ps-subheading {
+  margin: 14px 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.ps-fields {
+  display: flex;
+  gap: 10px;
+  margin: 8px 0;
+}
+
+.ps-field {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.ps-field-port {
+  flex: 0 0 110px;
+}
+
+.ps-field input,
+.ps-url-select {
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 0;
+  outline: none;
+}
+
+.ps-field input:focus {
+  border-color: var(--accent);
+}
+
+.ps-address {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  margin: 10px 0;
+}
+
+.ps-qr {
+  flex: none;
+  width: 164px;
+  height: 164px;
+  background: #fff;
+}
+
+.ps-qr svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ps-address-text {
+  min-width: 0;
+}
+
+.ps-address-text .ps-subheading {
+  margin-top: 0;
+}
+
+.ps-url-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.ps-url {
+  padding: 4px 8px;
+  font-size: 14px;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  user-select: all;
+}
+
+.ps-fingerprint {
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.ps-pairing {
+  margin: 10px 0;
+}
+
+.ps-pin {
+  margin: 6px 0;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ps-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  background: var(--bg-tertiary);
+}
+
+.ps-row + .ps-row {
+  margin-top: 4px;
+}
+
+.ps-row-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ps-row-name {
+  overflow: hidden;
+  font-size: 14px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-row-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ps-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  vertical-align: 1px;
+  background: #4caf50;
+  border-radius: 50%;
+}
+
+.ps-confirm {
+  max-width: 440px;
+}

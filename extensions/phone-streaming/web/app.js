@@ -1,0 +1,329 @@
+// ===================================
+// Phone Streaming: the phone's web app. Pairs with the PC (PIN), browses its
+// library, and listens for changes over a long poll (/api/events).
+// Served by the PC (main.js / server.js) over HTTPS on the home network.
+// ===================================
+(() => {
+  const $ = id => document.getElementById(id);
+  const views = ['loading', 'pairView', 'libraryView'];
+  let library = [];
+  let hostName = '';
+  let current = null; // the game in the sheet
+  let conn = null;    // { cid, after, stopped }
+  let reloadTimer = null;
+
+  // ---------- API ----------
+
+  class ApiError extends Error {
+    constructor(status, message) {
+      super(message);
+      this.status = status;
+    }
+  }
+
+  async function api(method, url, body, { signal } = {}) {
+    let res;
+    try {
+      res = await fetch(url, {
+        method,
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal,
+        headers: method === 'GET' ? {} : { 'Content-Type': 'application/json', 'X-GLM-Phone': '1' },
+        body: method === 'GET' ? undefined : JSON.stringify(body || {}),
+      });
+    } catch (err) {
+      if (err.name === 'AbortError') throw err;
+      throw new ApiError(0, "Can't reach the PC. Is it on, with the app open and Phone Streaming on?");
+    }
+    let data = null;
+    try { data = await res.json(); } catch { data = null; }
+    if (!res.ok) {
+      if (res.status === 401) showPairing();
+      throw new ApiError(res.status, (data && data.error) || `The PC answered ${res.status}`);
+    }
+    return data;
+  }
+
+  // ---------- views ----------
+
+  function show(id) {
+    for (const v of views) $(v).hidden = v !== id;
+  }
+
+  let toastTimer = null;
+  function toast(text, ms = 3500) {
+    const el = $('toast');
+    el.textContent = text;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+  }
+
+  function guessDeviceName() {
+    const ua = navigator.userAgent;
+    if (/iPhone/.test(ua)) return 'iPhone';
+    if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'iPad';
+    const m = /Android [\d.]+; ([^;)]+?)(?: Build|\))/.exec(ua);
+    if (m && m[1] && !/^K$/.test(m[1])) return m[1].trim().slice(0, 40);
+    if (/Android/.test(ua)) return 'Android phone';
+    return 'Phone';
+  }
+
+  function showPairing() {
+    stopEvents();
+    closeSheets();
+    show('pairView');
+    if (!$('deviceName').value) $('deviceName').value = localStorage.getItem('glm-phone-name') || guessDeviceName();
+    $('pin').focus();
+  }
+
+  async function pairSubmit(e) {
+    e.preventDefault();
+    const btn = $('pairBtn');
+    const err = $('pairError');
+    err.hidden = true;
+    btn.disabled = true;
+    try {
+      const name = $('deviceName').value.trim();
+      localStorage.setItem('glm-phone-name', name);
+      const result = await api('POST', '/api/pair', { pin: $('pin').value, name });
+      $('pin').value = '';
+      toast(`Paired with ${result.hostName}`);
+      await start();
+    } catch (ex) {
+      err.textContent = ex.message;
+      err.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // ---------- library ----------
+
+  async function loadLibrary() {
+    const data = await api('GET', '/api/library');
+    library = Array.isArray(data.games) ? data.games : [];
+    hostName = data.hostName || 'PC';
+    $('hostName').textContent = hostName;
+    document.title = `${hostName} · Games`;
+    renderGrid();
+  }
+
+  function sorted(list) {
+    const by = $('sort').value;
+    const name = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
+    const copy = list.slice();
+    if (by === 'name') return copy.sort(name);
+    if (by === 'playtime') return copy.sort((a, b) => (b.playtimeMs - a.playtimeMs) || name(a, b));
+    const t = g => (g.lastPlayed ? new Date(g.lastPlayed).getTime() || 0 : 0);
+    return copy.sort((a, b) => (b.playing - a.playing) || (t(b) - t(a)) || name(a, b));
+  }
+
+  function coverUrl(game, kind = 'cover') {
+    return `/api/cover?id=${encodeURIComponent(game.id)}&kind=${kind}`;
+  }
+
+  function renderGrid() {
+    const q = $('search').value.trim().toLowerCase();
+    const list = sorted(library.filter(g => !q || g.name.toLowerCase().includes(q)));
+    const grid = $('grid');
+    grid.textContent = '';
+    const note = $('libraryNote');
+    note.hidden = list.length > 0;
+    note.textContent = library.length ? 'No games match your search.' : `No games on ${hostName} yet. Add a library folder in the app on the PC.`;
+    for (const game of list) {
+      const tile = document.createElement('button');
+      tile.className = 'tile';
+      tile.setAttribute('role', 'listitem');
+      tile.dataset.id = game.id;
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.alt = '';
+      img.src = coverUrl(game);
+      img.addEventListener('error', () => { img.remove(); tile.classList.add('no-cover'); });
+      const label = document.createElement('span');
+      label.className = 'tile-name';
+      const text = document.createElement('span');
+      text.textContent = game.name;
+      label.append(text);
+      tile.append(img, label);
+      if (game.playing) {
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = 'Running';
+        tile.append(badge);
+      }
+      tile.addEventListener('click', () => openGame(game.id));
+      grid.append(tile);
+    }
+  }
+
+  function formatPlaytime(ms) {
+    const h = Math.floor(ms / 3600000);
+    const m = Math.round((ms % 3600000) / 60000);
+    if (!ms) return 'Not played yet';
+    return h ? `${h} h ${m} min played` : `${m} min played`;
+  }
+
+  function openGame(id) {
+    const game = library.find(g => g.id === id);
+    if (!game) return;
+    current = game;
+    $('sheetTitle').textContent = game.name;
+    const meta = [formatPlaytime(game.playtimeMs)];
+    if (game.playing) meta.unshift('Running on the PC');
+    $('sheetMeta').textContent = meta.join(' · ');
+    const hero = $('sheetHero');
+    hero.textContent = '';
+    const img = document.createElement('img');
+    img.alt = '';
+    img.src = coverUrl(game, 'hero');
+    img.addEventListener('error', () => { img.src = coverUrl(game); }, { once: true });
+    hero.append(img);
+    const note = $('sheetNote');
+    note.hidden = game.launchable;
+    note.textContent = game.launchable ? '' : 'The app on the PC doesn\'t know how to start this game yet.';
+    $('playBtn').disabled = !game.launchable;
+    $('sheet').hidden = false;
+  }
+
+  function play() {
+    if (!current) return;
+    toast('Streaming comes in the next version of Phone Streaming.');
+  }
+
+  function closeSheets() {
+    $('sheet').hidden = true;
+    $('menu').hidden = true;
+    current = null;
+  }
+
+  function openMenu() {
+    $('menuInfo').textContent = `Paired with ${hostName}.`;
+    $('menu').hidden = false;
+  }
+
+  async function unpair() {
+    if (!confirm(`Unpair this phone from ${hostName}? You'll need a new PIN to pair it again.`)) return;
+    try {
+      await api('POST', '/api/unpair');
+    } catch (err) {
+      toast(err.message);
+      return;
+    }
+    showPairing();
+  }
+
+  // ---------- events (long poll) ----------
+
+  function setConnected(ok) {
+    const dot = $('connState');
+    dot.classList.toggle('off', !ok);
+    dot.title = ok ? 'Connected' : 'Reconnecting…';
+  }
+
+  function stopEvents() {
+    if (conn) {
+      conn.stopped = true;
+      if (conn.abort) conn.abort.abort();
+    }
+    conn = null;
+  }
+
+  async function startEvents() {
+    stopEvents();
+    const me = { cid: null, after: 0, stopped: false, abort: null };
+    conn = me;
+    let delay = 1000;
+    while (!me.stopped) {
+      try {
+        if (!me.cid) {
+          me.cid = (await api('POST', '/api/connect')).cid;
+          me.after = 0;
+          setConnected(true);
+        }
+        me.abort = new AbortController();
+        const data = await api('GET', `/api/events?cid=${encodeURIComponent(me.cid)}&after=${me.after}`, null, { signal: me.abort.signal });
+        delay = 1000;
+        setConnected(true);
+        for (const ev of data.events || []) {
+          me.after = Math.max(me.after, ev.seq);
+          onEvent(ev.type, ev.payload);
+        }
+        if (data.closed) me.cid = null;
+      } catch (err) {
+        if (me.stopped) return;
+        if (err.status === 401) return;
+        if (err.status === 410) { me.cid = null; continue; }
+        if (err.name === 'AbortError') continue; // restarted on purpose
+        setConnected(false);
+        await new Promise(r => setTimeout(r, delay));
+        delay = Math.min(delay * 2, 10000);
+      }
+    }
+  }
+
+  function onEvent(type) {
+    if (type === 'library-changed') {
+      clearTimeout(reloadTimer);
+      reloadTimer = setTimeout(() => loadLibrary().catch(() => {}), 300);
+    } else if (type === 'revoked') {
+      toast('This phone was removed on the PC.');
+      showPairing();
+    }
+  }
+
+  // The browser pauses a page in the background: reconnect when it's back.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && conn) {
+      if (conn.abort) conn.abort.abort(); // a poll the browser froze: start over right away
+      loadLibrary().catch(() => {});
+    }
+  });
+
+  // ---------- start ----------
+
+  async function start() {
+    show('loading');
+    let me;
+    try {
+      me = await api('GET', '/api/me');
+    } catch (err) {
+      show('pairView');
+      $('pairError').textContent = err.message;
+      $('pairError').hidden = false;
+      return;
+    }
+    if (!me.paired) {
+      showPairing();
+      return;
+    }
+    show('libraryView');
+    $('hostName').textContent = me.hostName;
+    try {
+      await loadLibrary();
+    } catch (err) {
+      if (err.status !== 401) toast(err.message, 6000);
+      return;
+    }
+    startEvents();
+  }
+
+  $('pairForm').addEventListener('submit', pairSubmit);
+  $('search').addEventListener('input', renderGrid);
+  $('sort').addEventListener('change', () => {
+    localStorage.setItem('glm-phone-sort', $('sort').value);
+    renderGrid();
+  });
+  $('sort').value = localStorage.getItem('glm-phone-sort') || 'recent';
+  $('menuBtn').addEventListener('click', openMenu);
+  $('playBtn').addEventListener('click', play);
+  $('refreshBtn').addEventListener('click', () => { closeSheets(); loadLibrary().catch(err => toast(err.message)); });
+  $('unpairBtn').addEventListener('click', unpair);
+  for (const el of document.querySelectorAll('[data-close]')) el.addEventListener('click', closeSheets);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheets(); });
+
+  start();
+})();

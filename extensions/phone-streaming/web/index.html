@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0f1117">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Game Library</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div id="loading" class="view center"><div class="spinner"></div></div>
+
+  <section id="pairView" class="view center" hidden>
+    <form id="pairForm" class="card" autocomplete="off">
+      <h1>Pair this phone</h1>
+      <p class="muted">On the PC, open <strong>Settings → Extensions → Phone Streaming</strong>, choose <strong>Pair a phone</strong>, and type the PIN it shows.</p>
+      <label class="field">
+        <span>PIN</span>
+        <input id="pin" name="pin" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="one-time-code" required>
+      </label>
+      <label class="field">
+        <span>Name for this phone</span>
+        <input id="deviceName" name="deviceName" maxlength="40" required>
+      </label>
+      <p id="pairError" class="error" hidden></p>
+      <button type="submit" class="primary" id="pairBtn">Pair</button>
+    </form>
+  </section>
+
+  <section id="libraryView" class="view" hidden>
+    <header class="top">
+      <div class="title">
+        <h1 id="hostName">Library</h1>
+        <span id="connState" class="dot" title="Connected"></span>
+      </div>
+      <div class="tools">
+        <input id="search" type="search" placeholder="Search" enterkeyhint="search" autocomplete="off">
+        <select id="sort" aria-label="Sort">
+          <option value="recent">Recent</option>
+          <option value="name">A–Z</option>
+          <option value="playtime">Most played</option>
+        </select>
+        <button id="menuBtn" class="icon" aria-label="More">⋯</button>
+      </div>
+    </header>
+    <p id="libraryNote" class="muted note" hidden></p>
+    <div id="grid" class="grid" role="list"></div>
+  </section>
+
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-backdrop" data-close></div>
+    <div class="sheet-body" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+      <div class="sheet-hero" id="sheetHero"></div>
+      <div class="sheet-content">
+        <h2 id="sheetTitle"></h2>
+        <p id="sheetMeta" class="muted"></p>
+        <p id="sheetNote" class="muted" hidden></p>
+        <div class="row">
+          <button id="playBtn" class="primary">Play</button>
+          <button class="secondary" data-close>Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="menu" class="sheet" hidden>
+    <div class="sheet-backdrop" data-close></div>
+    <div class="sheet-body small" role="dialog" aria-modal="true" aria-label="More">
+      <div class="sheet-content">
+        <p id="menuInfo" class="muted"></p>
+        <button id="refreshBtn" class="secondary wide">Refresh the library</button>
+        <button id="unpairBtn" class="danger wide">Unpair this phone</button>
+        <button class="secondary wide" data-close>Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+</body>
+</html>
