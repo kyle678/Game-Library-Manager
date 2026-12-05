@@ -999,6 +999,8 @@ function pumpCoverQueue() {
         coverCache.set(game.id, cover);
         const card = cardElements.get(game.id);
         if (card && cover) applyCover(card, cover);
+        // The open panel's banner falls back to the cover, which wasn't loaded when it rendered.
+        if (cover && cover.kind === 'cover' && modalGameId === game.id) loadModalHeader(game);
       })
       .finally(() => {
         queuedCovers.delete(game.id);
