@@ -156,20 +156,34 @@ window.PhonePlayer = (deps) => {
     backBtn.hidden = true;
     soundBtn.hidden = true;
     statsEl.hidden = localStorage.getItem('glm-phone-stats') !== '1';
+    enterFullscreen(); // must happen during the Play tap
+    keepAwake();
+    picture = { ...deps.prefs() };
+    try {
+      const sound = JSON.parse(localStorage.getItem('glm-phone-sound') || '{}') || {};
+      if (Number.isFinite(sound.volume)) audio.volume = Math.max(0, Math.min(1, sound.volume));
+      audio.muted = sound.muted === true;
+    } catch { /* ignore */ }
+    if (window.firstPad()) startPadPolling();
     status(`Asking the PC to start ${g.name}…`);
     // Unlock playback while this tap counts as one (Safari needs it).
     video.play().catch(() => {});
     audio.play().catch(() => {});
     try {
+      // A launch can wait on the PC (a launcher updating, a message from Windows or the app).
+      const slow = setTimeout(() => {
+        if (active && !sessionId && !ended) status(`Still starting ${g.name}…
+If the PC shows a message, it needs an answer there.`);
+      }, 15000);
       const cid = await deps.cid();
-      const prefs = deps.prefs();
       const result = await deps.api('POST', '/api/stream/start', {
-        cid, gameId: g.id, quality: prefs.quality, fps: prefs.fps, priority: prefs.priority,
+        cid, gameId: g.id, quality: picture.quality, fps: picture.fps, priority: picture.priority,
       });
       if (!active) {
         deps.api('POST', '/api/stream/stop', { sessionId: result.sessionId }).catch(() => {});
         return;
       }
+      clearTimeout(slow);
       sessionId = result.sessionId;
       status('Connecting…');
       for (const [type, payload] of pending.splice(0)) await onEvent(type, payload);
@@ -198,6 +212,7 @@ window.PhonePlayer = (deps) => {
     statsEl.hidden = true;
     backBtn.hidden = false;
     closeMenu();
+    letSleep();
   }
 
   /** Leave the stream (the game keeps running unless closeGame). */
@@ -209,6 +224,8 @@ window.PhonePlayer = (deps) => {
     cleanup();
     closeMenu();
     status('');
+    letSleep();
+    exitFullscreen();
     deps.onExit();
   }
 
@@ -326,6 +343,10 @@ window.PhonePlayer = (deps) => {
     const visible = document.visibilityState === 'visible';
     const seen = new Set();
     let combo = false;
+    if (menuOpen) {
+      const gp = window.firstPad();
+      if (gp && visible) menuPad(nav.poll(gp, now));
+    }
     for (const gp of list) {
       if (gp.mapping !== 'standard') {
         if (!padSeen) hint('This controller isn\'t recognized by the browser as a standard controller, so it can\'t be used.', 8000);
@@ -358,6 +379,7 @@ window.PhonePlayer = (deps) => {
       else if (now - comboSince >= MENU_HOLD_MS) {
         comboSince = 0;
         openMenu();
+        if (!padSeen) padSeen = true;
       }
     } else if (!combo) comboSince = 0;
     for (const i of [...pads.keys()]) {
@@ -368,7 +390,7 @@ window.PhonePlayer = (deps) => {
   }
 
   function startPadPolling() {
-    if (!padTimer && !ended) padTimer = setInterval(pollPads, 8);
+    if (!padTimer && active && !ended) padTimer = setInterval(pollPads, 8);
   }
   function stopPadPolling() {
     clearInterval(padTimer);
@@ -378,34 +400,225 @@ window.PhonePlayer = (deps) => {
   }
   window.addEventListener('gamepadconnected', () => { if (active) startPadPolling(); });
 
-  // ---------- menu (basic; fuller in a later version) ----------
+  // ---------- menu ----------
+  //
+  // ☰ or Share + Options held for a second. Rows are tapped, or chosen with
+  // the d-pad / left stick (up and down), changed with left and right, pressed
+  // with Cross and closed with Circle or Options. The controller is resting on
+  // the PC meanwhile, and buttons still held when it closes stay out of the
+  // game until they're let go.
 
+  const QUALITY = [['auto', 'Automatic'], ['high', 'High (1080p)'], ['medium', 'Medium (720p)'], ['low', 'Low (540p)']];
+  const FPS = [[30, '30 fps'], [60, '60 fps'], [120, '120 fps']];
+  const PRIORITY = [['latency', 'Fast'], ['balanced', 'Balanced'], ['quality', 'Sharp']];
+  const nav = window.PadNav();
   let menuOpen = false;
+  let menuIndex = 0;
+  let stopArmedUntil = 0;
+  let picture = { quality: 'auto', fps: 60, priority: 'balanced' };
   const menuEl = $('streamMenu');
+  const menuBody = $('streamMenuBody');
+  // iPhones ignore audio.volume (only the phone's own buttons change it).
+  const volumeWorks = (() => { const a = document.createElement('audio'); a.volume = 0.5; return a.volume === 0.5; })();
+
+  const cycle = (list, value, dir) => list[(list.findIndex(([v]) => v === value) + dir + list.length) % list.length][0];
+  const label = (list, value) => (list.find(([v]) => v === value) || list[0])[1];
+
+  function sendPicture() {
+    if (sessionId) {
+      deps.api('POST', '/api/stream/quality', { sessionId, mode: picture.quality, fps: picture.fps, priority: picture.priority })
+        .catch(err => hint(`Could not change the picture: ${err.message}`));
+    }
+  }
+
+  function savePrefs(patch) {
+    try {
+      const p = JSON.parse(localStorage.getItem('glm-phone-sound') || '{}') || {};
+      localStorage.setItem('glm-phone-sound', JSON.stringify({ ...p, ...patch }));
+    } catch { /* private mode */ }
+  }
+
+  function rows() {
+    const list = [
+      { id: 'quality', text: 'Quality', value: label(QUALITY, picture.quality), change: (d) => { picture.quality = cycle(QUALITY, picture.quality, d); sendPicture(); } },
+      { id: 'fps', text: 'Frame rate', value: label(FPS, picture.fps), change: (d) => { picture.fps = cycle(FPS, picture.fps, d); sendPicture(); } },
+    ];
+    if (picture.quality === 'auto') {
+      list.push({ id: 'priority', text: 'Automatic aims for', value: label(PRIORITY, picture.priority), change: (d) => { picture.priority = cycle(PRIORITY, picture.priority, d); sendPicture(); } });
+    }
+    list.push({ id: 'save', text: 'Save as my defaults', action: () => { deps.savePicture(picture); hint('Saved: new streams start with these picture settings'); } });
+    if (volumeWorks) {
+      list.push({ id: 'volume', text: 'Volume', value: `${Math.round(audio.volume * 100)} %`, change: (d) => {
+        audio.volume = Math.max(0, Math.min(1, Math.round(audio.volume * 10 + d) / 10));
+        savePrefs({ volume: audio.volume });
+      } });
+    }
+    list.push({ id: 'mute', text: 'Sound', value: audio.muted ? 'Off' : 'On', change: () => { audio.muted = !audio.muted; savePrefs({ muted: audio.muted }); } });
+    list.push({ id: 'stats', text: 'Stats', value: statsEl.hidden ? 'Hidden' : 'Shown', change: toggleStats });
+    if (fullscreenSupported()) {
+      list.push({ id: 'fullscreen', text: 'Full screen', value: isFullscreen() ? 'On' : 'Off', change: () => (isFullscreen() ? exitFullscreen() : enterFullscreen()) });
+    }
+    list.push({ id: 'disconnect', text: 'Disconnect', note: 'The game keeps running on the PC', action: () => leave() });
+    if (!ended) {
+      list.push({
+        id: 'stop',
+        text: Date.now() < stopArmedUntil ? 'Press again to stop the game' : 'Stop the game',
+        note: 'Closes it on the PC: unsaved progress may be lost',
+        danger: true,
+        action: () => {
+          if (Date.now() < stopArmedUntil) leave({ closeGame: true });
+          else {
+            stopArmedUntil = Date.now() + 4000;
+            setTimeout(renderMenu, 4100);
+          }
+        },
+      });
+    }
+    list.push({ id: 'close', text: 'Back to the game', primary: true, action: closeMenu });
+    return list;
+  }
+
+  function renderMenu() {
+    if (!menuOpen) return;
+    const list = rows();
+    menuIndex = Math.max(0, Math.min(list.length - 1, menuIndex));
+    menuBody.textContent = '';
+    const title = document.createElement('div');
+    title.className = 'menu-title';
+    title.textContent = game ? game.name : '';
+    menuBody.append(title);
+    list.forEach((row, i) => {
+      const el = document.createElement('div');
+      el.className = `menu-row${i === menuIndex ? ' selected' : ''}${row.danger ? ' menu-danger' : ''}${row.primary ? ' menu-primary' : ''}`;
+      el.dataset.i = String(i);
+      const text = document.createElement('div');
+      text.className = 'menu-text';
+      text.textContent = row.text;
+      if (row.note) {
+        const note = document.createElement('small');
+        note.textContent = row.note;
+        text.append(note);
+      }
+      el.append(text);
+      if (row.change) {
+        const choice = document.createElement('div');
+        choice.className = 'menu-choice';
+        const prev = document.createElement('button');
+        prev.textContent = '‹';
+        prev.dataset.dir = '-1';
+        const value = document.createElement('span');
+        value.textContent = row.value;
+        const next = document.createElement('button');
+        next.textContent = '›';
+        next.dataset.dir = '1';
+        choice.append(prev, value, next);
+        el.append(choice);
+      }
+      menuBody.append(el);
+    });
+    const hintEl2 = document.createElement('div');
+    hintEl2.className = 'menu-help';
+    hintEl2.textContent = 'Controller: ↑↓ choose · ←→ change · ✕ select · ○ back';
+    menuBody.append(hintEl2);
+    const sel = menuBody.querySelector('.menu-row.selected');
+    if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: 'nearest' });
+  }
+
+  function activate(i, dir = 1) {
+    const row = rows()[i];
+    if (!row) return;
+    menuIndex = i;
+    if (row.change) row.change(dir);
+    else if (row.action) row.action();
+    renderMenu();
+  }
+
+  menuBody.addEventListener('click', (e) => {
+    const rowEl = e.target.closest('.menu-row');
+    if (!rowEl) return;
+    const btn = e.target.closest('button[data-dir]');
+    activate(Number(rowEl.dataset.i), btn ? Number(btn.dataset.dir) : 1);
+  });
+  menuEl.addEventListener('click', (e) => { if (e.target === menuEl) closeMenu(); });
+
+  /** Controller presses while the menu is open. */
+  function menuPad(p) {
+    const count = rows().length;
+    if (p.up) menuIndex = (menuIndex - 1 + count) % count;
+    if (p.down) menuIndex = (menuIndex + 1) % count;
+    if (p.up || p.down) renderMenu();
+    const row = rows()[menuIndex];
+    if ((p.left || p.right) && row && row.change) activate(menuIndex, p.left ? -1 : 1);
+    if (p.a) activate(menuIndex, 1);
+    if (p.b || p.start) closeMenu();
+  }
+
   function openMenu() {
+    if (menuOpen) return;
     menuOpen = true;
+    menuIndex = rows().length - 1; // "Back to the game"
     menuEl.hidden = false;
-    $('menuStop').disabled = ended;
-    $('menuStats').textContent = statsEl.hidden ? 'Show stats' : 'Hide stats';
+    nav.reset(window.firstPad()); // the buttons that opened it don't count
+    renderMenu();
   }
   function closeMenu() {
     if (!menuOpen) return;
     menuOpen = false;
     menuEl.hidden = true;
+    stopArmedUntil = 0;
     noteHeld = true;
   }
   $('streamMenuBtn').addEventListener('click', () => (menuOpen ? closeMenu() : openMenu()));
-  $('menuClose').addEventListener('click', closeMenu);
-  $('menuStats').addEventListener('click', () => { toggleStats(); closeMenu(); });
-  $('menuDisconnect').addEventListener('click', () => leave());
-  $('menuStop').addEventListener('click', () => {
-    if (confirm(`Close ${game ? game.name : 'the game'} on the PC? Unsaved progress may be lost.`)) leave({ closeGame: true });
-  });
+
+  // ---------- full screen, landscape, screen kept on ----------
+  //
+  // Android: the page goes full screen and turns to landscape when the stream
+  // starts (it has to be asked during the Play tap). iPhone: Safari only
+  // lets a page fill the screen from the home screen (Add to Home Screen),
+  // so it shows "turn your phone sideways" instead. The screen is kept on
+  // (Screen Wake Lock, iOS 16.4 and later) while a stream is open.
+
+  const root = document.documentElement;
+  const fullscreenSupported = () => Boolean(root.requestFullscreen || root.webkitRequestFullscreen);
+  const isFullscreen = () => Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+
+  function enterFullscreen() {
+    try {
+      const req = root.requestFullscreen ? root.requestFullscreen({ navigationUI: 'hide' }) : root.webkitRequestFullscreen();
+      Promise.resolve(req).then(() => {
+        if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {});
+      }).catch(() => {});
+    } catch { /* not allowed here */ }
+  }
+  function exitFullscreen() {
+    if (!isFullscreen()) return;
+    if (screen.orientation && screen.orientation.unlock) { try { screen.orientation.unlock(); } catch { /* ignore */ } }
+    (document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen && document.webkitExitFullscreen());
+  }
+  document.addEventListener('fullscreenchange', () => renderMenu());
+
+  let wakeLock = null;
+  async function keepAwake() {
+    if (!active || wakeLock || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+    try {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } catch { wakeLock = null; }
+  }
+  function letSleep() {
+    if (wakeLock) wakeLock.release().catch(() => {});
+    wakeLock = null;
+  }
+  // The lock is dropped when the page is hidden: take it again when it's back.
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
 
   return {
     start,
     onEvent,
     isActive: () => active,
+    /** Over, showing why (the controller can then go back to the library). */
+    isEnded: () => active && ended,
+    back: () => leave(),
     /** The page lost its connection to the PC (the PC ends the stream too). */
     lost: (reason) => { if (active && !ended) end(reason); },
   };

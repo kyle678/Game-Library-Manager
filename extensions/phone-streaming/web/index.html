@@ -10,6 +10,9 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Game Library</title>
   <link rel="stylesheet" href="/app.css">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <script src="/padnav.js" defer></script>
   <script src="/player.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
@@ -62,13 +65,9 @@
     <button id="streamMenuBtn" class="stream-menu-btn" aria-label="Menu">☰</button>
     <pre id="stats" class="stats" hidden></pre>
     <div id="hint" class="hint" hidden></div>
+    <div class="rotate-hint">Turn your phone sideways</div>
     <div id="streamMenu" class="stream-menu" hidden>
-      <div class="stream-menu-body">
-        <button id="menuStats" class="secondary wide">Show stats</button>
-        <button id="menuDisconnect" class="secondary wide">Disconnect (leave the game running)</button>
-        <button id="menuStop" class="danger wide">Stop the game</button>
-        <button id="menuClose" class="primary wide">Back to the game</button>
-      </div>
+      <div id="streamMenuBody" class="stream-menu-body" role="menu"></div>
     </div>
   </section>
 

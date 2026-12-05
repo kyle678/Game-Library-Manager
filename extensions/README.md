@@ -1546,7 +1546,8 @@ game, and Disconnect ends the sharing.*
 Play games from this PC in a phone's web browser, with a controller paired to
 the phone. Nothing to install on the phone: the PC serves a small web app over
 HTTPS on the home network. *Version 0.1.0: the server, pairing and the library.
-0.2.0: streaming and the controller.*
+0.2.0: streaming and the controller. 0.3.0: the phone polish (full screen,
+landscape, screen kept on, the stream menu, the controller in the library).*
 
 - **Off by default.** Settings → Extensions → Phone Streaming: **Let phones on
   my home network play games from this PC**, the name phones see, the port
@@ -1616,8 +1617,33 @@ HTTPS on the home network. *Version 0.1.0: the server, pairing and the library.
   adapt.js and the same `{ t: 'g' }` controller states as Game Streaming's
   player (standard mapping; Cross/Circle/Square/Triangle → A/B/X/Y,
   Share/Options → Back/Start), polled every 8 ms. A controller is only
-  plugged in on the PC once a button is pressed. ☰ (or Share + Options held
-  for a second) opens a basic menu: stats, Disconnect, Stop the game.
+  plugged in on the PC once a button is pressed.
+- **The stream menu** (0.3.0): ☰, or Share + Options held for a second.
+  Quality (automatic, high, medium, low), frame rate cap (30, 60, 120),
+  what automatic aims for, **Save as my defaults** (kept in the phone's
+  browser), volume (not on iPhones, where only the phone's buttons change
+  it), sound on/off, stats, full screen (where the browser has it),
+  **Disconnect** and **Stop the game** (press twice). Rows are tapped, or
+  chosen with the d-pad / left stick, changed with left/right, pressed with
+  Cross and closed with Circle or Options (`web/padnav.js`). The PC gets a
+  resting controller while it's open, and buttons still held when it closes
+  stay out of the game until let go.
+- **Full screen, landscape, screen kept on** (0.3.0): the Play tap asks for
+  full screen and then locks landscape (Android Chrome); the Screen Wake Lock
+  is held while a stream is open and taken again when the page comes back.
+  iPhone Safari can't make a page full screen or turn it, so a "Turn your
+  phone sideways" note shows in portrait; Add to Home Screen
+  (`manifest.webmanifest`, `display: fullscreen`) may give more room there.
+  Starting a stream with the controller instead of a tap gets neither full
+  screen nor sound, since browsers don't count controller presses as a tap:
+  the menu's Full screen row and "Tap for sound" fix that.
+- **The controller in the library** (0.3.0): the d-pad chooses a game, Cross
+  opens it and then plays it, Circle goes back; when a stream has ended,
+  Cross or Circle goes back to the library. The press that leaves a stream
+  doesn't count in the library.
+- If starting takes over 15 seconds, the phone says the PC may be showing a
+  message that needs an answer there (for example the app's own "could not
+  launch" box).
 - **Closing unwatched games**, as Game Streaming: a stream that ends without
   Stop the game (Disconnect, a lost connection) closes the game after 10
   minutes unless it's streamed again or the PC was used; Settings shows it
@@ -1632,5 +1658,10 @@ HTTPS on the home network. *Version 0.1.0: the server, pairing and the library.
   it back, quality climbing from 720p to 1080p at 16 Mbit/s), a faked
   controller read back on the PC through XInput (A, triggers and sticks
   exact, the PS button blocked), Stop the game closing it, and the
-  controller-only filter. Not yet tested on a real phone, with a real
-  controller, or on a second network device.
+  controller-only filter. 0.3.0, same setup with a faked controller:
+  moving around the library and the sheet, opening the menu with the chord,
+  changing the quality from it (the host follows), a resting controller sent
+  while it's open, Save as my defaults, stats, Stop the game with two
+  presses, and the rotate note in portrait. Not yet tested on a real phone,
+  with a real controller, on a second network device, or full screen,
+  landscape and the wake lock (they need a real tap).

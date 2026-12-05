@@ -129,6 +129,7 @@
     const list = sorted(library.filter(g => !q || g.name.toLowerCase().includes(q)));
     const grid = $('grid');
     grid.textContent = '';
+    const keep = padFocus;
     const note = $('libraryNote');
     note.hidden = list.length > 0;
     note.textContent = library.length ? 'No games match your search.' : `No games on ${hostName} yet. Add a library folder in the app on the PC.`;
@@ -157,6 +158,10 @@
       }
       tile.addEventListener('click', () => openGame(game.id));
       grid.append(tile);
+    }
+    if (keep >= 0 && grid.children.length) {
+      padFocus = Math.min(keep, grid.children.length - 1);
+      grid.children[padFocus].classList.add('pad-focus');
     }
   }
 
@@ -216,6 +221,7 @@
     api,
     cid: connectionId,
     prefs: streamPrefs,
+    savePicture: (p) => localStorage.setItem('glm-phone-picture', JSON.stringify({ quality: p.quality, fps: p.fps, priority: p.priority })),
     onExit: () => {
       show('libraryView');
       loadLibrary().catch(() => {});
@@ -316,6 +322,99 @@
       loadLibrary().catch(() => {});
     }
   });
+
+  // ---------- moving around with a controller ----------
+  //
+  // The d-pad (or left stick) moves between games, Cross opens one and then
+  // plays it, Circle goes back. During a stream the player has the controller.
+
+  const nav = window.PadNav();
+  let navTimer = null;
+  let padFocus = -1;
+  let navHinted = false;
+  let navStreaming = false; // the stream had the controller at the last poll
+
+  function tiles() {
+    return [...document.querySelectorAll('#grid .tile')];
+  }
+
+  function focusTile(i) {
+    const list = tiles();
+    if (!list.length) return;
+    padFocus = Math.max(0, Math.min(list.length - 1, i));
+    for (const t of list) t.classList.remove('pad-focus');
+    const t = list[padFocus];
+    t.classList.add('pad-focus');
+    t.focus({ preventScroll: true });
+    t.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  function columns(list) {
+    if (list.length < 2) return 1;
+    const top = list[0].offsetTop;
+    const i = list.findIndex(t => t.offsetTop !== top);
+    return i === -1 ? list.length : i;
+  }
+
+  function navPoll() {
+    const gp = window.firstPad();
+    if (!gp) {
+      clearInterval(navTimer);
+      navTimer = null;
+      return;
+    }
+    if (document.visibilityState !== 'visible') return;
+    if (player.isActive()) {
+      navStreaming = true;
+      const p = nav.poll(gp);
+      if (player.isEnded() && (p.a || p.b)) player.back();
+      if (!player.isEnded()) nav.reset(gp); // the stream has the controller
+      return;
+    }
+    if (navStreaming) {
+      // Back from a stream: the press that left it (Disconnect, Stop the game) isn't a press here.
+      navStreaming = false;
+      nav.reset(gp);
+      return;
+    }
+    const p = nav.poll(gp);
+    if ($('libraryView').hidden) return;
+    if (!$('sheet').hidden) {
+      if (p.a && !$('playBtn').disabled) play();
+      else if (p.b) closeSheets();
+      return;
+    }
+    if (!$('menu').hidden) {
+      if (p.b) closeSheets();
+      return;
+    }
+    const list = tiles();
+    if (!list.length) return;
+    const moved = p.up || p.down || p.left || p.right;
+    if (moved || p.a) {
+      if (!navHinted) {
+        navHinted = true;
+        toast('Controller: the d-pad chooses a game, ✕ opens it, ○ goes back');
+      }
+      if (padFocus < 0 || padFocus >= list.length) {
+        focusTile(0);
+        return;
+      }
+    }
+    const cols = columns(list);
+    if (p.left) focusTile(padFocus - 1);
+    else if (p.right) focusTile(padFocus + 1);
+    else if (p.up && padFocus - cols >= 0) focusTile(padFocus - cols);
+    else if (p.down) focusTile(Math.min(list.length - 1, padFocus + cols));
+    else if (p.a) list[padFocus].click();
+  }
+
+  function startNav() {
+    if (!navTimer) navTimer = setInterval(navPoll, 16);
+  }
+  window.addEventListener('gamepadconnected', startNav);
+  // Browsers only report a controller after a button press on it while the page is open.
+  if (window.firstPad()) startNav();
 
   // ---------- start ----------
 
