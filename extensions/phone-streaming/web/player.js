@@ -121,6 +121,7 @@ window.PhonePlayer = (deps) => {
           paused = msg.paused !== false;
           if (!paused) status(firstFrame ? '' : 'Waiting for the picture…');
           else if (msg.starting) status(`Starting ${game.name} on the PC…`);
+          else if (msg.away) status('The game is on another screen of the PC, so the picture is hidden.\nTap here to move it back.', { clickable: true });
           else status('The game isn\'t in front on the PC, so the picture is hidden.\nTap here to bring it back.', { clickable: true });
           break;
         default: break;

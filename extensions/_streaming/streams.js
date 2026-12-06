@@ -75,8 +75,9 @@ function listDisplays() {
 }
 
 /**
- * The screen to capture: a display by id, or the main one (games: the one
- * with the game's window would be ideal; for now the main display).
+ * The screen to capture: a display by id, or the main one (a game: the
+ * helper keeps the game's window on it, and shows nothing of a game on
+ * another monitor; see input-helper.cs MoveToDisplay, GameRegion).
  */
 async function screenSource(displayId = null) {
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
@@ -141,6 +142,8 @@ class HostSession {
     this.timers = [];
     this.lastStats = null;
     this.paused = this.kind === 'game'; // a game's picture is hidden until the game is in front
+    this.front = false;        // a game: its window is in front on this PC
+    this.away = false;         // ... but on another monitor than the streamed one (picture hidden)
     // A game: the parts of the display that show it ('full', or pixel boxes);
     // everything else is blacked out (capture.js). null until the helper reports.
     this.region = null;
@@ -279,9 +282,17 @@ class HostSession {
       // The stream can't go on past it: stop, and say why.
       this.end(`${this.title} (or something else on the host PC) asked for administrator approval. That can only be given at the host PC, where the prompt is waiting, so the stream stopped.`, { local: true });
     } else if (typeof e.front === 'boolean') {
-      this.paused = !e.front;
-      this._toCapture({ type: 'paused', paused: this.paused });
-      this._toClient({ type: 'paused', paused: this.paused, starting: !this.gameSeen });
+      this.front = e.front;
+      this._setPaused(true);
+    } else if (typeof e.away === 'boolean') {
+      // In front, but on another monitor of this PC: the helper is moving it back
+      // (a game in exclusive full screen may not move). Nothing of it is shown meanwhile.
+      if (e.away === this.away) return;
+      this.away = e.away;
+      this._setPaused();
+      if (e.away) this._toClient({ type: 'notice', text: `${this.title} is on another screen of this PC, so the picture is hidden. If it doesn't come back, move it to the main screen at the host PC.` });
+    } else if (e.untrusted) {
+      this._toClient({ type: 'notice', text: `The host can't tell where ${this.title} is on its screen (its display settings may have changed), so the picture stays hidden. Restart the stream.` });
     } else if (typeof e.procs === 'number') {
       clearTimeout(this.goneTimer);
       if (e.procs > 0 && !this.gameSeen) {
@@ -292,6 +303,18 @@ class HostSession {
         this.goneTimer = setTimeout(() => this.end(`${this.title} was closed`, { local: true }), GAME_GONE_MS);
       }
     }
+  }
+
+  /**
+   * A game: the picture shows only while it's in front, on the streamed display.
+   * @param {boolean} [always] tell the client even if nothing changed (as each fg report did)
+   */
+  _setPaused(always = false) {
+    const paused = !this.front || this.away;
+    if (paused === this.paused && !always) return;
+    this.paused = paused;
+    this._toCapture({ type: 'paused', paused });
+    this._toClient({ type: 'paused', paused, starting: !this.gameSeen, away: this.away && this.front });
   }
 
   _toClient(msg) {

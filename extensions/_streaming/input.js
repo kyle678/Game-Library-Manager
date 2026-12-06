@@ -197,8 +197,11 @@ class InputSink {
    * @param {string} [opts.gameDir] the game's folder: input only reaches the game (see input-helper.cs)
    * @param {boolean} [opts.hidePointer] keep every Windows pointer blank for the whole stream, so the
    *        capture never draws one (Phone Streaming); this.pointerReady settles once they are
-   * @param {(e: { front?: boolean, procs?: number, failed?: string, adminPrompt?: boolean, region?: 'full'|number[][] }) => void} [opts.onGame]
-   *        whether the game is in front, how many of its programs run, or that the helper failed
+   * @param {(e: { front?: boolean, procs?: number, failed?: string, adminPrompt?: boolean, region?: 'full'|number[][],
+   *        away?: boolean, untrusted?: true }) => void} [opts.onGame]
+   *        whether the game is in front, how many of its programs run, or that the helper failed;
+   *        away: the game is in front but on another monitor than the streamed one (nothing of it is
+   *        shown); untrusted: the streamed display can't be matched to a monitor (nothing is ever shown)
    */
   constructor(helperDir, rect, log, { onNotice = () => {}, gameDir = null, onGame = () => {}, hidePointer = false } = {}) {
     this.log = log;
@@ -227,6 +230,8 @@ class InputSink {
           else if (line === 'pointer-hidden') pointerHidden();
           else if (/^procs \d+$/.test(line)) this.onGame({ procs: Number(line.slice(6)) });
           else if (line === 'uac 1' || line === 'uac 0') this.onGame({ adminPrompt: line === 'uac 1' });
+          else if (line === 'away 1' || line === 'away 0') this.onGame({ away: line === 'away 1' });
+          else if (line === 'display-untrusted') this.onGame({ untrusted: true });
           else if (line.startsWith('rects ')) {
             const region = parseRegion(line);
             if (region) this.onGame({ region });

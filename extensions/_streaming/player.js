@@ -132,6 +132,8 @@
           statusEl.classList.toggle('clickable', paused && !msg.starting);
           if (!paused) status('');
           else if (msg.starting) status(`Waiting for the game to start on ${hostName}…`);
+          else if (msg.away) status(`The game is on another screen of ${hostName}, so the picture is hidden.
+Click here to move it back.`);
           else status(`The game isn't in front on ${hostName}, so the picture is hidden.
 Click here to bring it back.`);
           syncCursor();

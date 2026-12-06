@@ -31,7 +31,8 @@
 //                                     clicks only on the game's own windows (see WatchGame);
 //                                     and the standard arrow blank while it isn't the pointer
 //                                     shown, so the capture can't draw it (see StartArrowGuard);
-//                                     it reports fg, procs, rects (see GameRegion) and uac lines
+//                                     it reports fg, procs, rects (see GameRegion), away
+//                                     (see MoveToDisplay), display-untrusted and uac lines
 // Writes "ready" once started, and "pad-error <text>" if controllers can't be
 // made (ViGEmBus missing).
 //
@@ -247,6 +248,45 @@ static class GlmStreamInput {
     return new RECT { left = dispLeft, top = dispTop, right = dispLeft + dispWidth, bottom = dispTop + dispHeight };
   }
 
+  // ---------- which monitor is streamed ----------
+  // The display rectangle comes from Electron (DIPs turned into pixels). The
+  // game's region is only trusted when that rectangle is really one monitor of
+  // this PC, as this helper (per-monitor DPI aware) sees it: then it's snapped
+  // to that monitor's exact pixels and dispMonitor is that monitor. Otherwise
+  // (mixed DPI rounding gone wrong, a display unplugged) a game stream shows
+  // nothing at all.
+  [StructLayout(LayoutKind.Sequential)]
+  struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref RECT r, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+  [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr mon, ref MONITORINFO info);
+  const uint MONITOR_DEFAULTTONULL = 0, MONITOR_DEFAULTTONEAREST = 2;
+  static volatile bool dispTrusted;
+  static IntPtr dispMonitor = IntPtr.Zero;
+
+  static bool MonitorRect(IntPtr mon, out RECT whole, out RECT work) {
+    var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+    bool ok = mon != IntPtr.Zero && GetMonitorInfo(mon, ref mi);
+    whole = mi.rcMonitor;
+    work = mi.rcWork;
+    return ok;
+  }
+
+  /** Match the display rectangle to a monitor (within 2 pixels, for rounding); see above. */
+  static void FindDisplayMonitor() {
+    RECT d = DisplayRect(), m, work;
+    IntPtr mon = MonitorFromRect(ref d, MONITOR_DEFAULTTONULL);
+    bool ok = MonitorRect(mon, out m, out work)
+      && Math.Abs(m.left - d.left) <= 2 && Math.Abs(m.top - d.top) <= 2
+      && Math.Abs(m.right - d.right) <= 2 && Math.Abs(m.bottom - d.bottom) <= 2;
+    if (ok) {
+      dispLeft = m.left; dispTop = m.top;
+      dispWidth = Math.Max(1, m.right - m.left); dispHeight = Math.Max(1, m.bottom - m.top);
+      dispMonitor = mon;
+    }
+    dispTrusted = ok;
+  }
+
   [StructLayout(LayoutKind.Sequential)]
   struct POINT { public int x, y; }
   [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT rect);
@@ -435,19 +475,79 @@ static class GlmStreamInput {
     return found;
   }
 
-  /** Bring the game back to the front (at most once a second). */
+  /** The game's window in front (its top-level window), or zero when the front window isn't the game's. */
+  static IntPtr FrontGameWindow() {
+    IntPtr fg = GetForegroundWindow();
+    if (fg == IntPtr.Zero) return IntPtr.Zero;
+    IntPtr root = GetAncestor(fg, 2); // GA_ROOT
+    if (root == IntPtr.Zero) root = fg;
+    int pid;
+    GetWindowThreadProcessId(root, out pid);
+    return IsGamePid(pid) ? root : IntPtr.Zero;
+  }
+
+  /**
+   * Bring the game back to the front (at most once a second), on the
+   * streamed display: a restored game may come back on another monitor.
+   */
   static void FocusGame() {
     lock (focusLock) {
       if ((DateTime.UtcNow - lastFocusTry).TotalMilliseconds < 1000) return;
       lastFocusTry = DateTime.UtcNow;
+      IntPtr front = FrontGameWindow();
+      if (front != IntPtr.Zero) { // already in front (it may have come forward just now): only where it is
+        MoveToDisplay(front);
+        return;
+      }
       IntPtr h = GameWindow();
       if (h == IntPtr.Zero) return;
       if (IsIconic(h)) ShowWindow(h, 9); // SW_RESTORE
+      MoveToDisplay(h);
       // Windows lets a program take the front only right after input; a tap of Alt counts.
-      Key(0x38, false, true);
-      Key(0x38, false, false);
+      // Never sent to the game itself (a full-screen game may answer Alt by losing focus).
+      if (FrontGameWindow() == IntPtr.Zero) {
+        Key(0x38, false, true);
+        Key(0x38, false, false);
+      }
       SetForegroundWindow(h);
+      MoveToDisplay(h); // some games move themselves as they come to the front
     }
+  }
+
+  // ---------- keeping the game on the streamed display ----------
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hgt, uint flags);
+  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+  const uint SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_NOOWNERZORDER = 0x200;
+
+  /**
+   * Move a game window that's on another monitor onto the streamed one:
+   * full screen (it covered its monitor) or maximized, it covers the streamed
+   * display (its work area, maximized); otherwise it keeps its size (made to
+   * fit) and is centred. True when it's on the streamed monitor afterwards.
+   * A game in exclusive full screen may not move: the picture then stays
+   * black (see GameRegion), and the person watching is told (away 1).
+   */
+  /** Where a window at r on the monitor `from` goes on the monitor `to` (see MoveToDisplay). */
+  static RECT MoveTarget(RECT r, RECT from, RECT to, RECT toWork, bool zoomed) {
+    if (r.left <= from.left && r.top <= from.top && r.right >= from.right && r.bottom >= from.bottom) return to; // full screen
+    if (zoomed) return toWork;
+    int w = Math.Min(r.right - r.left, toWork.right - toWork.left);
+    int hgt = Math.Min(r.bottom - r.top, toWork.bottom - toWork.top);
+    int x = toWork.left + (toWork.right - toWork.left - w) / 2;
+    int y = toWork.top + (toWork.bottom - toWork.top - hgt) / 2;
+    return new RECT { left = x, top = y, right = x + w, bottom = y + hgt };
+  }
+
+  static bool MoveToDisplay(IntPtr h) {
+    if (h == IntPtr.Zero || !dispTrusted || IsIconic(h)) return false;
+    IntPtr mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+    if (mon == dispMonitor) return true;
+    RECT r, from, fromWork, to, toWork;
+    if (!GetWindowRect(h, out r) || !MonitorRect(mon, out from, out fromWork) || !MonitorRect(dispMonitor, out to, out toWork)) return false;
+    RECT target = MoveTarget(r, from, to, toWork, IsZoomed(h));
+    SetWindowPos(h, IntPtr.Zero, target.left, target.top, target.right - target.left, target.bottom - target.top,
+      SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    return MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == dispMonitor;
   }
 
   // ---------- what of the screen is the game ----------
@@ -493,8 +593,23 @@ static class GlmStreamInput {
     if (b.right < a.right) yield return new RECT { left = b.right, top = top, right = a.right, bottom = bottom };
   }
 
-  static string GameRegion() {
-    if (!haveDisplay) return "rects 0";
+  /**
+   * The parts of the streamed display that show the game (virtual desktop
+   * pixels), failing closed: nothing unless the game's window is in front,
+   * not minimized, and on the streamed monitor (away: it's in front, but on
+   * another monitor), and only the game's windows that are on that monitor
+   * count (a window mostly on another monitor may be moving, or not drawing
+   * where its rectangle says).
+   */
+  static List<RECT> GameRegion(out IntPtr frontGame, out bool away) {
+    var none = new List<RECT>();
+    frontGame = IntPtr.Zero;
+    away = false;
+    if (!haveDisplay || !dispTrusted) return none;
+    IntPtr front = FrontGameWindow();
+    if (front == IntPtr.Zero || IsIconic(front)) return none;
+    frontGame = front;
+    if (MonitorFromWindow(front, MONITOR_DEFAULTTONULL) != dispMonitor) { away = true; return none; }
     RECT disp = DisplayRect();
     var covered = new List<RECT>(); // windows above, in front-to-back order
     var shown = new List<RECT>();
@@ -510,22 +625,42 @@ static class GlmStreamInput {
       int pid;
       GetWindowThreadProcessId(h, out pid);
       if (IsGamePidCached(pid)) {
-        var pieces = new List<RECT> { r };
-        foreach (RECT c in covered) {
-          var next = new List<RECT>();
-          foreach (RECT piece in pieces) next.AddRange(Minus(piece, c));
-          pieces = next;
-          if (pieces.Count == 0) break;
+        if (MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == dispMonitor) {
+          var pieces = new List<RECT> { r };
+          foreach (RECT c in covered) {
+            var next = new List<RECT>();
+            foreach (RECT piece in pieces) next.AddRange(Minus(piece, c));
+            pieces = next;
+            if (pieces.Count == 0) break;
+          }
+          shown.AddRange(pieces);
+          if (shown.Count > 64) { tooMany = true; return false; }
         }
-        shown.AddRange(pieces);
-        if (shown.Count > 64) { tooMany = true; return false; }
-        covered.Add(r); // game windows further back are behind this one
+        covered.Add(r); // game windows further back are behind this one (and one mostly elsewhere stays black)
       } else if ((GetWindowLong(h, -20) & WS_EX_TRANSPARENT) == 0) {
         covered.Add(r); // click-through overlays (drawn over the game) don't hide it
       }
       return true;
     }, IntPtr.Zero);
-    if (tooMany) shown = new List<RECT>(); // can't tell what's what: show nothing
+    return tooMany ? none : shown; // too many: can't tell what's what, show nothing
+  }
+
+  /** The parts in both (both lists are of non-overlapping boxes, so the result is too); more than 64: none. */
+  static List<RECT> Common(List<RECT> a, List<RECT> b) {
+    var both = new List<RECT>();
+    foreach (RECT x in a) {
+      foreach (RECT y in b) {
+        RECT i = Intersect(x, y);
+        if (i.right <= i.left || i.bottom <= i.top) continue;
+        both.Add(i);
+        if (both.Count > 64) return new List<RECT>();
+      }
+    }
+    return both;
+  }
+
+  static string RegionLine(List<RECT> shown) {
+    RECT disp = DisplayRect();
     long area = 0;
     foreach (RECT r in shown) area += (long)(r.right - r.left) * (r.bottom - r.top);
     if (area >= (long)dispWidth * dispHeight) return "rects full";
@@ -537,6 +672,34 @@ static class GlmStreamInput {
     return sb.ToString();
   }
 
+  static string RegionKey(List<RECT> rects) {
+    var sb = new StringBuilder();
+    foreach (RECT r in rects) sb.Append(r.left).Append(',').Append(r.top).Append(',').Append(r.right).Append(',').Append(r.bottom).Append(';');
+    return sb.ToString();
+  }
+
+  // Window changes wake the watch loop at once (instead of up to 100 ms
+  // later), so a game that minimizes or moves away is blacked out sooner.
+  static readonly AutoResetEvent regionWake = new AutoResetEvent(false);
+  static WinEventProc regionHook; // kept here so it isn't collected
+  [DllImport("user32.dll")] static extern int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
+
+  static void StartRegionHooks() {
+    new Thread(() => {
+      regionHook = (hook, ev, hwnd, idObject, idChild, thread, time) => {
+        if (ev >= 0x8000 && (idObject != 0 || idChild != 0)) return; // objects: whole windows only (OBJID_WINDOW)
+        regionWake.Set();
+      };
+      SetWinEventHook(0x0003, 0x0003, IntPtr.Zero, regionHook, 0, 0, WINEVENT_OUTOFCONTEXT); // EVENT_SYSTEM_FOREGROUND
+      SetWinEventHook(0x0016, 0x0017, IntPtr.Zero, regionHook, 0, 0, WINEVENT_OUTOFCONTEXT); // MINIMIZESTART, MINIMIZEEND
+      SetWinEventHook(0x8002, 0x8004, IntPtr.Zero, regionHook, 0, 0, WINEVENT_OUTOFCONTEXT); // SHOW, HIDE, REORDER
+      SetWinEventHook(0x800B, 0x800B, IntPtr.Zero, regionHook, 0, 0, WINEVENT_OUTOFCONTEXT); // LOCATIONCHANGE
+      SetWinEventHook(0x8017, 0x8018, IntPtr.Zero, regionHook, 0, 0, WINEVENT_OUTOFCONTEXT); // CLOAKED, UNCLOAKED
+      MSG msg;
+      while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) DispatchMessage(ref msg);
+    }) { IsBackground = true }.Start();
+  }
+
   /** Windows' admin prompt is up (consent.exe): it can't be seen or answered from the stream. */
   static bool AdminPromptShown() {
     var found = Process.GetProcessesByName("consent");
@@ -544,12 +707,29 @@ static class GlmStreamInput {
     return found.Length > 0;
   }
 
+  static volatile bool gameAway; // in front, but on another monitor: no input, no picture
+
+  // A new piece of the picture is shown only once the game's windows have
+  // stayed put this long (a window being restored or moved may not be drawing
+  // where its rectangle says yet); a smaller region applies at once.
+  const int SETTLE_MS = 300;
+  // At the start, a full-screen game that minimizes itself as it loses focus
+  // (as Unity games do) is brought back this many times, for this long.
+  const int START_RESTORES = 3, START_RESTORE_MS = 30000;
+  const int MOVE_TRIES = 5;
+
   static void WatchGame() {
     IntPtr lastWindow = new IntPtr(-1);
-    bool lastFront = false, reported = false, focusedOnce = false, lastPrompt = false;
-    int lastCount = -1, tick = 0;
-    string lastRegion = null;
+    bool lastFront = false, reported = false, focusedOnce = false, lastPrompt = false, lastAway = false;
+    int lastCount = -1, startRestores = 0, moveTries = 0;
+    string lastRegion = null, candidateKey = null;
+    List<RECT> shownRegion = new List<RECT>();
+    var clock = Stopwatch.StartNew();
+    long candidateSince = 0, firstFrontAt = -1, lastUac = -100000, lastProcs = -100000, lastMoveTry = -100000;
+    bool trustReported = true;
+    StartRegionHooks();
     while (true) {
+      long now = clock.ElapsedMilliseconds;
       IntPtr h = GetForegroundWindow();
       if (h != lastWindow) {
         lastWindow = h;
@@ -557,7 +737,10 @@ static class GlmStreamInput {
         GetWindowThreadProcessId(h, out pid);
         bool front = h != IntPtr.Zero && IsGamePid(pid);
         gameFront = front;
-        if (front) focusedOnce = true; // it has been in front: from now on only a click brings it back
+        if (front) {
+          focusedOnce = true; // it has been in front: from now on only a click brings it back
+          if (firstFrontAt < 0) firstFrontAt = now;
+        }
         if (front != lastFront || !reported) {
           lastFront = front;
           reported = true;
@@ -565,13 +748,49 @@ static class GlmStreamInput {
           Console.Out.Flush();
         }
       }
-      string region = GameRegion();
+
+      // What of the display to show (see GameRegion, SETTLE_MS).
+      IntPtr frontGame;
+      bool away;
+      List<RECT> candidate = GameRegion(out frontGame, out away);
+      string key = RegionKey(candidate);
+      if (key != candidateKey) { candidateKey = key; candidateSince = now; }
+      shownRegion = now - candidateSince >= SETTLE_MS ? candidate : Common(shownRegion, candidate);
+      string region = RegionLine(shownRegion);
       if (region != lastRegion) {
         lastRegion = region;
         Console.WriteLine(region);
         Console.Out.Flush();
       }
-      if (tick % 5 == 0) { // every 0.5 s
+
+      // In front on another monitor: no input or picture meanwhile, and move it
+      // to the streamed one (a few tries: one in exclusive full screen may not move).
+      gameAway = away;
+      if (away != lastAway) {
+        lastAway = away;
+        moveTries = 0;
+        Console.WriteLine(away ? "away 1" : "away 0");
+        Console.Out.Flush();
+      }
+      if (away && moveTries < MOVE_TRIES && now - lastMoveTry >= 1000) {
+        moveTries++;
+        lastMoveTry = now;
+        lock (focusLock) MoveToDisplay(frontGame);
+        regionWake.Set();
+      }
+
+      // Minimized right after it started (a full-screen game that lost focus): bring it back.
+      if (focusedOnce && !gameFront && firstFrontAt >= 0 && now - firstFrontAt < START_RESTORE_MS && startRestores < START_RESTORES) {
+        IntPtr g = GameWindow();
+        if (g != IntPtr.Zero && IsIconic(g)) {
+          startRestores++;
+          FocusGame();
+          lastWindow = new IntPtr(-1);
+        }
+      }
+
+      if (now - lastUac >= 500) {
+        lastUac = now;
         bool prompt = AdminPromptShown();
         if (prompt != lastPrompt) {
           lastPrompt = prompt;
@@ -579,8 +798,17 @@ static class GlmStreamInput {
           Console.Out.Flush();
         }
       }
-      if (tick++ % 20 == 0) { // every 2 s
+      if (now - lastProcs >= 2000) {
+        lastProcs = now;
         gamePidCache.Clear(); // process ids get reused
+        FindDisplayMonitor(); // still the same monitor (one may have been unplugged or rearranged)
+        if (dispTrusted != trustReported) {
+          trustReported = dispTrusted;
+          if (!dispTrusted) {
+            Console.WriteLine("display-untrusted");
+            Console.Out.Flush();
+          }
+        }
         int n = CountGameProcesses();
         if (n != lastCount) {
           lastCount = n;
@@ -594,7 +822,8 @@ static class GlmStreamInput {
           lastWindow = new IntPtr(-1);
         }
       }
-      Thread.Sleep(100);
+      // Every 100 ms, or at once when a window changes (at most every 15 ms).
+      if (regionWake.WaitOne(100)) Thread.Sleep(15);
     }
   }
 
@@ -610,7 +839,7 @@ static class GlmStreamInput {
     return false;
   }
 
-  static bool InputAllowed() { return gameDir == null || gameFront; }
+  static bool InputAllowed() { return gameDir == null || (gameFront && !gameAway); }
 
   static int Int(string[] parts, int i, int min, int max) {
     int v;
@@ -625,6 +854,7 @@ static class GlmStreamInput {
         dispLeft = Int(p, 1, -100000, 100000); dispTop = Int(p, 2, -100000, 100000);
         dispWidth = Math.Max(1, Int(p, 3, 1, 100000)); dispHeight = Math.Max(1, Int(p, 4, 1, 100000));
         haveDisplay = true;
+        FindDisplayMonitor();
         break;
       case "f":
         if (gameDir == null && line.Length > 2) {
@@ -675,7 +905,7 @@ static class GlmStreamInput {
         }
         break;
       case "r": ReleaseAll(); NeutralPads(); LetGo(); break;
-      case "front": if (gameDir != null && !gameFront) FocusGame(); break;
+      case "front": if (gameDir != null && (!gameFront || gameAway)) FocusGame(); break;
       case "g":
         // The Guide button opens the Xbox Game Bar, outside the game: never sent.
         if (InputAllowed()) {
