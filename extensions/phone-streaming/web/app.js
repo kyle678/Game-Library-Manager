@@ -214,7 +214,9 @@
   // once. The picture choices of Stream Settings are this phone's own, kept in
   // its browser per game. Shown here, never in the stream.
 
-  const STREAM_GROUP = 'stream-settings/stream';
+  const STREAM_GROUP = 'stream-settings/stream'; // this panel's section key
+  // The PC's Stream Settings group: part of Phone Streaming or Game Streaming there (older PCs: its own extension).
+  const HOST_STREAM_GROUPS = ['phone-streaming/stream', 'game-streaming/stream', 'stream-settings/stream'];
   const PHONE_GROUP = '@this-phone';
   const PHONE_FIELDS = [
     { key: 'quality', label: 'Quality', type: 'enum', options: [
@@ -268,16 +270,16 @@
 
   function sections() {
     const groups = pre.groups || [];
-    const stream = groups.find(g => g.group === STREAM_GROUP);
+    const stream = groups.find(g => HOST_STREAM_GROUPS.includes(g.group));
     // Stream Settings always first: this phone's own choices need nothing from the PC; the PC's
-    // part (controller type, full screen key) needs its Stream Settings extension.
+    // part (controller type, full screen key) comes from its streaming extensions.
     const pcPart = stream ? { ...stream, label: 'On the PC' } : {
       group: null,
       label: 'On the PC',
       fields: [],
       hint: pre.older ? `${hostName} has an older version of Game Library Manager, so its controller options can't be set from here. Update the app there.`
         : pre.error ? `Couldn't load ${hostName}'s options.`
-          : `Turn on Stream Settings on ${hostName} (Settings → Extensions) for controller options.`,
+          : `Update Game Library Manager on ${hostName} for controller options.`,
     };
     const out = [{ key: STREAM_GROUP, title: 'Stream Settings', sub: '', error: stream ? stream.error : null, parts: [
       pcPart,

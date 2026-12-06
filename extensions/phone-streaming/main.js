@@ -23,6 +23,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const network = require('../_streaming/network');
+const { attachStreamSettings } = require('../_streaming/stream-settings');
 const { createCertificate, needsRenewal } = require('./cert');
 const { startServer, sendDataUrl, HttpError, LATER } = require('./server');
 const { qrSvg } = require('./qr');
@@ -52,6 +53,7 @@ let starting = null;
 let sweepTimer = null;
 let networkTimer = null;
 let streaming = null;      // stream.js
+let detachStreamSettings = null;
 const ipFailures = new Map();  // address -> { count, first, blockedUntil }
 const connections = new Map(); // cid -> connection (an open phone page)
 const lastSeenWritten = new Map();
@@ -601,6 +603,7 @@ async function setSettings(patch) {
 
 function activate(context) {
   ctx = context;
+  detachStreamSettings = attachStreamSettings(ctx); // this PC's Stream Settings section (shared with Game Streaming)
   streaming = createStreaming({
     ctx,
     settings,
@@ -636,6 +639,8 @@ function deactivate() {
   require('electron').powerMonitor.removeListener('resume', onResume);
   clearTimeout(resumeTimer);
   stopServing();
+  detachStreamSettings();
+  detachStreamSettings = null;
   streaming = null;
   ctx = null;
 }

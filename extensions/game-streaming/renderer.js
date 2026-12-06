@@ -660,7 +660,9 @@
     // at once (on the host, checked there; this PC's own stream choices here).
     // Shown here in the app, never in the stream window.
 
-    const STREAM_GROUP = 'stream-settings/stream';
+    const STREAM_GROUP = 'stream-settings/stream'; // this panel's section key
+    // The host's Stream Settings group: part of Game Streaming or Phone Streaming there (older hosts: its own extension).
+    const HOST_STREAM_GROUPS = ['game-streaming/stream', 'phone-streaming/stream', 'stream-settings/stream'];
     const CLIENT_GROUP = '@this-pc';
     const openSections = new Set([STREAM_GROUP]);
     let statusTimers = [];
@@ -690,15 +692,15 @@
     /** Sections in the order shown: [{ key, title, sub, parts: [{ group, label?, fields, values }], error }]. */
     function prelaunchSections() {
       const groups = view.groups || [];
-      const stream = groups.find(g => g.group === STREAM_GROUP);
+      const stream = groups.find(g => HOST_STREAM_GROUPS.includes(g.group));
       // Stream Settings always comes first: this PC's own choices need nothing from the host;
-      // the host's part (input, controller type, full screen key) needs its Stream Settings extension.
+      // the host's part (input, controller type, full screen key) comes from its Game Streaming.
       const host = escapeHtml(view.hostName);
       const hostPart = stream ? { ...stream, label: `On ${view.hostName}` }
         : { group: null, label: `On ${view.hostName}`, fields: [], hint: view.older
           ? `${host} has an older version of Game Library Manager, so its controller and input options can't be set from here. Update the app there.`
           : view.error ? `Couldn't load ${host}'s options.`
-            : `Turn on Stream Settings on ${host} (Settings → Extensions) for controller and input options.` };
+            : `Update Game Library Manager on ${host} for controller and input options.` };
       const parts = [hostPart];
       if (view.client) parts.push({ group: CLIENT_GROUP, label: 'On this PC', fields: view.client.fields, values: view.client.values });
       const sections = [{ key: STREAM_GROUP, title: 'Stream Settings', sub: '', parts, error: stream && stream.error ? stream.error : null }];

@@ -17,7 +17,8 @@
  */
 const { createLink } = require('../_streaming/link');
 const { closeGame, idleMs, gameIdentity } = require('../_streaming/input');
-const { createRemoteGameSettings, streamPrefsFor } = require('../_streaming/game-settings-remote');
+const { createRemoteGameSettings } = require('../_streaming/game-settings-remote');
+const { attachStreamSettings, streamPrefsFor } = require('../_streaming/stream-settings');
 
 const DEFAULT_PORT = 47700;
 const DISCOVERY_PORT = 47701;
@@ -47,6 +48,7 @@ const CLIENT_STREAM_DEFAULTS = Object.freeze({ quality: 'default', fps: 'default
 let ctx = null;
 let link = null;
 let remoteSettings = null;
+let detachStreamSettings = null;
 const unwatched = new Map(); // host side: gameId -> { timer, since, title }, games waiting to be closed
 
 const hiddenIds = () => new Set(ctx.library.hidden());
@@ -150,7 +152,7 @@ async function streamTarget(channel, gameId) {
   if (!game || hiddenIds().has(gameId)) throw new Error('That game is not installed on this PC');
   cancelUnwatched(game.id); // someone is watching it again
   // Stream Settings on this PC: controller only, what controllers become, full screen key on start.
-  const prefs = await streamPrefsFor(ctx, game.id);
+  const prefs = streamPrefsFor(game.id);
   return {
     kind: 'game',
     game,
@@ -216,6 +218,7 @@ async function closeUnwatched(game, since) {
 function activate(context) {
   ctx = context;
   remoteSettings = createRemoteGameSettings(ctx);
+  detachStreamSettings = attachStreamSettings(ctx); // this PC's Stream Settings section (shared with Phone Streaming)
   link = createLink({
     ctx,
     service: 'game-streaming',
@@ -283,6 +286,8 @@ function activate(context) {
 
 function deactivate() {
   if (!ctx) return;
+  detachStreamSettings();
+  detachStreamSettings = null;
   link.deactivate();
   cancelUnwatched();
   link = null;

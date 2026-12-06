@@ -1,8 +1,0 @@
-{
-  "id": "stream-settings",
-  "name": "Stream Settings",
-  "version": "1.0.0",
-  "description": "Per-game streaming choices, set before you launch a game from another PC (Game Streaming) or a phone (Phone Streaming): controller only or keyboard and mouse too, what a controller becomes on this PC, and pressing the game's own full screen shortcut once it starts. The streaming PC or phone also keeps its own picture quality and full screen window choice per game. Turn it on on the PC that hosts the games.",
-  "apiVersion": 1,
-  "main": "main.js"
-}

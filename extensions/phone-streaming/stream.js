@@ -35,7 +35,8 @@ const { HostSession } = require('../_streaming/streams');
 const { closeGame, idleMs, gameIdentity } = require('../_streaming/input');
 const { HttpError } = require('./server');
 const { parseOverlayKey } = require('./overlay-key');
-const { createRemoteGameSettings, streamPrefsFor } = require('../_streaming/game-settings-remote');
+const { createRemoteGameSettings } = require('../_streaming/game-settings-remote');
+const { streamPrefsFor } = require('../_streaming/stream-settings');
 
 const UNWATCHED_CLOSE_MS = 10 * 60 * 1000;
 const CLOSE_GRACE_S = 20;
@@ -95,7 +96,7 @@ function createStreaming(o) {
     if (!game || hiddenIds().has(gameId)) throw new HttpError(404, 'That game is not installed on this PC');
     // Stream Settings on this PC: what the phone's controller becomes, full screen key on start
     // (a phone's input is always controller only).
-    const prefs = await streamPrefsFor(ctx, game.id);
+    const prefs = streamPrefsFor(game.id);
     // Another phone: only when its stream's connection is lost (it's then replaced).
     if (session && sessionConn && sessionConn.deviceId !== device.id && session.state !== 'disconnected') {
       throw new HttpError(409, `${o.settings().name} is already streaming to ${sessionConn.name}`);

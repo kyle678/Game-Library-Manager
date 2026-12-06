@@ -413,7 +413,7 @@ render the same groups later.
 
 | Member | Description |
 | --- | --- |
-| `ctx.gameSettings.register(group)` | Declare a group: `{ id, title, order?, fields, get(gameId), set(gameId, values) }`. `id` is lowercase letters, digits, `.` and `-`; its full key is `"<extensionId>/<id>"`. `order` (default 100) sorts the groups; lower comes first (Stream Settings uses 0, the app's own **Game** group 10). `fields` is an array, or a function of the game (a frozen copy) that returns one, for fields that depend on the game (Mod Manager: one per mod). `get` returns the values (`{ key: value }`, may be async); `set` saves a change (may be async; throw to report an error). Returns an unregister function; the group is removed when the extension is turned off, like an `ipc.handle`. Registering the same `id` twice throws. |
+| `ctx.gameSettings.register(group)` | Declare a group: `{ id, title, order?, fields, get(gameId), set(gameId, values) }`. `id` is lowercase letters, digits, `.` and `-`; its full key is `"<extensionId>/<id>"`. `order` (default 100) sorts the groups; lower comes first (Stream Settings, part of the streaming extensions, uses 0; the app's own **Game** group 10). `fields` is an array, or a function of the game (a frozen copy) that returns one, for fields that depend on the game (Mod Manager: one per mod). `get` returns the values (`{ key: value }`, may be async); `set` saves a change (may be async; throw to report an error). Returns an unregister function; the group is removed when the extension is turned off, like an `ipc.handle`. Registering the same `id` twice throws. |
 | `ctx.gameSettings.list(gameId, options?)` | Every running extension's groups for an installed game, with values: `[{ group, extensionId, extensionName, title, order, fields, values, error? }]`. Hidden games are refused unless `{ includeHidden: true }`. For streaming extensions; others rarely need it. |
 | `ctx.gameSettings.set(gameId, groupKey, values, options?)` | Change some of one group's values, checked as below. Resolves to `{ values, error? }`: the group's values read again after `set` (with `error` when `set` threw). Rejects when the change is refused. |
 
@@ -1413,8 +1413,8 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
   and Play works as before. Stream Settings' own choices for how this PC shows
   the stream (quality, frame rate cap, what Automatic aims for, opening the
   window in full screen) are kept here, per host and game (`streamPrefs`), and
-  are always shown and used; the host's part needs Stream Settings on there
-  (the section says so otherwise). **⚙ Settings** next to Stream / Resume (and
+  are always shown and used; the host's part comes from its Game Streaming
+  (a 1.6.x host needed the separate Stream Settings extension). **⚙ Settings** next to Stream / Resume (and
   in "Playing on <host>") opens the same panel without starting anything.
 - `secure-channel.js`: the connection between the two PCs, with no extra
   packages. Length-prefixed frames over TCP: two plain hello frames with
@@ -1885,8 +1885,8 @@ landscape, screen kept on, the stream menu, the controller in the library).*
   checked on the PC as `ctx.gameSettings.set` does, only for the paired phone,
   20 changes in 10 seconds at most per phone). Stream Settings' picture choices
   (quality, frame rate cap, what Automatic aims for) are the phone's own, kept
-  in its browser per game, always shown and used (the PC's part needs Stream
-  Settings on there; the section says so otherwise). Its
+  in its browser per game, always shown and used (the PC's part comes from
+  Phone Streaming there). Its
   controller type for the game replaces **Controller appears on the PC as** for
   that game's streams.
 - **API** (`main.js` routes, `server.js` serving): `GET /api/me`,
@@ -2027,29 +2027,34 @@ landscape, screen kept on, the stream menu, the controller in the library).*
   with a real controller, on a second network device, or full screen,
   landscape and the wake lock (they need a real tap).
 
-### `stream-settings/`: Stream Settings
+### Stream Settings (part of Game Streaming and Phone Streaming)
 
 Per-game choices for streams of this PC's games, shown first (`order` 0) in
-the streaming clients' pre-launch panel. Turn it on on the PC that hosts the
-games; it is useful with Game Streaming or Phone Streaming on.
+the streaming clients' pre-launch panel and in the game's settings on the
+host. Not an extension of its own: `_streaming/stream-settings.js` is shared
+by both streaming extensions, and the first one on registers the section (the
+other takes it over when that one is turned off). The host's values are saved
+in both extensions' storage (`hostStreamSettings`, newest copy wins), so they
+stay the same whichever is on.
 
-- **On the host** (this extension's storage, `games`), because the host itself
-  applies them and a client can't get around them: **Input** (keyboard, mouse
-  and controller, or controller only: `HostSession` drops the client's
-  keyboard and mouse), **Controller type on the host** (default, match, Xbox 360
-  or DualShock 4: the virtual controller is made on the host; default leaves
-  Phone Streaming's setting in charge), and **Press the game's full screen
-  shortcut when it starts** (once the game a stream started is first in front,
-  the host presses the shortcut set in the game's launch options, or F11, as
-  the stream menu's Full screen on host does; never a key from the client; not
-  when resuming a running game).
+- **On the host**, because the host itself applies them and a client can't
+  get around them: **Input** (keyboard, mouse and controller, or controller
+  only: `HostSession` drops the client's keyboard and mouse), **Controller
+  type on the host** (default, match, Xbox 360 or DualShock 4: the virtual
+  controller is made on the host; default leaves Phone Streaming's setting in
+  charge), and **Press the game's full screen shortcut when it starts** (once
+  the game a stream started is first in front, the host presses the shortcut
+  set in the game's launch options, or F11, as the stream menu's Full screen
+  on host does; never a key from the client; not when resuming a running game).
 - **On the client**, per host and game, because they depend on the screen and
   connection the stream is watched on: quality, frame rate cap, what
   Automatic aims for and (on a PC) opening the stream window in full screen.
   Game Streaming keeps them in its storage, Phone Streaming in the phone's
   browser. Shown in the same section, under "On this PC" / "On this phone".
-- Streaming extensions read the host choices with
-  `ctx.extensions.call('stream-settings', 'host-prefs', gameId)`.
+- The streaming extensions read the host choices with `streamPrefsFor(gameId)`
+  from `_streaming/stream-settings.js`. Clients find the host's section under
+  `game-streaming/stream` or `phone-streaming/stream` (and
+  `stream-settings/stream` from 1.6.x hosts).
 
 **Other bundled extensions in the pre-launch panel** (`ctx.gameSettings`):
 NVIDIA (use the settings, the four driver choices, write again before launch),

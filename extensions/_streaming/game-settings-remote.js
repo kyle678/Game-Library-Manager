@@ -9,17 +9,12 @@
  * against the schema before the extension's set() runs. Here: the client is
  * a paired device (the caller passes its id), and its writes are rate-limited.
  *
- * Also reads Stream Settings' host-side choices for a game (streamPrefsFor),
- * which the host applies itself when it starts that game's stream.
+ * Stream Settings' own section is in stream-settings.js.
  */
 
 const WRITE_WINDOW_MS = 10 * 1000;
 const WRITES_PER_WINDOW = 20;       // per paired device
 const MAX_TRACKED_DEVICES = 200;
-const STREAM_SETTINGS = 'stream-settings';
-
-const INPUT_MODES = new Set(['all', 'pad']);
-const PAD_TYPES = new Set(['match', 'xbox', 'ds4']);
 
 /**
  * @param {object} ctx the streaming extension's ctx
@@ -61,25 +56,4 @@ function createRemoteGameSettings(ctx) {
   };
 }
 
-/**
- * Stream Settings' host-side choices for a game, as the host applies them:
- * { input: 'all' | 'pad', padAs: 'match' | 'xbox' | 'ds4' | null, fullscreenKey: boolean }.
- * Defaults (nothing changed) when Stream Settings is off or fails.
- */
-async function streamPrefsFor(ctx, gameId) {
-  const none = { input: 'all', padAs: null, fullscreenKey: false };
-  if (!ctx.extensions.has(STREAM_SETTINGS, 'host-prefs')) return none;
-  try {
-    const p = await ctx.extensions.call(STREAM_SETTINGS, 'host-prefs', gameId);
-    return {
-      input: p && INPUT_MODES.has(p.input) ? p.input : 'all',
-      padAs: p && PAD_TYPES.has(p.padAs) ? p.padAs : null,
-      fullscreenKey: Boolean(p && p.fullscreenKey === true),
-    };
-  } catch (err) {
-    ctx.log.warn(`Stream Settings for ${gameId} could not be read: ${err.message}`);
-    return none;
-  }
-}
-
-module.exports = { createRemoteGameSettings, streamPrefsFor, STREAM_SETTINGS };
+module.exports = { createRemoteGameSettings };
