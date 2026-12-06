@@ -175,7 +175,7 @@ window.PhonePlayer = (deps) => {
     statsEl.hidden = localStorage.getItem('glm-phone-stats') !== '1';
     enterFullscreen(); // must happen during the Play tap
     keepAwake();
-    picture = { ...deps.prefs() };
+    picture = { ...deps.prefs(g) };
     try {
       const sound = JSON.parse(localStorage.getItem('glm-phone-sound') || '{}') || {};
       if (Number.isFinite(sound.volume)) audio.volume = Math.max(0, Math.min(1, sound.volume));

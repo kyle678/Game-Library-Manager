@@ -363,11 +363,16 @@ function createLink(o) {
       old.end('Replaced by a new stream', { local: true });
       if (old.channel !== channel && samePc) old.channel.close('Replaced by a new connection');
     }
+    // Per-game choices the host's own extensions made for this stream (Stream Settings), never the client's.
+    const extra = target.session && typeof target.session === 'object' ? target.session : {};
     const session = new HostSession({
       ctx,
       channel,
       target,
       allowInput: settings().allowInput,
+      inputKinds: extra.inputKinds === 'pad' ? 'pad' : 'all',
+      padAs: typeof extra.padAs === 'function' ? extra.padAs : undefined,
+      fullscreenOnStart: extra.fullscreenOnStart === true,
       quality: opts && typeof opts === 'object' ? String(opts.quality) : 'auto',
       fps: opts && typeof opts === 'object' ? opts.fps : undefined,
       priority: opts && typeof opts === 'object' ? opts.priority : undefined,
@@ -721,8 +726,12 @@ function createLink(o) {
     pushState();
   }
 
-  /** Open a stream window: arg is what 'stream-start' asks the host for (a game id, a display). */
-  async function watch(hostId, arg) {
+  /**
+   * Open a stream window: arg is what 'stream-start' asks the host for (a game id, a display).
+   * opts (Stream Settings, this PC's choices for that game): { quality, fps, priority } replace the
+   * saved defaults for this stream only; fullScreen opens the window in full screen.
+   */
+  async function watch(hostId, arg, opts = {}) {
     const saved = hosts().find(h => h.deviceId === hostId);
     if (!saved) throw new Error('That PC is not paired');
     // A finished stream, or one whose picture's connection is lost: start again.
@@ -748,9 +757,10 @@ function createLink(o) {
       title: windowTitle,
       kind: o.stream.kind || 'game',
       serviceName: title,
-      prefs: settings(),
+      prefs: { ...settings(), ...streamOverrides(opts) },
       savePrefs: patch => setSettings(patch),
       canStopGame: Boolean(o.stream.canStopGame),
+      startFullScreen: Boolean(opts && opts.fullScreen === true),
       onClosed: (closed) => {
         if (streamWindow === closed) streamWindow = null;
         pushState();
@@ -760,6 +770,16 @@ function createLink(o) {
     pushState();
     await win.open();
     return true;
+  }
+
+  /** The picture choices a stream may start with instead of the saved defaults (only valid ones). */
+  function streamOverrides(opts) {
+    const out = {};
+    if (!opts || typeof opts !== 'object') return out;
+    if (QUALITY_MODES.includes(opts.quality)) out.quality = opts.quality;
+    if (FPS_CAPS.includes(opts.fps)) out.fps = opts.fps;
+    if (PRIORITIES.includes(opts.priority)) out.priority = opts.priority;
+    return out;
   }
 
   /** Close connections to hosts, except one a stream window is using (unless everything). */

@@ -393,6 +393,30 @@ function activate(context) {
     if (typeof gameId !== 'string') throw new Error('Unknown game');
     return updateGame(gameId, patch);
   });
+  // The same per-game choices for streaming clients' pre-launch panel (only these fields; the
+  // app checks each value). The profile's exe and the overlay shortcut aren't offered.
+  ctx.gameSettings.register({
+    id: 'driver',
+    title: 'NVIDIA driver settings',
+    fields: [
+      { key: 'enabled', label: 'Use these driver settings for this game', type: 'boolean' },
+      ...drs.FEATURES.map(f => (f.number
+        ? { key: f.key, label: f.label, type: 'number', min: f.number.min, max: f.number.max, step: 1, help: f.help }
+        : { key: f.key, label: f.label, type: 'enum', options: f.options, help: f.help })),
+      { key: 'applyOnLaunch', label: 'Write them again just before the game starts', type: 'boolean' },
+    ],
+    get(gameId) {
+      const game = ctx.games.get(gameId);
+      if (!game) return {};
+      const s = gameSetting(game);
+      return { enabled: s.enabled, applyOnLaunch: s.applyOnLaunch, ...s.choices };
+    },
+    async set(gameId, values) {
+      const { enabled, applyOnLaunch, ...choices } = values;
+      const state = await updateGame(gameId, { enabled, applyOnLaunch, choices });
+      if (state && state.error) throw new Error(`Saved, but the driver profile wasn't written: ${state.error}`);
+    },
+  });
 
   // Write the profile before the exe starts: the driver reads it at start-up.
   ctx.onBeforeLaunch(async (game) => {

@@ -404,6 +404,63 @@ async function overlayState(ctx) {
 }
 ```
 
+**Per-game settings (`ctx.gameSettings`)** *(1.5.6)*. A declared, typed schema
+for settings an extension keeps per game. The app can show them to the user
+outside the extension's own page: today the streaming clients' **pre-launch
+panel** (Game Streaming on another PC, Phone Streaming on a phone) lists them
+before a game starts, so a paired device can change them. A local panel could
+render the same groups later.
+
+| Member | Description |
+| --- | --- |
+| `ctx.gameSettings.register(group)` | Declare a group: `{ id, title, order?, fields, get(gameId), set(gameId, values) }`. `id` is lowercase letters, digits, `.` and `-`; its full key is `"<extensionId>/<id>"`. `order` (default 100) sorts the groups; lower comes first (Stream Settings uses 0, the app's own **Game** group 10). `fields` is an array, or a function of the game (a frozen copy) that returns one, for fields that depend on the game (Mod Manager: one per mod). `get` returns the values (`{ key: value }`, may be async); `set` saves a change (may be async; throw to report an error). Returns an unregister function; the group is removed when the extension is turned off, like an `ipc.handle`. Registering the same `id` twice throws. |
+| `ctx.gameSettings.list(gameId, options?)` | Every running extension's groups for an installed game, with values: `[{ group, extensionId, extensionName, title, order, fields, values, error? }]`. Hidden games are refused unless `{ includeHidden: true }`. For streaming extensions; others rarely need it. |
+| `ctx.gameSettings.set(gameId, groupKey, values, options?)` | Change some of one group's values, checked as below. Resolves to `{ values, error? }`: the group's values read again after `set` (with `error` when `set` threw). Rejects when the change is refused. |
+
+A field is `{ key, label, type, help? }` plus, by type:
+
+| `type` | Also | Allowed values |
+| --- | --- | --- |
+| `'boolean'` | | `true` / `false` |
+| `'enum'` | `options: [{ value, label }]` (1 to 100; a plain string or number is its own label) | exactly one of the option values: strings (at most 200 characters) or finite numbers |
+| `'number'` | `min`, `max` (required), `step?`, `unit?` (e.g. `'fps'`) | a finite number in `min`–`max`, and a whole number of `step`s from `min` when `step` is given |
+
+`key` is letters, digits, `_`, `.` and `-` (at most 64); at most 100 fields a group.
+A schema that breaks these rules throws in `register` (or, for a `fields`
+function, makes that group show an error).
+
+**What `set` receives.** Only what passed the app's checks: the game is installed
+(in the last scan; hidden games are refused to streaming clients), your
+extension is running, every key is one of the group's fields, and every value is
+allowed by its field. Anything else is refused before your code runs, with a
+message naming the field. `values` holds only the keys being changed. What
+`get` returns is cleaned the same way before anyone sees it: undeclared keys are
+dropped, and a value the schema doesn't allow is shown as `null` (none chosen).
+Each group's `get` and `set` run on their own, with time limits (5 s and 60 s):
+one extension's failure shows as an error on its own group only.
+
+**Security rule: only settings that are safe for a paired device to change.**
+A device paired for streaming is trusted to play, not to run programs on this
+PC. A field must never be free text that becomes a path, a command, launch
+arguments, a URL or a key combination, which is why there is no text type: a
+string is only ever one of an enum's fixed options. Never declare anything that
+runs a program or touches arbitrary files: custom launch commands and their
+"Start in", launch arguments, full screen or overlay shortcuts, save folders,
+adding or removing mod files. Choosing between fixed, safe things this PC
+already has (the game's own scanned executables, Steam, an existing mod's
+on/off) is fine. Streaming extensions also check that the device is paired and
+limit how often one device may change settings (`_streaming/game-settings-remote.js`).
+
+```js
+ctx.gameSettings.register({
+  id: 'game',
+  title: 'Performance Mode',
+  fields: [{ key: 'on', label: 'Switch to the performance power plan while this game runs', type: 'boolean' }],
+  get: gameId => ({ on: isOn(gameId) }),
+  set: (gameId, { on }) => setOn(gameId, on), // `on` is a boolean: the app checked it
+});
+```
+
 **Before a launch**
 
 | Member | Description |
@@ -1343,6 +1400,20 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
   `wake.js`, `capture.*`, `player.*`, `window-preload.js`.
 
 - Uses `ctx.games.launch` and `ctx.games.image` (added for it in 1.5.0).
+
+- **Settings before a launch** *(0.8.0)*. Choosing **Stream** or **Resume**
+  opens a pre-launch panel in the browser (never in the stream window): the
+  game's settings on the host, from one `'game-settings'` request, with
+  **Stream Settings** first and then the other groups by `order`, each
+  collapsible with its extension's name, and a big **Play** / **Resume**
+  button. A change is saved at once (`'game-settings-set'` for one group; the
+  host checks it as `ctx.gameSettings.set` does, the device's pairing is the
+  link itself, and one device may make 20 changes in 10 seconds), with
+  "Saved" or the error inline. A host without this version: the panel says so
+  and Play works as before. Stream Settings' own choices for how this PC shows
+  the stream (quality, frame rate cap, what Automatic aims for, opening the
+  window in full screen) are kept here, per host and game (`streamPrefs`), and
+  used only while the host has Stream Settings on.
 - `secure-channel.js`: the connection between the two PCs, with no extra
   packages. Length-prefixed frames over TCP: two plain hello frames with
   X25519 keys made for this connection only, then AES-256-GCM in both
@@ -1805,6 +1876,16 @@ landscape, screen kept on, the stream menu, the controller in the library).*
   `X-GLM-Phone: 1` (which needs a CORS preflight the server never allows) and,
   when the browser sends one, a matching `Origin`. Pages get a strict CSP
   (`'self'` only), `nosniff`, `no-referrer` and `frame-ancestors 'none'`.
+- **Settings before Play** *(0.4.0)*: the game's sheet lists its settings on
+  the PC (`GET /api/game-settings?id=` → `{ groups }`, one request; see
+  `ctx.gameSettings`), Stream Settings first, each collapsible, saved at once
+  (`POST /api/game-settings { gameId, group, values }` → `{ values, error? }`,
+  checked on the PC as `ctx.gameSettings.set` does, only for the paired phone,
+  20 changes in 10 seconds at most per phone). Stream Settings' picture choices
+  (quality, frame rate cap, what Automatic aims for) are the phone's own, kept
+  in its browser per game and used while the PC has Stream Settings on. Its
+  controller type for the game replaces **Controller appears on the PC as** for
+  that game's streams.
 - **API** (`main.js` routes, `server.js` serving): `GET /api/me`,
   `POST /api/pair { pin, name }`, `POST /api/unpair`, `GET /api/library`
   (installed games that aren't hidden: id, name, favorite, playing,
@@ -1942,6 +2023,42 @@ landscape, screen kept on, the stream menu, the controller in the library).*
   presses, and the rotate note in portrait. Not yet tested on a real phone,
   with a real controller, on a second network device, or full screen,
   landscape and the wake lock (they need a real tap).
+
+### `stream-settings/`: Stream Settings
+
+Per-game choices for streams of this PC's games, shown first (`order` 0) in
+the streaming clients' pre-launch panel. Turn it on on the PC that hosts the
+games; it is useful with Game Streaming or Phone Streaming on.
+
+- **On the host** (this extension's storage, `games`), because the host itself
+  applies them and a client can't get around them: **Input** (keyboard, mouse
+  and controller, or controller only: `HostSession` drops the client's
+  keyboard and mouse), **Controller type on the host** (default, match, Xbox 360
+  or DualShock 4: the virtual controller is made on the host; default leaves
+  Phone Streaming's setting in charge), and **Press the game's full screen
+  shortcut when it starts** (once the game a stream started is first in front,
+  the host presses the shortcut set in the game's launch options, or F11, as
+  the stream menu's Full screen on host does; never a key from the client; not
+  when resuming a running game).
+- **On the client**, per host and game, because they depend on the screen and
+  connection the stream is watched on: quality, frame rate cap, what
+  Automatic aims for and (on a PC) opening the stream window in full screen.
+  Game Streaming keeps them in its storage, Phone Streaming in the phone's
+  browser. Shown in the same section, under "On this PC" / "On this phone".
+- Streaming extensions read the host choices with
+  `ctx.extensions.call('stream-settings', 'host-prefs', gameId)`.
+
+**Other bundled extensions in the pre-launch panel** (`ctx.gameSettings`):
+NVIDIA (use the settings, the four driver choices, write again before launch),
+Performance Mode (on/off), Controller (mapping on/off, default or the game's own
+layout), Mod Manager (each existing mod on/off; the folder sync's checks still
+apply and their errors are shown), Back Up Saves After Playing (on/off),
+Backlog Status (status) and the app's own **Game** group (which of the game's
+own executables or Steam the Launch button starts, and favorite). Not offered:
+NVIDIA's profile exe and overlay shortcut, the controller layouts themselves,
+adding, removing, renaming or retargeting mods, Play modded's exe, save folders,
+hiding a game (a hidden game disappears from the client, which couldn't undo
+it), custom launch commands, launch arguments and full screen shortcuts.
 
 ### `mod-manager/`: Mod Manager
 

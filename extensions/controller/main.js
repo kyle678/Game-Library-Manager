@@ -133,6 +133,31 @@ function activate(context) {
     return { success: true, ...setting };
   });
 
+  // For streaming clients' pre-launch panel: mapping on/off and which layout (the layouts
+  // themselves are edited on this PC only).
+  ctx.gameSettings.register({
+    id: 'game',
+    title: 'Controller as keyboard & mouse',
+    fields: [
+      { key: 'enabled', label: 'Map the controller to keyboard and mouse in this game', type: 'boolean' },
+      { key: 'layout', label: 'Layout', type: 'enum', options: [{ value: 'default', label: 'Default layout' }, { value: 'custom', label: 'This game\'s own layout' }] },
+    ],
+    get(gameId) {
+      const s = pad.normalizeGameSetting(gameSettings()[gameId], settings().defaultProfile);
+      return { enabled: s.enabled, layout: s.layout };
+    },
+    set(gameId, values) {
+      const all = gameSettings();
+      const current = pad.normalizeGameSetting(all[gameId], settings().defaultProfile);
+      const setting = pad.normalizeGameSetting({ ...current, ...values }, settings().defaultProfile);
+      if (!setting.enabled && setting.layout === 'default' && !setting.profile) delete all[gameId];
+      else all[gameId] = setting;
+      ctx.storage.set('controllerGames', all);
+      pushConfig();
+      sendStatus();
+    },
+  });
+
   ctx.ipc.handle('preview', (on) => {
     previewOpen = Boolean(on);
     mapper.setMonitoring(previewOpen);

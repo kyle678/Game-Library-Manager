@@ -593,6 +593,33 @@ function activate(context) {
     }
     return counts;
   });
+  // Streaming clients' pre-launch panel: turn the game's existing mods on or off, one
+  // checkbox per mod (keys are mod ids). Nothing else: no adding, removing or moving files.
+  // Each change syncs the game folder as the page's toggle does (game not running, one
+  // operation at a time); its error goes back to the client.
+  ctx.gameSettings.register({
+    id: 'mods',
+    title: 'Mods',
+    fields: game => readMods(game.id).slice(0, 100).map(m => ({ key: m.id, label: m.name, type: 'boolean' })), // the app's limit per group
+    get: gameId => Object.fromEntries(readMods(gameId).map(m => [m.id, m.enabled])),
+    async set(gameId, values) {
+      const problems = [];
+      try {
+        for (const [modId, on] of Object.entries(values)) {
+          const result = await change(gameId, (mods) => {
+            const mod = mods[findMod(mods, modId)];
+            if (mod.enabled === on) return false;
+            mod.enabled = on;
+            return true;
+          });
+          if (result && Array.isArray(result.problems)) problems.push(...result.problems);
+        }
+      } finally {
+        if (ctx) ctx.ipc.send('counts-changed');
+      }
+      if (problems.length) throw new Error(`Some files couldn't be changed: ${problems.slice(0, 3).join('; ')}${problems.length > 3 ? ' …' : ''}`);
+    },
+  });
   ctx.ipc.handle('set-play-exe', (gameId, exe) => setPlayExe(gameId, exe));
   ctx.ipc.handle('play', gameId => playModded(gameId));
   ctx.on('games-scanned', () => ctx && ctx.ipc.send('counts-changed'));

@@ -629,21 +629,202 @@
           .finally(() => {
             loadingCovers -= 1;
             if (!browser) return;
-            if (view.name === 'library' && view.hostId === job.hostId) showCover(job.gameId);
+            if ((view.name === 'library' || view.name === 'prelaunch') && view.hostId === job.hostId) showCover(job.gameId);
             pumpCovers();
           });
       }
     }
 
     function showCover(gameId) {
-      const game = view.games && view.games.find(g => g.id === gameId);
+      const games = view.name === 'prelaunch' ? view.back.games : view.games;
+      const game = games && games.find(g => g.id === gameId);
       if (!game) return;
       const tile = root.querySelector(`.gs-tile[data-game="${CSS.escape(gameId)}"] .gs-tile-cover`);
       if (tile) tile.outerHTML = coverHtml(game, 'gs-tile-cover');
-      if (view.selected === gameId) {
+      if (view.selected === gameId || (view.name === 'prelaunch' && view.game.id === gameId)) {
         const big = root.querySelector('.gs-detail-cover');
         if (big) big.outerHTML = coverHtml(game, 'gs-detail-cover');
       }
+    }
+
+    // ---------- pre-launch panel ----------
+    //
+    // Before a game streams: its settings on the host (the groups its extensions
+    // declared, one request: 'game-settings'), Stream Settings first, then the
+    // others by order, each collapsible; then Play / Resume. Every change is saved
+    // at once (on the host, checked there; this PC's own stream choices here).
+    // Shown here in the app, never in the stream window.
+
+    const STREAM_GROUP = 'stream-settings/stream';
+    const CLIENT_GROUP = '@this-pc';
+    const openSections = new Set([STREAM_GROUP]);
+    let statusTimers = [];
+
+    async function openPrelaunch(gameId) {
+      const back = view.name === 'library' ? view : null;
+      const game = back && back.games && back.games.find(g => g.id === gameId);
+      if (!game) return;
+      const { hostId } = back;
+      view = { name: 'prelaunch', hostId, hostName: back.hostName, game, back, groups: null, client: null, error: null, older: false, status: new Map() };
+      render();
+      const [remote, local] = await Promise.allSettled([call('game-settings', hostId, gameId), call('stream-prefs', hostId, gameId)]);
+      if (view.name !== 'prelaunch' || view.game.id !== gameId || view.hostId !== hostId) return;
+      if (remote.status === 'fulfilled') {
+        view.groups = (remote.value && Array.isArray(remote.value.groups)) ? remote.value.groups : [];
+      } else if (/Unknown request/.test(errorText(remote.reason))) {
+        view.groups = [];
+        view.older = true;
+      } else {
+        view.groups = [];
+        view.error = errorText(remote.reason);
+      }
+      view.client = local.status === 'fulfilled' ? local.value : null;
+      render();
+    }
+
+    /** Sections in the order shown: [{ key, title, sub, parts: [{ group, label?, fields, values }], error }]. */
+    function prelaunchSections() {
+      const groups = view.groups || [];
+      const stream = groups.find(g => g.group === STREAM_GROUP);
+      const sections = [];
+      if (stream) {
+        const parts = [{ ...stream, label: `On ${view.hostName}` }];
+        if (view.client) parts.push({ group: CLIENT_GROUP, label: 'On this PC', fields: view.client.fields, values: view.client.values });
+        sections.push({ key: STREAM_GROUP, title: 'Stream Settings', sub: '', parts, error: stream.error || null });
+      }
+      for (const g of groups) {
+        if (g === stream) continue;
+        sections.push({ key: g.group, title: g.title, sub: g.extensionName && g.extensionName !== g.title ? g.extensionName : '', parts: [g], error: g.error || null });
+      }
+      return sections;
+    }
+
+    function findPart(groupKey) {
+      if (groupKey === CLIENT_GROUP) return view.client ? { group: CLIENT_GROUP, ...view.client } : null;
+      return (view.groups || []).find(g => g.group === groupKey) || null;
+    }
+
+    function fieldRowHtml(part, f) {
+      const value = part.values ? part.values[f.key] : null;
+      const st = view.status.get(`${part.group}|${f.key}`);
+      const attrs = `data-pre-group="${escapeHtml(part.group)}" data-pre-key="${escapeHtml(f.key)}"${st && st.saving ? ' disabled' : ''}`;
+      const status = st ? `<span class="gs-pre-status${st.error ? ' error' : ''}" role="status">${escapeHtml(st.text)}</span>` : '';
+      const help = f.help ? `<span class="gs-pre-help">${escapeHtml(f.help)}</span>` : '';
+      let control;
+      if (f.type === 'boolean') {
+        control = `<input type="checkbox" ${attrs}${value === true ? ' checked' : ''}>`;
+        return `<div class="gs-pre-row" data-row="${escapeHtml(`${part.group}|${f.key}`)}">
+          <label class="gs-pre-bool">${control}<span class="gs-pre-label">${escapeHtml(f.label)}</span>${status}</label>${help}</div>`;
+      }
+      if (f.type === 'enum') {
+        control = `<select ${attrs}>${value === null || value === undefined ? '<option value="" selected disabled>—</option>' : ''}${f.options.map((o, i) => `<option value="${i}"${o.value === value ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}</select>`;
+      } else {
+        control = `<span class="gs-pre-number"><input type="number" ${attrs} min="${f.min}" max="${f.max}" step="${f.step === undefined ? 'any' : f.step}" value="${typeof value === 'number' ? value : ''}">${f.unit ? `<span>${escapeHtml(f.unit)}</span>` : ''}</span>`;
+      }
+      return `<div class="gs-pre-row" data-row="${escapeHtml(`${part.group}|${f.key}`)}">
+        <label class="gs-pre-field"><span class="gs-pre-label">${escapeHtml(f.label)}</span>${control}${status}</label>${help}</div>`;
+    }
+
+    function partHtml(part) {
+      return `${part.label ? `<div class="gs-pre-part">${escapeHtml(part.label)}</div>` : ''}${(part.fields || []).map(f => fieldRowHtml(part, f)).join('')}`;
+    }
+
+    function renderPrelaunch() {
+      const { game } = view;
+      const loading = view.groups === null;
+      const canPlay = game.playing || game.launchable;
+      const sections = loading ? [] : prelaunchSections();
+      root.innerHTML = `
+        <div class="gs-lib-head">
+          <button type="button" class="action-btn secondary small" data-gs-act="pre-back">← ${escapeHtml(view.hostName)}</button>
+          <h2>${escapeHtml(game.name)}</h2>
+        </div>
+        <div class="gs-pre">
+          <div class="gs-pre-side">
+            ${coverHtml(game, 'gs-detail-cover')}
+            <button type="button" class="primary-btn gs-stream-btn gs-pre-play" data-gs-act="play"${!canPlay || loading ? ' disabled' : ''}>▶ ${game.playing ? 'Resume' : 'Play'}</button>
+            <p class="setting-hint">${loading ? `Loading its settings from ${escapeHtml(view.hostName)}…`
+              : game.playing ? `Running on ${escapeHtml(view.hostName)} now: shows it here without starting it again.`
+                : canPlay ? `Starts it on ${escapeHtml(view.hostName)} and shows it here in its own window.` : 'No program to start was found for this game.'}</p>
+          </div>
+          <div class="gs-pre-sections">
+            ${view.error ? `<p class="setting-hint error">Could not load the game's settings: ${escapeHtml(view.error)}</p>` : ''}
+            ${view.older ? `<p class="setting-hint">${escapeHtml(view.hostName)} has an older version of Game Library Manager: its settings can't be changed from here.</p>` : ''}
+            ${!loading && !sections.length && !view.error && !view.older ? `<p class="setting-hint">No settings to change for this game. Extensions on ${escapeHtml(view.hostName)} (such as Stream Settings, NVIDIA or Performance Mode) add them here when they're on.</p>` : ''}
+            ${sections.length ? '<p class="setting-hint">Changes are saved right away.</p>' : ''}
+            ${sections.map(s => `
+              <details class="gs-pre-section" data-section="${escapeHtml(s.key)}"${openSections.has(s.key) ? ' open' : ''}>
+                <summary><span class="gs-pre-title">${escapeHtml(s.title)}</span>${s.sub ? `<span class="gs-pre-sub">${escapeHtml(s.sub)}</span>` : ''}</summary>
+                <div class="gs-pre-body">
+                  ${s.error ? `<p class="setting-hint error">${escapeHtml(s.error)}</p>` : ''}
+                  ${s.parts.map(partHtml).join('')}
+                </div>
+              </details>`).join('')}
+          </div>
+        </div>`;
+      if (!covers.has(coverKey(game.id))) queueCover(game.id);
+    }
+
+    /** Re-draw one group's rows in place (keeps the rest, and what's open, as it is). */
+    function updatePart(part) {
+      for (const f of part.fields || []) {
+        const row = [...root.querySelectorAll('.gs-pre-row')].find(r => r.dataset.row === `${part.group}|${f.key}`);
+        if (row) row.outerHTML = fieldRowHtml(part, f);
+      }
+    }
+
+    async function saveField(el) {
+      if (view.name !== 'prelaunch') return;
+      const groupKey = el.dataset.preGroup;
+      const key = el.dataset.preKey;
+      const part = findPart(groupKey);
+      const field = part && part.fields.find(f => f.key === key);
+      if (!field) return;
+      const statusKey = `${groupKey}|${key}`;
+      let value;
+      if (field.type === 'boolean') value = el.checked;
+      else if (field.type === 'enum') value = field.options[Number(el.value)] ? field.options[Number(el.value)].value : undefined;
+      else value = el.value.trim() === '' ? NaN : Number(el.value);
+      if (value === undefined || (field.type === 'number' && !Number.isFinite(value))) {
+        view.status.set(statusKey, { error: true, text: 'Enter a number' });
+        updatePart(part);
+        return;
+      }
+      const at = view;
+      at.status.set(statusKey, { saving: true, text: 'Saving…' });
+      updatePart(part);
+      let next = { error: true, text: 'Not saved' };
+      try {
+        if (groupKey === CLIENT_GROUP) {
+          at.client.values = await call('set-stream-prefs', at.hostId, at.game.id, { [key]: value });
+          next = { text: 'Saved' };
+        } else {
+          const result = await call('game-settings-set', at.hostId, at.game.id, groupKey, { [key]: value });
+          const group = (at.groups || []).find(g => g.group === groupKey);
+          if (group && result && result.values) group.values = result.values;
+          next = result && result.error ? { error: true, text: result.error } : { text: 'Saved' };
+        }
+      } catch (err) {
+        next = { error: true, text: errorText(err) };
+      }
+      at.status.set(statusKey, next);
+      if (view !== at) return;
+      updatePart(findPart(groupKey));
+      if (!next.error) {
+        statusTimers.push(setTimeout(() => {
+          if (at.status.get(statusKey) !== next) return;
+          at.status.delete(statusKey);
+          if (view === at) updatePart(findPart(groupKey));
+        }, 2000));
+      }
+    }
+
+    function playFromPrelaunch() {
+      const { hostId, game } = view;
+      const streamSettings = Boolean(view.groups && view.groups.some(g => g.group === STREAM_GROUP));
+      view = view.back;
+      render();
+      watch(hostId, game.id, { streamSettings });
     }
 
     // ---------- streaming ----------
@@ -672,9 +853,9 @@
       }
     }
 
-    async function watch(hostId, gameId) {
+    async function watch(hostId, gameId, opts) {
       try {
-        await call('watch', hostId, gameId);
+        await call('watch', hostId, gameId, opts);
       } catch (err) {
         glm.notify(errorText(err), 'error');
       }
@@ -684,6 +865,7 @@
 
     function render() {
       if (view.name === 'library') renderLibrary();
+      else if (view.name === 'prelaunch') renderPrelaunch();
       else renderHosts();
     }
 
@@ -706,9 +888,20 @@
       else if (act === 'back') { view = { name: 'hosts' }; message = null; render(); }
       else if (act === 'retry') openLibrary(view.hostId);
       else if (act === 'wake') wake();
-      else if (act === 'stream') watch(view.hostId, view.selected);
-      else if (act === 'resume') watch(view.hostId, btn.dataset.id);
+      else if (act === 'stream') openPrelaunch(view.selected);
+      else if (act === 'resume') openPrelaunch(btn.dataset.id);
+      else if (act === 'pre-back') { view = view.back; render(); }
+      else if (act === 'play') playFromPrelaunch();
     });
+    root.addEventListener('change', (e) => {
+      if (e.target.dataset && e.target.dataset.preGroup) saveField(e.target);
+    });
+    root.addEventListener('toggle', (e) => {
+      const section = e.target.closest && e.target.closest('.gs-pre-section');
+      if (!section) return;
+      if (section.open) openSections.add(section.dataset.section);
+      else openSections.delete(section.dataset.section);
+    }, true);
     root.addEventListener('submit', (e) => {
       e.preventDefault();
       if (!busy) submitPair(e.target);
@@ -721,6 +914,19 @@
     });
 
     unsubs.push(glm.on(EXT, 'library-changed', ({ hostId }) => {
+      // The pre-launch panel: keep its library up to date, and its Play / Resume button.
+      if (view.name === 'prelaunch' && view.hostId === hostId && view.back.games) {
+        const at = view;
+        call('library', hostId).then((lib) => {
+          at.back.games = (lib.games || []).slice().sort((a, b) => a.name.localeCompare(b.name));
+          const game = at.back.games.find(g => g.id === at.game.id);
+          if (!game || view !== at) return;
+          at.game = game;
+          const btn = root.querySelector('.gs-pre-play');
+          if (btn) btn.textContent = `▶ ${game.playing ? 'Resume' : 'Play'}`;
+        }).catch(() => {});
+        return;
+      }
       if (view.name === 'library' && view.hostId === hostId && view.games) {
         call('library', hostId).then((lib) => {
           if (view.hostId !== hostId) return;
@@ -732,6 +938,7 @@
       }
     }));
     unsubs.push(glm.on(EXT, 'disconnected', ({ hostId, reason }) => {
+      if (view.name === 'prelaunch' && view.hostId === hostId) view = view.back;
       if (view.name === 'library' && view.hostId === hostId && view.games) {
         view.games = null;
         view.error = `Disconnected from ${view.hostName}: ${reason}`;
@@ -746,6 +953,8 @@
         if (view.name === 'hosts' && !busy && !typing) render();
       },
       dispose() {
+        for (const t of statusTimers) clearTimeout(t);
+        statusTimers = [];
         if (observer) observer.disconnect();
         for (const off of unsubs) off();
         unsubs = [];
