@@ -663,6 +663,10 @@ static class GlmStreamInput {
   // <path>", once each). A launcher that has already closed still counts as
   // the parent for a short while (LAUNCHER_GONE_MS), so a hand-off where the
   // launcher quits at once is followed.
+  // A command prompt or script host the game starts (a launcher that runs a
+  // .cmd or .ps1 to start the real game) is looked through: it is never the
+  // game (no picture, input or sound), but the programs it starts are
+  // followed as if the game had started them ("follow-through <path>").
   [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr h, out long creation, out long exit, out long kernel, out long user);
 
   static readonly HashSet<string> NEVER_FOLLOW = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
@@ -678,8 +682,15 @@ static class GlmStreamInput {
     "outlook.exe", "olk.exe", "thunderbird.exe", "winword.exe", "excel.exe", "powerpnt.exe", "onenote.exe",
     "code.exe", "notepad++.exe", "sublime_text.exe", "spotify.exe", "obs64.exe",
   };
+  static readonly HashSet<string> PASS_THROUGH = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+    "cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe",
+  };
   const long LAUNCHER_GONE_MS = 15000;
   const int MAX_REMEMBERED_GAME_PIDS = 512;
+  const int MAX_PASS_THROUGH = 64;
+
+  /** Shells the game started (see above): their start time, and since when they're gone (0: running). */
+  static readonly Dictionary<int, long[]> passThroughPids = new Dictionary<int, long[]>();
 
   /** Game process ids seen: their start time, and since when they're gone (0: running). */
   static readonly Dictionary<int, long[]> seenGamePids = new Dictionary<int, long[]>();
@@ -715,8 +726,14 @@ static class GlmStreamInput {
     } finally { CloseHandle(snap); }
     int self = Process.GetCurrentProcess().Id;
     long now = followClock.ElapsedMilliseconds;
+    // Shells the game started that are gone (or whose id is another program's now): forget them later.
+    foreach (int pid in new List<int>(passThroughPids.Keys)) {
+      long[] v = passThroughPids[pid];
+      if (v[1] == 0) { if (!parent.ContainsKey(pid) || StartTime(pid) != v[0]) v[1] = Math.Max(1, now); }
+      else if (now - v[1] > LAUNCHER_GONE_MS) passThroughPids.Remove(pid);
+    }
     var game = new HashSet<int>();
-    for (int pass = 0; pass < 4; pass++) { // a launcher, its runner, the game
+    for (int pass = 0; pass < 6; pass++) { // a launcher, a .cmd, a .ps1, a runner, the game
       game.Clear();
       foreach (int pid in parent.Keys) {
         if (pid == self || pid == 0 || !IsGamePid(pid)) continue;
@@ -727,17 +744,29 @@ static class GlmStreamInput {
       bool added = false;
       foreach (var kv in parent) {
         int pid = kv.Key, par = kv.Value;
-        if (pid == self || pid == 0 || game.Contains(pid)) continue;
+        if (pid == self || pid == 0 || game.Contains(pid) || passThroughPids.ContainsKey(pid)) continue;
         long[] up;
-        if (!seenGamePids.TryGetValue(par, out up) || up[0] == 0) continue;
-        if (!game.Contains(par)) {
-          if (parent.ContainsKey(par)) continue;                        // that id is another program's now
-          if (up[1] != 0 && now - up[1] > LAUNCHER_GONE_MS) continue;   // gone too long ago
-        }
+        if (seenGamePids.TryGetValue(par, out up)) {
+          if (!game.Contains(par)) {
+            if (parent.ContainsKey(par)) continue;                        // that id is another program's now
+            if (up[1] != 0 && now - up[1] > LAUNCHER_GONE_MS) continue;   // gone too long ago
+          }
+        } else if (passThroughPids.TryGetValue(par, out up)) {
+          if (up[1] != 0 && (parent.ContainsKey(par) || now - up[1] > LAUNCHER_GONE_MS)) continue; // reused id, or gone too long ago
+        } else continue;
+        if (up[0] == 0) continue;
         long start = StartTime(pid);
         if (start == 0 || start < up[0]) continue; // started before it: not its child (a reused id)
         string norm = NormalizeExe(ProcessPath(pid));
         if (norm == null) continue;
+        if (PASS_THROUGH.Contains(Path.GetFileName(norm))) { // looked through, never the game
+          if (passThroughPids.Count < MAX_PASS_THROUGH) {
+            passThroughPids[pid] = new long[] { start, 0 };
+            FollowNote("follow-through " + norm);
+            added = true;
+          }
+          continue;
+        }
         if (!SafeToFollow(norm) || !AddGameExe(norm)) {
           if (followRefused.Count < 256 && followRefused.Add(norm)) FollowNote("follow-refused " + norm);
           continue;

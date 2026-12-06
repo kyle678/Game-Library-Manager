@@ -1708,6 +1708,12 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
     GOG Galaxy, the Xbox app...), embedded browsers (WebView2, CEF), and
     chat, mail, office and editor programs. A launcher that quits within
     300 ms of starting the game may not be seen.
+    *1.6.4:* a command prompt or script host the game starts (`cmd.exe`,
+    PowerShell, `wscript`/`cscript`: a launcher that runs a `.cmd` or `.ps1`
+    to start the real game or a runner) is looked through
+    (`follow-through <path>`, logged): it is never the game (no picture, input
+    or sound), but the programs it starts are followed as if the game had
+    started them, under the same rules.
   - Input reaches the host only while a window of a program from the game's
     folder is in front. Releases always get through, so nothing stays held.
     Keys that would leave the game are never sent: the Windows keys,

@@ -291,6 +291,7 @@ class InputSink {
           else if (line.startsWith('fx-refused ')) this.log.info(`input helper: not treated as the game: ${line.slice(11)}`);
           else if (line.startsWith('follow ')) this.onGame({ followed: line.slice(7) });
           else if (line.startsWith('follow-refused ')) this.log.info(`input helper: started by the game, but not treated as the game: ${line.slice(15)}`);
+          else if (line.startsWith('follow-through ')) this.log.info(`input helper: started by the game, looking through it (never shown) for the programs it starts: ${line.slice(15)}`);
           else if (/^fill [a-z-]+$/.test(line)) {
             const result = line.slice(5);
             this.onGame({ fill: result });
