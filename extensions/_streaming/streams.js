@@ -16,6 +16,8 @@
  *                            'stream-quality' (sessionId, mode, { fps, priority }): mode auto | high | medium | low,
  *                              fps 30 | 60 | 120 (a cap), priority latency | balanced | quality (for auto)
  *                            'stream-stop' (sessionId, { closeGame }) closeGame: also close the game (Game Streaming)
+ *                            'stream-fill' (sessionId) -> { filled, text }: "Fill the screen" / "Restore window"
+ *                              (a game only; see HostSession.toggleFill)
  *   host -> client pushes:   'signal' { sessionId, msg }, 'stream-ended' { sessionId, reason }
  * Signal messages: offer / answer / candidate (WebRTC), and stats / state from the host.
  *
@@ -44,6 +46,17 @@ const VIDEO = { maxHeight: 1080, fps: 120, bitrate: 20000000 };
 const QUALITY_MODES = new Set(['auto', 'high', 'medium', 'low']);
 const PRIORITIES = new Set(['latency', 'balanced', 'quality']);
 const FPS_CAPS = new Set([30, 60, 120]);
+// What the client is told after "Fill the screen", by the helper's answer (input-helper.cs Fill).
+const FILL_TEXT = {
+  on: t => `${t} now fills the host's screen. Use Restore window to put it back.`,
+  off: t => `${t}'s window is back as it was`,
+  already: t => `${t} already fills the host's screen (it's in full screen), so nothing was changed`,
+  'not-front': t => `${t} isn't in front on the host, so its window wasn't changed`,
+  none: t => `${t}'s main window isn't the one in front (a dialog may be open), so nothing was changed`,
+  changed: t => `${t} changed its window itself, so it was left as it is`,
+  busy: () => 'Still changing the window…',
+  failed: t => `The host couldn't change ${t}'s window (it may run as administrator)`,
+};
 const PAD_EVENTS = new Set(['g', 'gx', 'r', 'front', 'tap']); // what a controller-only client may send (and taps)
 const cleanMode = mode => (QUALITY_MODES.has(mode) ? mode : 'auto');
 const cleanPriority = p => (PRIORITIES.has(p) ? p : 'balanced');
@@ -152,6 +165,8 @@ class HostSession {
     // everything else is blacked out (capture.js). null until the helper reports.
     this.region = null;
     this.gameSeen = false;     // its programs have been seen running
+    this.filled = false;       // a game: its window fills the display ("Fill the screen", see toggleFill)
+    this.filling = false;
   }
 
   get title() {
@@ -310,6 +325,9 @@ class HostSession {
     if (this.ended) return;
     if (e.failed) {
       this.end(`The host couldn't follow the game window: ${e.failed}`);
+    } else if (typeof e.fill === 'string') {
+      if (e.fill === 'on') this.filled = true;
+      else if (e.fill === 'off' || e.fill === 'changed' || e.fill === 'already') this.filled = false;
     } else if (e.region) {
       this.region = e.region;
       this._toCapture({ type: 'mask', region: e.region });
@@ -371,6 +389,34 @@ class HostSession {
       if (opts.priority !== undefined) this.priority = cleanPriority(opts.priority);
     }
     this._toCapture({ type: 'quality', mode: this.quality, fps: this.fps, priority: this.priority });
+  }
+
+  /**
+   * The client's "Fill the screen" (Game Streaming and Phone Streaming), a
+   * toggle: the game's own main window made borderless and the size of the
+   * streamed display, or put back as it was ("Restore window"). The helper
+   * also puts it back when the stream ends. The client names nothing: only
+   * the game's window in front is ever changed (input-helper.cs Fill), and
+   * only on a connected game stream with the game in front on the streamed
+   * display (as Phone Streaming's overlay key). Throws when it can't be asked now.
+   * @returns {Promise<{ filled: boolean, text: string }>}
+   */
+  async toggleFill() {
+    if (this.kind !== 'game') throw new Error('Only a game stream can fill the screen');
+    if (this.state !== 'connected' || !this.input) throw new Error('The stream is still connecting');
+    if (!this.front || this.away) throw new Error(FILL_TEXT['not-front'](this.title));
+    if (this.filling) return { filled: this.filled, text: FILL_TEXT.busy(this.title) };
+    this.filling = true;
+    let result;
+    try {
+      result = await this.input.fill(!this.filled);
+    } finally {
+      this.filling = false;
+    }
+    const text = (FILL_TEXT[result] || FILL_TEXT.failed)(this.title);
+    this.ctx.log.info(`Stream of ${this.title}: fill the screen: ${result}`);
+    this._toClient({ type: 'fill', on: this.filled });
+    return { filled: this.filled, text };
   }
 
   /** A signal from the client: only an answer or ICE candidates. */
@@ -552,6 +598,8 @@ class StreamWindow {
       this._save(patch);
     } else if (msg.type === 'stop') {
       this._stop(msg.closeGame === true && this.canStopGame);
+    } else if (msg.type === 'fill') {
+      this._fill();
     } else if (msg.type === 'disconnect') {
       this.close();
     } else if (msg.type === 'fullscreen') {
@@ -583,6 +631,23 @@ class StreamWindow {
     const sessionId = this.sessionId;
     this.channel.request('stream-stop', sessionId, { closeGame })
       .catch(err => this._toPlayer({ type: 'notice', text: `Could not stop the game: ${err.message}` }));
+  }
+
+  /** The menu's Fill the screen / Restore window: the host decides what, and says how it went. */
+  _fill() {
+    if (this.kind !== 'game' || !this.sessionId || !this.channel) return;
+    this.channel.request('stream-fill', this.sessionId)
+      .then((r) => {
+        if (!r || typeof r !== 'object') return;
+        this._toPlayer({ type: 'fill', on: r.filled === true });
+        this._toPlayer({ type: 'notice', text: String(r.text || '') });
+      })
+      .catch((err) => {
+        const text = /^Unknown request/.test(err.message)
+          ? `${this.hostName} has an older version of ${this.serviceName} that can't do this. Update Game Library Manager there.`
+          : err.message;
+        this._toPlayer({ type: 'notice', text });
+      });
   }
 
   _toPlayer(msg) {

@@ -21,6 +21,7 @@ window.PhonePlayer = (deps) => {
   let sessionId = null;
   let game = null;
   let overlayKey = null;  // the PC's stats overlay shortcut (set there), or null: no menu item
+  let pcFilled = false;   // the game's window was made to fill the PC's screen (Fill the screen)
   let active = false;     // a stream is open in this view
   let ended = true;       // the stream is over (the view may still show why)
   let pending = [];       // events that arrived before the start request answered
@@ -118,6 +119,7 @@ window.PhonePlayer = (deps) => {
         case 'candidate': if (pc && msg.candidate) await pc.addIceCandidate(msg.candidate); break;
         case 'stats': hostStats = msg; break;
         case 'notice': hint(String(msg.text || ''), 8000); break;
+        case 'fill': pcFilled = msg.on === true; renderMenu(); break;
         case 'paused':
           paused = msg.paused !== false;
           if (!paused) status(firstFrame ? '' : 'Waiting for the picture…');
@@ -151,6 +153,7 @@ window.PhonePlayer = (deps) => {
     sessionId = null;
     pending = [];
     paused = false;
+    pcFilled = false;
     firstFrame = false;
     hostStats = null;
     channels = {};
@@ -522,6 +525,11 @@ If the PC shows a message, it needs an answer there.`);
     if (overlayKey && sessionId && !ended) {
       list.push({ id: 'pc-overlay', text: `PC stats overlay (${overlayKey})`, note: 'Shows or hides it on the PC, as pressing the shortcut there does', action: pressOverlayKey });
     }
+    if (sessionId && !ended) {
+      list.push(pcFilled
+        ? { id: 'pc-fill', text: 'Restore window', note: 'Puts the game’s window on the PC back as it was', action: toggleFill }
+        : { id: 'pc-fill', text: 'Fill the screen', note: 'For a game in a window on the PC (such as an emulator)', action: toggleFill });
+    }
     if (fullscreenSupported()) {
       list.push({ id: 'fullscreen', text: 'Full screen', value: isFullscreen() ? 'On' : 'Off', change: () => (isFullscreen() ? exitFullscreen() : enterFullscreen()) });
     }
@@ -551,6 +559,18 @@ If the PC shows a message, it needs an answer there.`);
     deps.api('POST', '/api/stream/overlay-key', { sessionId })
       .then(() => hint(`Pressed ${overlayKey} on the PC`, 2500))
       .catch(err => hint(`Could not press ${overlayKey}: ${err.message}`));
+  }
+
+  /** Fill the screen / Restore window: the PC picks the game's window and says how it went. */
+  function toggleFill() {
+    if (!sessionId) return;
+    deps.api('POST', '/api/stream/fill', { sessionId })
+      .then((r) => {
+        pcFilled = Boolean(r && r.filled);
+        if (r && r.text) hint(String(r.text), 5000);
+        renderMenu();
+      })
+      .catch(err => hint(`Could not change the game's window: ${err.message}`));
   }
 
   function renderMenu() {

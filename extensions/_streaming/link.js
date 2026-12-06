@@ -310,6 +310,11 @@ function createLink(o) {
       hostSession.signal(msg);
       return true;
     });
+    // "Fill the screen" / "Restore window": no arguments, the host picks the game's own window.
+    channel.handle('stream-fill', (sessionId) => {
+      if (!ownsSession(channel, sessionId)) throw new Error('This stream has ended');
+      return hostSession.toggleFill();
+    });
     channel.handle('stream-stop', (sessionId, opts) => {
       if (!ownsSession(channel, sessionId)) return true;
       const session = hostSession;

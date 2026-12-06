@@ -23,6 +23,7 @@
   let hostName = 'the host';
   let streamTitle = '';
   let canStopGame = false;
+  let hostFilled = false; // the game's window was made to fill the host's screen (Fill the screen)
   // Picture settings for this stream (the menu can save them as the defaults).
   const picture = { quality: 'auto', fps: 60, priority: 'balanced' };
   const QUALITY_NAMES = { auto: 'Automatic', high: 'High (1080p)', medium: 'Medium (720p)', low: 'Low (540p)' };
@@ -150,6 +151,10 @@ Click here to bring it back.`);
         case 'stats':
           hostStats = msg;
           if (menuOpen) renderPictureNow();
+          break;
+        case 'fill':
+          hostFilled = msg.on === true;
+          renderMenu();
           break;
         case 'fullscreen':
           windowFull = msg.on === true;
@@ -822,6 +827,7 @@ Click here to bring it back.`);
       case 'fullscreen': toggleFullscreen(); break;
       case 'disconnect': bridge.send({ type: 'disconnect' }); break;
       case 'stop': stopGame(); break;
+      case 'fill': bridge.send({ type: 'fill' }); break; // the host answers with 'fill' and a notice
       default: break;
     }
   }
@@ -903,6 +909,13 @@ Click here to bring it back.`);
         : 'Locked: the mouse stays in this window.';
     renderPads();
     $('stopGame').hidden = !canStopGame || ended;
+    // A game only: its window on the host made borderless and as big as the screen, or back.
+    $('fillBtn').hidden = desktop || ended;
+    $('fillBtn').textContent = hostFilled ? 'Restore window' : 'Fill the screen';
+    $('fillNote').hidden = desktop || ended;
+    $('fillNote').textContent = hostFilled
+      ? `${streamTitle || 'The game'} fills ${hostName}'s screen. Restore window puts it back (so does ending the stream).`
+      : `For a game in a window on ${hostName} (such as an emulator): makes it fill the screen there.`;
     menuEl.querySelector('[data-act="disconnect"]').textContent = ended ? 'Close this window' : 'Disconnect';
     $('endNote').textContent = ended ? '' : canStopGame
       ? `Disconnect leaves ${streamTitle || 'the game'} running on ${hostName}; Stop the game closes it there.`

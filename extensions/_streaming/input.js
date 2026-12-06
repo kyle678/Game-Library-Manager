@@ -247,10 +247,11 @@ class InputSink {
    * @param {boolean} [opts.hidePointer] keep every Windows pointer blank for the whole stream, so the
    *        capture never draws one (Phone Streaming); this.pointerReady settles once they are
    * @param {(e: { front?: boolean, procs?: number, failed?: string, adminPrompt?: boolean, region?: 'full'|number[][],
-   *        away?: boolean, untrusted?: true }) => void} [opts.onGame]
+   *        away?: boolean, untrusted?: true, fill?: string }) => void} [opts.onGame]
    *        whether the game is in front, how many of its programs run, or that the helper failed;
    *        away: the game is in front but on another monitor than the streamed one (nothing of it is
-   *        shown); untrusted: the streamed display can't be matched to a monitor (nothing is ever shown)
+   *        shown); untrusted: the streamed display can't be matched to a monitor (nothing is ever shown);
+   *        fill: the helper's answer to fill() (also one that came too late for it)
    */
   constructor(helperDir, rect, log, { onNotice = () => {}, gameDir = null, gamePrograms = [], onGame = () => {}, hidePointer = false, padAs = () => 'match' } = {}) {
     this.log = log;
@@ -261,6 +262,7 @@ class InputSink {
     this.padSeq = [-1, -1, -1, -1]; // controller states arrive unordered: keep only the newest
     this.proc = null;
     this.closed = false;
+    this.fillWaiting = null; // fill()'s answer, from the helper
     this.queue = [`d ${Math.round(rect.x)} ${Math.round(rect.y)} ${Math.round(rect.width)} ${Math.round(rect.height)}`];
     let pointerHidden = () => {};
     this.pointerReady = hidePointer ? new Promise((resolve) => { pointerHidden = resolve; }) : Promise.resolve();
@@ -286,6 +288,13 @@ class InputSink {
           else if (line === 'away 1' || line === 'away 0') this.onGame({ away: line === 'away 1' });
           else if (line === 'display-untrusted') this.onGame({ untrusted: true });
           else if (line.startsWith('fx-refused ')) this.log.info(`input helper: not treated as the game: ${line.slice(11)}`);
+          else if (/^fill [a-z-]+$/.test(line)) {
+            const result = line.slice(5);
+            this.onGame({ fill: result });
+            const waiting = this.fillWaiting;
+            this.fillWaiting = null;
+            if (waiting) waiting(result);
+          }
           else if (line.startsWith('rects ')) {
             const region = parseRegion(line);
             if (region) this.onGame({ region });
@@ -302,6 +311,7 @@ class InputSink {
       proc.on('error', err => this.log.info(`input helper: ${err.message}`));
       proc.on('exit', () => {
         pointerHidden(); // nothing to wait for any more ('failed' ends the stream)
+        if (this.fillWaiting) this.fillWaiting('failed');
         if (this.proc !== proc) return;
         this.proc = null;
         if (!this.closed) this.onGame({ failed: 'the host helper stopped' });
@@ -326,6 +336,28 @@ class InputSink {
     if (this.closed || typeof program !== 'string' || !program) return;
     if (this.proc) this._write([fxLine(program)]);
     else this.queue.push(fxLine(program));
+  }
+
+  /**
+   * "Fill the screen": the game's main window in front made borderless and the
+   * size of the streamed display (on), or put back as it was (off); see
+   * input-helper.cs Fill. Never from a client's event (send): only the host
+   * asks. Resolves to the helper's answer: 'on' | 'off' | 'already' |
+   * 'not-front' | 'none' | 'changed' | 'failed', or 'busy' while one is under way.
+   */
+  fill(on) {
+    if (this.closed || !this.proc) return Promise.resolve('failed');
+    if (this.fillWaiting) return Promise.resolve('busy');
+    return new Promise((resolve) => {
+      const done = (result) => {
+        clearTimeout(timer);
+        if (this.fillWaiting === done) this.fillWaiting = null;
+        resolve(result);
+      };
+      const timer = setTimeout(() => done('failed'), 5000);
+      this.fillWaiting = done;
+      this._write([`fill ${on ? 1 : 0}`]);
+    });
   }
 
   /** One event from the client (unchecked). */

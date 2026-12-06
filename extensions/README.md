@@ -1465,7 +1465,13 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
     *Picture* (quality, frame rate, what Automatic aims for, what the host
     sends now, **Save as my defaults**), *Sound* (volume, mute), *Controls*
     (locked or free mouse on a shared desktop, the controllers found and whether the host can use
-    them), *View* (stats overlay, full screen) and **Disconnect** (the game
+    them), *View* (stats overlay, full screen, and for a game **Fill the
+    screen** / **Restore window**: `'stream-fill'` (sessionId), no other
+    arguments; the host makes the game's own main window in front
+    borderless and the size of the streamed display, or puts it back, and
+    puts it back when the stream ends; see `HostSession.toggleFill` and
+    input-helper.cs `Fill`; a window already in full screen is left alone)
+    and **Disconnect** (the game
     keeps running) or **Stop the game** (press twice; Game Streaming only:
     `'stream-stop'` with `{ closeGame: true }`, the host ends the stream
     and closes every program from the game's folder as for an unwatched
@@ -1812,6 +1818,11 @@ landscape, screen kept on, the stream menu, the controller in the library).*
   Cross and closed with Circle or Options (`web/padnav.js`). The PC gets a
   resting controller while it's open, and buttons still held when it closes
   stay out of the game until let go.
+- **Fill the screen**: the stream menu's **Fill the screen** / **Restore
+  window** sends `POST /api/stream/fill { sessionId }` -> `{ filled, text }`,
+  gated as the overlay shortcut below (the connected phone's stream, the
+  game in front on the streamed display). The PC picks the window: the
+  game's own main window only (Game Streaming's `HostSession.toggleFill`).
 - **PC stats overlay** (0.3.3): a **Stats overlay shortcut** setting
   (Settings, default Alt+K, empty for none; `overlay-key.js`) for the user's
   own stats overlay on the PC (the NVIDIA App's, RivaTuner's, …). The stream

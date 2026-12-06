@@ -17,6 +17,8 @@
  *   POST /api/stream/stop    { sessionId, closeGame }
  *   POST /api/stream/overlay-key { sessionId }  press the stats overlay shortcut set
  *                            in Settings (overlay-key.js): the phone never names keys
+ *   POST /api/stream/fill    { sessionId } -> { filled, text }  "Fill the screen" / "Restore
+ *                            window" (HostSession.toggleFill): the phone never names a window
  * Events to the page: 'signal' { sessionId, msg }, 'stream-ended' { sessionId, reason }.
  *
  * One stream at a time. A game whose stream ended without being stopped (the
@@ -179,6 +181,25 @@ function createStreaming(o) {
     return { ok: true, shortcut: label };
   }
 
+  /**
+   * The phone's "Fill the screen" / "Restore window": the game's own window on
+   * this PC made borderless and the size of the streamed display, or put back
+   * (HostSession.toggleFill picks the window; the phone sends nothing else).
+   * Gated as pressOverlayKey: the paired phone that owns the connected stream,
+   * with the game in front on the streamed display.
+   */
+  async function toggleFill(device, body) {
+    if (!owns(device, body.sessionId)) throw new HttpError(409, 'This stream has ended');
+    const s = session;
+    if (s.state !== 'connected' || !s.input) throw new HttpError(409, 'The stream is still connecting');
+    if (!s.front || s.away) throw new HttpError(409, `${s.title} isn't in front on the PC, so its window wasn't changed`);
+    try {
+      return await s.toggleFill();
+    } catch (err) {
+      throw new HttpError(409, err.message);
+    }
+  }
+
   function stop(device, body) {
     if (!owns(device, body.sessionId)) return { ok: true };
     const s = session;
@@ -244,6 +265,7 @@ function createStreaming(o) {
       'POST /api/stream/quality': (req, { device, body }) => quality(device, body),
       'POST /api/stream/stop': (req, { device, body }) => stop(device, body),
       'POST /api/stream/overlay-key': (req, { device, body }) => pressOverlayKey(device, body),
+      'POST /api/stream/fill': (req, { device, body }) => toggleFill(device, body),
     },
     state: () => ({
       streaming: session ? {

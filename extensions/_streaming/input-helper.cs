@@ -47,6 +47,10 @@
 //                                     "fx-refused <path>") for Windows' own programs, shells and
 //                                     the like (see AddGameExe). It never turns a desktop
 //                                     stream into a game stream: only "f" does that.
+//   fill 1 | fill 0                   with "f": make the game's main window in front borderless
+//                                     and the size of the streamed monitor, or put it back as it
+//                                     was (also done as the helper exits); prints "fill <on | off |
+//                                     already | not-front | none | changed | failed>" (see Fill)
 // Writes "ready" once started, and "pad-error <text>" if controllers can't be
 // made (ViGEmBus missing).
 //
@@ -707,6 +711,128 @@ static class GlmStreamInput {
     return MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == dispMonitor;
   }
 
+  // ---------- "Fill the screen" ----------
+  // "fill 1": the game's own main window in front on the streamed display
+  // (FrontGameWindow, unowned: never a dialog, never another program's
+  // window) loses its title bar and borders and is made exactly the size of
+  // the streamed monitor. "fill 0", and this helper exiting (the stream
+  // ended), put back the style and place it had. One window at a time.
+  // The picture is all black from just before the change until the game's
+  // window has settled again (regionHold, then SETTLE_MS in WatchGame).
+  [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int index, int value);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+  [StructLayout(LayoutKind.Sequential)]
+  struct WINDOWPLACEMENT { public int length; public int flags; public int showCmd; public POINT ptMin; public POINT ptMax; public RECT rcNormal; }
+  [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT wp);
+  [DllImport("user32.dll")] static extern bool SetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT wp);
+  const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
+  const int FRAME_STYLES = 0x00C00000 | 0x00040000 | 0x00080000 | 0x00020000 | 0x00010000; // WS_CAPTION (WS_BORDER | WS_DLGFRAME), WS_THICKFRAME, WS_SYSMENU, WS_MINIMIZEBOX, WS_MAXIMIZEBOX
+  const int FRAME_EX_STYLES = 0x1 | 0x100 | 0x200 | 0x20000; // WS_EX_DLGMODALFRAME, WINDOWEDGE, CLIENTEDGE, STATICEDGE
+  const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_FRAMECHANGED = 0x20;
+  const int FILL_MASK_MS = 150; // after "rects 0" is out, for it to reach the capture before the window changes
+
+  static IntPtr filled = IntPtr.Zero;   // the window made to fill the screen, or zero
+  static int filledPid, filledStyle, savedStyle, savedExStyle;
+  static WINDOWPLACEMENT savedPlacement;
+  static volatile bool regionHold;      // WatchGame shows nothing while set
+  static readonly ManualResetEvent holdShown = new ManualResetEvent(false);
+
+  /** Black out the whole picture, and wait until WatchGame has said so. False: it didn't (change nothing). */
+  static bool HoldPicture() {
+    holdShown.Reset();
+    regionHold = true;
+    regionWake.Set();
+    if (!holdShown.WaitOne(1000)) { regionHold = false; return false; }
+    Thread.Sleep(FILL_MASK_MS);
+    return true;
+  }
+
+  /** The picture may come back, once the game's windows have stayed put for SETTLE_MS. */
+  static void ReleasePicture() {
+    regionHold = false;
+    regionWake.Set();
+  }
+
+  static bool CoversMonitor(RECT r, RECT mon) {
+    return r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom;
+  }
+
+  /** Prints "fill on" | "fill off" | "fill already" | "fill not-front" | "fill none" | "fill changed" | "fill failed". */
+  static void Fill(bool on) {
+    string result;
+    lock (focusLock) result = on ? FillScreen() : RestoreWindow(true);
+    Console.WriteLine("fill " + result);
+    Console.Out.Flush();
+  }
+
+  static string FillScreen() {
+    if (gameDir == null) return "none";
+    if (filled != IntPtr.Zero && IsWindow(filled)) return "on";
+    filled = IntPtr.Zero;
+    if (!gameFront || gameAway || !dispTrusted) return "not-front";
+    IntPtr h = FrontGameWindow();
+    if (h == IntPtr.Zero || IsIconic(h)) return "not-front";
+    if (GetWindow(h, 4) != IntPtr.Zero) return "none"; // GW_OWNER: a dialog of the game, not its main window
+    if (MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != dispMonitor) return "not-front";
+    RECT mon, work, r;
+    if (!MonitorRect(dispMonitor, out mon, out work) || !GetWindowRect(h, out r)) return "failed";
+    if (CoversMonitor(r, mon)) return "already"; // exclusive or borderless full screen: left alone
+    int style = GetWindowLong(h, GWL_STYLE), ex = GetWindowLong(h, GWL_EXSTYLE);
+    var wp = new WINDOWPLACEMENT { length = Marshal.SizeOf(typeof(WINDOWPLACEMENT)) };
+    if (!GetWindowPlacement(h, ref wp)) return "failed";
+    int pid;
+    GetWindowThreadProcessId(h, out pid);
+    if (!HoldPicture()) return "failed";
+    try {
+      if (IsZoomed(h)) ShowWindow(h, 9); // SW_RESTORE: a maximized window keeps Windows' own idea of its place
+      int newStyle = style & ~FRAME_STYLES, newEx = ex & ~FRAME_EX_STYLES;
+      SetWindowLong(h, GWL_STYLE, newStyle);
+      SetWindowLong(h, GWL_EXSTYLE, newEx);
+      bool moved = SetWindowPos(h, IntPtr.Zero, mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top,
+        SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+      if (!moved || GetWindowLong(h, GWL_STYLE) != newStyle) {
+        // Not allowed (the game runs as administrator) or it fought back: put it as it was.
+        SetWindowLong(h, GWL_STYLE, style);
+        SetWindowLong(h, GWL_EXSTYLE, ex);
+        SetWindowPlacement(h, ref wp);
+        SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        return "failed";
+      }
+      filled = h;
+      filledPid = pid;
+      filledStyle = newStyle;
+      savedStyle = style;
+      savedExStyle = ex;
+      savedPlacement = wp;
+      return "on";
+    } finally {
+      ReleasePicture();
+    }
+  }
+
+  /** Put the filled window back as it was (hold: black out the picture meanwhile; not at exit). */
+  static string RestoreWindow(bool hold) {
+    IntPtr h = filled;
+    filled = IntPtr.Zero;
+    if (h == IntPtr.Zero || !IsWindow(h)) return "off";
+    int pid;
+    GetWindowThreadProcessId(h, out pid);
+    if (pid != filledPid) return "off"; // closed, and the handle is another window's now
+    if (GetWindowLong(h, GWL_STYLE) != filledStyle) return "changed"; // the game changed its window itself: left as it is
+    if (hold && !HoldPicture()) { filled = h; return "failed"; }
+    try {
+      SetWindowLong(h, GWL_STYLE, savedStyle);
+      SetWindowLong(h, GWL_EXSTYLE, savedExStyle);
+      var wp = savedPlacement;
+      if (wp.showCmd != 3) wp.showCmd = 4; // SW_SHOWNOACTIVATE, unless it was maximized (SW_SHOWMAXIMIZED)
+      SetWindowPlacement(h, ref wp);
+      SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+      return "off";
+    } finally {
+      if (hold) ReleasePicture();
+    }
+  }
+
   // ---------- what of the screen is the game ----------
   // Every 100 ms: the parts of the streamed display covered by the game's own
   // windows and by nothing else on top of them, as "rects full" (the game
@@ -911,7 +1037,9 @@ static class GlmStreamInput {
       // What of the display to show (see GameRegion, SETTLE_MS).
       IntPtr frontGame;
       bool away;
+      bool hold = regionHold; // "Fill the screen" is changing the game's window: nothing of it shows
       List<RECT> candidate = GameRegion(out frontGame, out away);
+      if (hold) candidate = new List<RECT>();
       string key = RegionKey(candidate);
       if (key != candidateKey) { candidateKey = key; candidateSince = now; }
       shownRegion = now - candidateSince >= SETTLE_MS ? candidate : Common(shownRegion, candidate);
@@ -921,6 +1049,7 @@ static class GlmStreamInput {
         Console.WriteLine(region);
         Console.Out.Flush();
       }
+      if (hold) holdShown.Set(); // "rects 0" is out
 
       // In front on another monitor: no input or picture meanwhile, and move it
       // to the streamed one (a few tries: one in exclusive full screen may not move).
@@ -1071,6 +1200,7 @@ static class GlmStreamInput {
         break;
       case "r": ReleaseAll(); NeutralPads(); LetGo(); break;
       case "front": if (gameDir != null && (!gameFront || gameAway)) FocusGame(); break;
+      case "fill": Fill(Int(p, 1, 0, 1) == 1); break;
       case "g":
         // The Guide button opens the Xbox Game Bar, outside the game: never sent.
         if (InputAllowed()) {
@@ -1550,6 +1680,7 @@ static class GlmStreamInput {
         if (line.Length > 0 && line.Length < 1100) Handle(line);
       }
     } finally {
+      try { lock (focusLock) RestoreWindow(false); } catch { } // "Fill the screen" undone
       ReleaseAll(); // the stream ended: never leave a key held down
       LetGo();
       StopArrowGuard(); // the standard arrow back as it was
