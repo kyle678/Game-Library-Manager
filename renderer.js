@@ -2,7 +2,7 @@
 // Game Library Manager - Frontend Logic
 // ===================================
 
-const DEFAULT_SORT = 'name-asc';
+const DEFAULT_SORT = 'name'; // the sort field used when the chosen one isn't available
 const VIEWS = ['all', 'favorites', 'recent'];
 const IMAGE_CONCURRENCY = 6;
 const TILE_MIN = 140;
@@ -14,7 +14,7 @@ const HIDDEN_VIEW = 'hidden';
 let allGames = [];
 let currentView = 'all';
 let currentLayout = 'grid';
-let currentSort = DEFAULT_SORT; // a sort option id; may name an extension's option that isn't registered (yet)
+let currentSort = { field: DEFAULT_SORT, dir: null }; // field: a sort option id, maybe an extension's that isn't registered (yet); dir 'asc' | 'desc' | null (the field's own)
 let tileSize = TILE_DEFAULT;
 let favorites = new Set();   // game ids (folder paths)
 let hiddenGames = new Set(); // game ids left out of every view except Hidden
@@ -41,7 +41,7 @@ let activeCoverLoads = 0;
 // Parts of the library view the app and extensions both add to (contributions.js).
 // The app's own entries are registered below with owner 'app'; extensions add
 // theirs through window.glm (extensions-ui.js).
-const sortOptions = new ContributionRegistry('sort option');    // { id, label, compare(a, b) }
+const sortOptions = new ContributionRegistry('sort option');    // fields: app { id, label, defaultDirection, key(game), directions }, extension { id, label, defaultDirection, compare(a, b) }
 const libraryFilters = new ContributionRegistry('filter');      // { id, label, type, options(games), test(game, value) }
 const tileBadges = new ContributionRegistry('tile badge');      // { id, render(game) }
 const toolbarButtons = new ContributionRegistry('toolbar button'); // { id, title, icon, onClick(event), isActive?() }
@@ -127,9 +127,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   tileSlider.addEventListener('change', () => persistSettings({ tileSize }));
 
   document.getElementById('sortBtn').addEventListener('click', openSortMenu);
+  document.getElementById('sortDirBtn').addEventListener('click', toggleSortDirection);
   sortOptions.onChange(() => {
     updateSortLabel();
-    if (!sortOptions.get(currentSort) || sortOptions.get(currentSort).owner !== 'app') scheduleLibraryRefresh();
+    const chosen = sortOptions.get(currentSort.field);
+    if (!chosen || chosen.owner !== 'app') scheduleLibraryRefresh();
   });
   setupToolbarButtons();
   setupGameContextMenu();
@@ -269,7 +271,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       playingSince: update.playingSince,
     };
     updatePlaytimeDisplay(game);
-    if (currentSort === 'playtime') renderGames();
+    if (sortedBy('playtime') || sortedBy('last-played')) renderGames();
     extensionsOnGamesChanged();
   });
   setInterval(refreshPlayingTimers, 30000);
@@ -296,9 +298,11 @@ function readJSON(key, fallback) {
 function loadSettings() {
   const settings = readJSON('gameLibrarySettings', {});
   currentView = VIEWS.includes(settings.defaultView) ? settings.defaultView : 'all';
-  // Kept even when no such option is registered yet: an extension's sort option
-  // registers after its script loads. Until then (or if it's off) games sort by name.
-  currentSort = typeof settings.sortOrder === 'string' && settings.sortOrder ? settings.sortOrder : DEFAULT_SORT;
+  currentSort = sortFromSettings(settings);
+  // Save a migrated old sort id in the new form.
+  if (settings.sortOrder !== currentSort.field || (currentSort.dir && settings.sortDirection !== currentSort.dir)) {
+    persistSettings({ sortOrder: currentSort.field, sortDirection: currentSort.dir || undefined });
+  }
   const savedTile = Number(settings.tileSize);
   tileSize = Number.isFinite(savedTile) && settings.tileSize != null
     ? Math.min(TILE_MAX, Math.max(TILE_MIN, savedTile))
@@ -482,12 +486,8 @@ function setupSettingsPages() {
   document.getElementById('defaultView').addEventListener('change', (e) => {
     persistSettings({ defaultView: e.target.value });
   });
-  document.getElementById('sortOrder').addEventListener('change', (e) => {
-    currentSort = e.target.value;
-    persistSettings({ sortOrder: currentSort });
-    updateSortLabel();
-    renderGames();
-  });
+  document.getElementById('sortOrder').addEventListener('change', (e) => setSort(e.target.value));
+  document.getElementById('sortDirection').addEventListener('change', (e) => setSort(effectiveSortField().id, e.target.value));
   showSettingsPage(settingsPage);
 }
 
@@ -596,7 +596,7 @@ function openSettings(page = settingsPage) {
   showSettingsPage(page);
   const settings = readJSON('gameLibrarySettings', {});
   document.getElementById('defaultView').value = VIEWS.includes(settings.defaultView) ? settings.defaultView : 'all';
-  fillSelect(document.getElementById('sortOrder'), sortOptions.list().map(o => [o.id, o.label]), effectiveSortKey());
+  fillSortSettings();
   renderFolderList();
   loadAccentSwatches();
   loadSaveBackupDir();
@@ -930,7 +930,7 @@ function renderGames() {
   updateHiddenNav();
 
   // The Recently Played view is always ordered by recency.
-  filtered = sortGames(filtered, currentView === 'recent' ? 'recent' : currentSort);
+  filtered = sortGames(filtered, currentView === 'recent' ? 'recent-view' : currentSort);
 
   gamesContainer.innerHTML = '';
   cardElements.clear();
@@ -1204,85 +1204,253 @@ async function loadHero(game) {
 // ===================================
 // Sorting
 // ===================================
+//
+// A sort is a field plus a direction: { field, dir }, dir 'asc' or 'desc'.
+// Every field has a natural direction (Name A→Z; Size, Play time, Last played
+// and Date added largest/newest first), used until the user flips it. Games
+// with no value for an app field (never played, size unknown) always go last,
+// in either direction; ties go by name A→Z.
+//
+// Extensions' sort options (glm.registerSortOption) are fields too: their
+// compare gives their natural order, `defaultDirection` (default 'asc') says
+// which way that order runs, and the other direction negates compare.
+
+const nameCollator = new Intl.Collator(undefined, { sensitivity: 'base' });
 
 function compareByName(a, b) {
-  return displayName(a).localeCompare(displayName(b), undefined, { sensitivity: 'base' });
+  return nameCollator.compare(displayName(a), displayName(b));
 }
 
-// The app's own sort options. Extensions add theirs with glm.registerSortOption;
-// all of them show in the sort menu and in Settings → Sort Order.
-for (const [id, label, compare] of [
-  ['name-asc', 'Name (A-Z)', compareByName],
-  ['name-desc', 'Name (Z-A)', (a, b) => compareByName(b, a)],
-  ['size-desc', 'Size (Largest)', (a, b) => (b.folderSize || 0) - (a.folderSize || 0)],
-  ['size-asc', 'Size (Smallest)', (a, b) => (a.folderSize || 0) - (b.folderSize || 0)],
-  ['playtime', 'Most Played', (a, b) => ((b.playtime && b.playtime.totalMs) || 0) - ((a.playtime && a.playtime.totalMs) || 0)],
-  ['recent', 'Recently Played', (a, b) => {
-    const aIdx = recentlyPlayed.indexOf(a.id);
-    const bIdx = recentlyPlayed.indexOf(b.id);
-    if (aIdx === -1 && bIdx === -1) return 0;
-    if (aIdx === -1) return 1;
-    if (bIdx === -1) return -1;
-    return aIdx - bIdx;
-  }],
+const DIRECTIONS = ['asc', 'desc'];
+
+/** Last played: the newest of the app's play-time record and Steam's, or now while it runs. */
+function lastPlayedTime(game) {
+  const pt = game.playtime;
+  if (pt && pt.playingSince) return Date.now();
+  const t = Math.max((pt && pt.lastPlayed) || 0, game.lastPlayed || 0);
+  return t > 0 ? t : null;
+}
+
+// The app's own fields. key(game) is a number, or null when the game has no
+// value (sorted last). Extensions add theirs with glm.registerSortOption; all
+// of them show in the sort menu and in Settings → Default Sort.
+for (const field of [
+  { id: 'name', label: 'Name', defaultDirection: 'asc', key: null,
+    directions: { asc: 'A to Z', desc: 'Z to A' } },
+  { id: 'size', label: 'Size', defaultDirection: 'desc',
+    key: g => (g.folderSize > 0 ? g.folderSize : null),
+    directions: { desc: 'Largest first', asc: 'Smallest first' } },
+  { id: 'playtime', label: 'Play time', defaultDirection: 'desc',
+    key: g => (g.playtime && g.playtime.totalMs > 0 ? g.playtime.totalMs : null),
+    directions: { desc: 'Most played first', asc: 'Least played first' } },
+  { id: 'last-played', label: 'Last played', defaultDirection: 'desc', key: lastPlayedTime,
+    // Played (launched from the app) but with no time on record yet, e.g. a
+    // session too short to count: after the timed ones, in recently-played order.
+    fallback: g => {
+      const i = recentlyPlayed.indexOf(g.id);
+      return i === -1 ? null : -i;
+    },
+    directions: { desc: 'Most recent first', asc: 'Least recent first' } },
+  { id: 'date-added', label: 'Date added', defaultDirection: 'desc',
+    key: g => (g.firstSeen > 0 ? g.firstSeen : null),
+    directions: { desc: 'Newest first', asc: 'Oldest first' } },
 ]) {
-  sortOptions.add({ id, owner: 'app', label, compare });
+  sortOptions.add({ ...field, owner: 'app' });
 }
 
-/** The sort option in use: the chosen one if it's registered and working, else by name. */
-function effectiveSortKey(sortKey = currentSort) {
-  return sortOptions.get(sortKey) ? sortKey : DEFAULT_SORT;
+// Sort ids saved by app versions before 1.5.6, as { field, dir }.
+const LEGACY_SORTS = {
+  'name-asc': { field: 'name', dir: 'asc' },
+  'name-desc': { field: 'name', dir: 'desc' },
+  'size-desc': { field: 'size', dir: 'desc' },
+  'size-asc': { field: 'size', dir: 'asc' },
+  'playtime': { field: 'playtime', dir: 'desc' },
+  'recent': { field: 'last-played', dir: 'desc' },
+};
+
+/**
+ * The saved sort ({ sortOrder, sortDirection } in settings), with old values
+ * migrated. The field is kept even when no such option is registered yet: an
+ * extension's sort option registers after its script loads. Until then (or if
+ * it's off) games sort by name.
+ */
+function sortFromSettings(settings) {
+  const saved = typeof settings.sortOrder === 'string' && settings.sortOrder ? settings.sortOrder : null;
+  if (saved && LEGACY_SORTS[saved]) return { ...LEGACY_SORTS[saved] };
+  const field = saved || DEFAULT_SORT;
+  const dir = DIRECTIONS.includes(settings.sortDirection) ? settings.sortDirection : null; // null: the field's own
+  return { field, dir };
+}
+
+/** The field in use: the chosen one if it's registered and working, else by name. */
+function effectiveSortField(sort = currentSort) {
+  return sortOptions.get(sort.field) || sortOptions.get(DEFAULT_SORT);
+}
+
+function fieldDefaultDirection(field) {
+  return field && field.defaultDirection === 'desc' ? 'desc' : 'asc';
+}
+
+/** The direction in use for a field: the saved one, else the field's natural one. */
+function sortDirectionFor(field, sort = currentSort) {
+  return field && sort.field === field.id && sort.dir ? sort.dir : fieldDefaultDirection(field);
+}
+
+/** "Largest first", "A to Z", "Reversed"... */
+function directionText(field, dir) {
+  if (field && field.directions && field.directions[dir]) return field.directions[dir];
+  return dir === fieldDefaultDirection(field) ? 'Normal order' : 'Reversed';
+}
+
+/** "Name A–Z", "Last played ↓". */
+function sortLabelText(field, dir) {
+  if (!field) return '';
+  if (field.id === 'name') return dir === 'asc' ? 'Name A–Z' : 'Name Z–A';
+  return `${field.label} ${dir === 'desc' ? '↓' : '↑'}`;
+}
+
+/** Numbers first (in `dir`), then nulls; ties by name A→Z. Keys computed once per game. */
+function sortByKey(games, field, dir) {
+  const sign = dir === 'desc' ? -1 : 1;
+  const rows = games.map(game => {
+    let tier = 0;
+    let key = field.key ? field.key(game) : 0;
+    if (key === null && field.fallback) {
+      key = field.fallback(game);
+      tier = 1;
+    }
+    if (key === null) tier = 2;
+    return { game, tier, key, name: displayName(game) };
+  });
+  rows.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.tier < 2 && a.key !== b.key) return (a.key - b.key) * sign;
+    return nameCollator.compare(a.name, b.name);
+  });
+  return rows.map(r => r.game);
+}
+
+function sortByName(games, dir = 'asc') {
+  const sign = dir === 'desc' ? -1 : 1;
+  const rows = games.map(game => ({ game, name: displayName(game) }));
+  rows.sort((a, b) => nameCollator.compare(a.name, b.name) * sign);
+  return rows.map(r => r.game);
 }
 
 /**
- * Sort with a registered option; ties go by name. A compare that throws or
- * returns something other than a finite number stops that sort, which falls
- * back to by name (and after a few such failures the option is switched off).
+ * Sort games. sort: { field, dir }, or 'recent-view' for the Recently Played
+ * view, which is always in recently-played order. An extension's compare that
+ * throws or returns something other than a finite number stops that sort,
+ * which falls back to by name (and after a few such failures the option is
+ * switched off).
  */
-function sortGames(games, sortKey) {
-  const option = sortOptions.get(effectiveSortKey(sortKey));
+function sortGames(games, sort) {
+  if (sort === 'recent-view') {
+    const index = new Map(recentlyPlayed.map((id, i) => [id, i]));
+    return sortByKey(games, { key: g => (index.has(g.id) ? index.get(g.id) : null) }, 'asc');
+  }
+  const field = effectiveSortField(sort);
+  const dir = sortDirectionFor(field, sort);
+  if (field.id === 'name') return sortByName(games, dir);
+  if (field.owner === 'app') return sortByKey(games, field, dir);
+
+  const sign = dir === fieldDefaultDirection(field) ? 1 : -1;
   const isNumber = v => typeof v === 'number' && Number.isFinite(v);
+  const rows = games.map(game => ({ game, name: displayName(game) }));
   let failed = false;
-  const sorted = [...games].sort((a, b) => {
+  rows.sort((a, b) => {
     if (failed) return 0;
-    const result = callContribution(option, 'compare', option.compare, [a, b], isNumber);
+    const result = callContribution(field, 'compare', field.compare, [a.game, b.game], isNumber);
     if (!result.ok) {
       failed = true;
       return 0;
     }
-    return result.value || compareByName(a, b);
+    return (result.value * sign) || nameCollator.compare(a.name, b.name);
   });
-  return failed ? [...games].sort(compareByName) : sorted;
+  return failed ? sortByName(games) : rows.map(r => r.game);
 }
 
-function setSortOrder(sortKey) {
-  currentSort = sortKey;
-  persistSettings({ sortOrder: currentSort });
+/** Change the sort; dir null = the field's natural direction. */
+function setSort(fieldId, dir = null) {
+  const field = sortOptions.get(fieldId);
+  currentSort = { field: fieldId, dir: dir || fieldDefaultDirection(field) };
+  persistSettings({ sortOrder: currentSort.field, sortDirection: currentSort.dir });
   updateSortLabel();
   renderGames();
 }
 
+/** Flip the direction of the field in use. */
+function toggleSortDirection() {
+  const field = effectiveSortField();
+  setSort(field.id, sortDirectionFor(field) === 'asc' ? 'desc' : 'asc');
+}
+
+/** Is the library sorted by this app field right now (so its data changing reorders it)? */
+function sortedBy(fieldId) {
+  return currentView !== 'recent' && effectiveSortField().id === fieldId;
+}
+
 function openSortMenu() {
   const button = document.getElementById('sortBtn');
-  const current = effectiveSortKey();
+  const field = effectiveSortField();
+  const dir = sortDirectionFor(field);
   const items = sortOptions.list().map((option, i, all) => ({
     label: option.label,
-    checked: option.id === current,
+    checked: option.id === field.id,
     separatorBefore: option.owner !== 'app' && all[i - 1] && all[i - 1].owner === 'app',
-    onSelect: () => setSortOrder(option.id),
+    onSelect: () => setSort(option.id, option.id === field.id ? dir : null),
   }));
+  // The two directions of the field in use, natural one first.
+  const natural = fieldDefaultDirection(field);
+  for (const d of [natural, natural === 'asc' ? 'desc' : 'asc']) {
+    items.push({
+      label: `${d === 'desc' ? '↓' : '↑'} ${directionText(field, d)}`,
+      checked: d === dir,
+      separatorBefore: d === natural,
+      title: d === natural ? undefined : 'Reverse order',
+      onSelect: () => setSort(field.id, d),
+    });
+  }
   showPopupMenu({ items, anchor: button, label: 'Sort by', className: 'sort-menu' });
 }
 
 function updateSortLabel() {
-  const option = sortOptions.get(effectiveSortKey());
-  document.getElementById('sortLabel').textContent = option ? option.label : '';
+  const field = effectiveSortField();
+  const dir = sortDirectionFor(field);
+  // The Recently Played view has its own order; the sort applies to the other views.
+  const recentView = currentView === 'recent';
+  document.getElementById('sortLabel').textContent = recentView ? 'Last played ↓' : sortLabelText(field, dir);
+  const other = dir === 'asc' ? 'desc' : 'asc';
+  const toggle = document.getElementById('sortDirBtn');
+  if (toggle) {
+    toggle.textContent = dir === 'desc' ? '↓' : '↑';
+    const now = directionText(field, dir);
+    const next = directionText(field, other);
+    toggle.disabled = recentView;
+    toggle.title = toggle.disabled
+      ? 'Recently Played is always most recent first'
+      : `${now} — click to reverse (${next})`;
+    toggle.setAttribute('aria-label', `Sort direction: ${now}. Reverse to ${next}`);
+  }
+  if (!settingsOverlay || settingsOverlay.style.display !== 'flex') return;
+  fillSortSettings();
+}
+
+/** Settings → Default Sort: the field and its direction. */
+function fillSortSettings() {
+  const field = effectiveSortField();
+  const dir = sortDirectionFor(field);
+  fillSelect(document.getElementById('sortOrder'), sortOptions.list().map(o => [o.id, o.label]), field.id);
+  const natural = fieldDefaultDirection(field);
+  fillSelect(document.getElementById('sortDirection'),
+    [natural, natural === 'asc' ? 'desc' : 'asc'].map(d => [d, directionText(field, d)]), dir);
 }
 
 function updateViewButtons() {
   document.querySelectorAll('.nav-btn').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.view === currentView);
   });
+  updateSortLabel();
 }
 
 // ===================================
@@ -2088,7 +2256,7 @@ async function runUninstaller(game) {
 function addToRecentlyPlayed(gameId) {
   recentlyPlayed = [gameId, ...recentlyPlayed.filter(id => id !== gameId)].slice(0, 50);
   persistRecent();
-  if (currentView === 'recent' || currentSort === 'recent') renderGames();
+  if (currentView === 'recent' || sortedBy('last-played')) renderGames();
 }
 
 // ===================================
