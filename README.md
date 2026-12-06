@@ -187,4 +187,4 @@ copy to the front.
 
 ## License
 
-MIT
+[MIT](LICENSE)
