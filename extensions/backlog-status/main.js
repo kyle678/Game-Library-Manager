@@ -56,6 +56,22 @@ function activate(context) {
     return settings;
   });
 
+  ctx.gameSettings.register({
+    id: 'status',
+    title: 'Backlog Status',
+    fields: [{
+      key: 'status',
+      label: 'Status',
+      type: 'enum',
+      options: [{ value: 'none', label: 'None' }, { value: 'backlog', label: 'Backlog' }, { value: 'playing', label: 'Playing' },
+        { value: 'beaten', label: 'Beaten' }, { value: 'dropped', label: 'Dropped' }],
+    }],
+    get: gameId => ({ status: (readStatuses()[gameId] || { status: 'none' }).status }),
+    set(gameId, { status }) {
+      ctx.ipc.send('changed', setStatus(gameId, status === 'none' ? null : status));
+    },
+  });
+
   // Starting a game from the backlog: it's being played now.
   ctx.on('game-launched', (game) => {
     if (!readSettings().autoPlaying) return;

@@ -23,6 +23,12 @@
  * and drops them when the extension is turned off; the app shows them only where
  * the user hasn't set their own.
  *
+ * Extensions can declare per-game settings (ctx.gameSettings) with a typed
+ * schema: booleans, enums with fixed options and numbers with min/max/step,
+ * nothing else. The app checks every value against the schema before the
+ * extension's set() sees it, so a streaming client can be offered them
+ * (see listGameSettings / setGameSettings).
+ *
  * Folders whose name starts with "_" or "." are skipped (extensions/_template is
  * a starter for authors, not an extension).
  */
@@ -42,6 +48,8 @@ const MAX_DESCRIPTION = 500;
 const MAX_NOTIFY = 300;
 const NOTIFY_TYPES = ['info', 'success', 'error'];
 const PROVIDE_NAME_PATTERN = /^[a-z0-9][a-z0-9.-]{0,63}$/;
+const APP_SETTINGS_ID = '@app'; // the app's own per-game settings groups (not an extension id: those have no "@")
+const APP_SETTINGS_NAME = 'Game Library Manager';
 const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 
 const MIME_TYPES = {
@@ -211,6 +219,135 @@ function readStorePath(store, dotted) {
   return value;
 }
 
+// ---------------------------------------------------------------
+// Per-game settings groups (ctx.gameSettings): a declared schema
+// ---------------------------------------------------------------
+
+const GAME_SETTINGS_ID_PATTERN = /^[a-z0-9][a-z0-9.-]{0,63}$/;
+const GAME_SETTINGS_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
+const GAME_SETTINGS_TYPES = ['boolean', 'enum', 'number'];
+const GAME_SETTINGS_MAX_FIELDS = 100;
+const GAME_SETTINGS_MAX_OPTIONS = 100;
+const GAME_SETTINGS_GET_TIMEOUT_MS = 5000;
+const GAME_SETTINGS_SET_TIMEOUT_MS = 60000;
+const DEFAULT_GAME_SETTINGS_ORDER = 100;
+
+const shortText = (value, max) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+
+/** Check and copy one field of a settings group's schema, or throw. */
+function cleanSettingsField(input, seen) {
+  if (!input || typeof input !== 'object') throw new Error('Each field is an object { key, label, type, ... }');
+  const key = input.key;
+  if (typeof key !== 'string' || !GAME_SETTINGS_KEY_PATTERN.test(key)) throw new Error(`Field key "${key}" may only use letters, digits, "_", "." and "-" (at most 64)`);
+  if (seen.has(key)) throw new Error(`Field "${key}" is declared twice`);
+  seen.add(key);
+  if (!GAME_SETTINGS_TYPES.includes(input.type)) throw new Error(`Field "${key}": type is one of ${GAME_SETTINGS_TYPES.join(', ')}`);
+  const label = shortText(input.label, 80);
+  if (!label) throw new Error(`Field "${key}" needs a label`);
+  const field = { key, label, type: input.type };
+  const help = shortText(input.help, 300);
+  if (help) field.help = help;
+  if (input.type === 'enum') {
+    if (!Array.isArray(input.options) || input.options.length === 0 || input.options.length > GAME_SETTINGS_MAX_OPTIONS) {
+      throw new Error(`Field "${key}": options is a list of 1 to ${GAME_SETTINGS_MAX_OPTIONS} choices`);
+    }
+    const values = new Set();
+    field.options = input.options.map((o) => {
+      const option = typeof o === 'object' && o !== null ? o : { value: o, label: String(o) };
+      const v = option.value;
+      const ok = (typeof v === 'string' && v.length <= 200) || (typeof v === 'number' && Number.isFinite(v));
+      if (!ok) throw new Error(`Field "${key}": each option value is a short string or a finite number`);
+      if (values.has(v)) throw new Error(`Field "${key}": option ${JSON.stringify(v)} is listed twice`);
+      values.add(v);
+      return { value: v, label: shortText(option.label, 120) || String(v) };
+    });
+  } else if (input.type === 'number') {
+    const { min, max } = input;
+    if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) throw new Error(`Field "${key}": a number needs finite min and max (min <= max)`);
+    field.min = min;
+    field.max = max;
+    if (input.step !== undefined) {
+      if (!Number.isFinite(input.step) || input.step <= 0) throw new Error(`Field "${key}": step is a number above 0`);
+      field.step = input.step;
+    }
+    const unit = shortText(input.unit, 12);
+    if (unit) field.unit = unit;
+  }
+  return field;
+}
+
+/** Check and copy a group's field list, or throw. */
+function cleanSettingsFields(fields) {
+  if (!Array.isArray(fields)) throw new Error('fields must be an array (or a function of the game returning one)');
+  if (fields.length > GAME_SETTINGS_MAX_FIELDS) throw new Error(`At most ${GAME_SETTINGS_MAX_FIELDS} fields`);
+  const seen = new Set();
+  return fields.map(f => cleanSettingsField(f, seen));
+}
+
+/** Is `value` allowed for `field`? */
+function settingValueOk(field, value) {
+  if (field.type === 'boolean') return typeof value === 'boolean';
+  if (field.type === 'enum') return field.options.some(o => o.value === value);
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < field.min || value > field.max) return false;
+  if (field.step === undefined) return true;
+  const steps = (value - field.min) / field.step;
+  return Math.abs(steps - Math.round(steps)) < 1e-9;
+}
+
+/**
+ * A change sent for a group: a plain object of known keys with allowed values.
+ * Throws a message that names the problem; nothing is changed then.
+ */
+function cleanSettingsChange(fields, values) {
+  if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error('Values must be an object of { key: value }');
+  const keys = Object.keys(values);
+  if (keys.length === 0) throw new Error('No values to change');
+  if (keys.length > GAME_SETTINGS_MAX_FIELDS) throw new Error('Too many values');
+  const byKey = new Map(fields.map(f => [f.key, f]));
+  const out = {};
+  for (const key of keys) {
+    const field = byKey.get(key);
+    if (!field) throw new Error(`Unknown setting "${key}"`);
+    const value = values[key];
+    if (!settingValueOk(field, value)) {
+      const want = field.type === 'boolean' ? 'on or off'
+        : field.type === 'enum' ? `one of ${field.options.map(o => JSON.stringify(o.value)).join(', ')}`
+          : `a number from ${field.min} to ${field.max}${field.step !== undefined ? ` in steps of ${field.step}` : ''}`;
+      throw new Error(`"${field.label}" must be ${want}`);
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+/** What get() returned, kept to the declared keys; a value that isn't allowed is null. */
+function cleanSettingsValues(fields, values) {
+  const v = values && typeof values === 'object' ? values : {};
+  const out = {};
+  for (const f of fields) out[f.key] = Object.prototype.hasOwnProperty.call(v, f.key) && settingValueOk(f, v[f.key]) ? v[f.key] : null;
+  return out;
+}
+
+/** Check a group passed to ctx.gameSettings.register, or throw. */
+function cleanSettingsGroup(def) {
+  if (!def || typeof def !== 'object') throw new Error('register({ id, title, fields, get, set })');
+  if (typeof def.id !== 'string' || !GAME_SETTINGS_ID_PATTERN.test(def.id)) throw new Error('register: id is lowercase letters, digits, "." and "-"');
+  const title = shortText(def.title, 80);
+  if (!title) throw new Error('register: title is a non-empty string');
+  if (typeof def.get !== 'function' || typeof def.set !== 'function') throw new Error('register: get(gameId) and set(gameId, values) are functions');
+  if (def.order !== undefined && !Number.isFinite(def.order)) throw new Error('register: order is a number');
+  const fields = typeof def.fields === 'function' ? def.fields : cleanSettingsFields(def.fields);
+  return { id: def.id, title, order: def.order === undefined ? DEFAULT_GAME_SETTINGS_ORDER : def.order, fields, get: def.get, set: def.set };
+}
+
+function withTimeout(promise, ms, what) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error(`${what} took longer than ${ms / 1000} s`)), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Read and check <dir>/manifest.json.
  * @returns {{ manifest?: object, error?: string }}
@@ -296,8 +433,10 @@ class ExtensionHost {
    *   byName: resolves to { success, error? }
    * @param {(gameId: string, kind: 'cover'|'hero') => Promise<string|null>} [opts.gameImage]
    *   the cover or banner the app shows for a game, as a data: URL, or null (ctx.games.image)
+   * @param {object[]} [opts.appGameSettings] the app's own per-game settings groups, as
+   *   ctx.gameSettings.register takes them (shown as "Game Library Manager")
    */
-  constructor({ store, bundledDir, installedDir, dataDir, getGames, getPlayingIds = () => [], getGamePrograms = () => [], sendToRenderer, ipcMain, steamGenres = [], saves = null, library = null, notify = null, launchGame = null, gameImage = null }) {
+  constructor({ store, bundledDir, installedDir, dataDir, getGames, getPlayingIds = () => [], getGamePrograms = () => [], sendToRenderer, ipcMain, steamGenres = [], saves = null, library = null, notify = null, launchGame = null, gameImage = null, appGameSettings = [] }) {
     this.store = store;
     this.bundledDir = bundledDir;
     this.installedDir = installedDir;
@@ -313,6 +452,10 @@ class ExtensionHost {
     this.notify = notify;
     this.launchGame = launchGame;
     this.gameImage = gameImage;
+    this.appGameSettings = new Map(appGameSettings.map((def) => {
+      const group = cleanSettingsGroup(def);
+      return [group.id, group];
+    }));
     this.events = new EventEmitter();
     this.events.setMaxListeners(0);
     this.known = new Map();   // id -> { id, dir, source, manifest?, error?, shadowsBundled }
@@ -695,6 +838,37 @@ class ExtensionHost {
           return Boolean(host.active.get(id) === record && target && target.provides.has(name));
         },
       }),
+      gameSettings: Object.freeze({
+        /**
+         * Declare a per-game settings group the app may show, also to streaming
+         * clients: { id, title, order?, fields, get(gameId), set(gameId, values) }.
+         * fields: [{ key, label, type: 'boolean'|'enum'|'number', options?, min?, max?,
+         * step?, unit?, help? }], or a function of the (read-only) game returning
+         * them. set() receives only declared keys with values the schema allows.
+         * Removed when the extension is turned off. Returns an unregister function.
+         */
+        register(def) {
+          const group = cleanSettingsGroup(def);
+          if (record.gameSettings.has(group.id)) throw new Error(`Game settings group "${group.id}" already exists`);
+          record.gameSettings.set(group.id, group);
+          const off = () => { if (record.gameSettings.get(group.id) === group) record.gameSettings.delete(group.id); };
+          track(off);
+          return off;
+        },
+        /**
+         * Every running extension's groups for a game, with their values (see
+         * listGameSettings). Hidden games are refused unless { includeHidden: true }.
+         */
+        list(gameId, options) {
+          if (!host.active.has(id)) return Promise.reject(new Error('Extension is not running'));
+          return host.listGameSettings(gameId, options);
+        },
+        /** Change values of group "<extensionId>/<groupId>" for a game (see setGameSettings). */
+        set(gameId, groupKey, values, options) {
+          if (!host.active.has(id)) return Promise.reject(new Error('Extension is not running'));
+          return host.setGameSettings(gameId, groupKey, values, options);
+        },
+      }),
       /**
        * Run handler(game) just before a game is started from the app. The launch
        * waits for it (all extensions' handlers run at once, for at most
@@ -779,7 +953,7 @@ class ExtensionHost {
     if (!ext.manifest) return { success: false, error: ext.error || 'Invalid extension' };
     this.activationErrors.delete(id);
 
-    const record = { module: null, ctx: null, disposers: [], handlers: new Map(), provides: new Map(), beforeLaunch: new Set(), afterExit: new Set() };
+    const record = { module: null, ctx: null, disposers: [], handlers: new Map(), provides: new Map(), gameSettings: new Map(), beforeLaunch: new Set(), afterExit: new Set() };
     try {
       this._migrateLegacyKeys(ext);
       this._clearRequireCache(ext.dir);
@@ -909,6 +1083,96 @@ class ExtensionHost {
       throw new Error(`${extId} ${name}: ${(err && err.message) || err}`);
     }
     return structuredClone(result);
+  }
+
+  // ---------------------------------------------------------------
+  // Per-game settings (ctx.gameSettings)
+  // ---------------------------------------------------------------
+
+  /** Every group there is now: the app's own, then running extensions'. [{ key, extensionId, extensionName, group }] */
+  _settingsGroups() {
+    const out = [];
+    for (const group of this.appGameSettings.values()) {
+      out.push({ key: `${APP_SETTINGS_ID}/${group.id}`, extensionId: APP_SETTINGS_ID, extensionName: APP_SETTINGS_NAME, group });
+    }
+    for (const [extId, record] of this.active) {
+      const ext = this.known.get(extId);
+      for (const group of record.gameSettings.values()) {
+        out.push({ key: `${extId}/${group.id}`, extensionId: extId, extensionName: ext && ext.manifest ? ext.manifest.name : extId, group });
+      }
+    }
+    return out;
+  }
+
+  /** The installed game a settings call is for, or throw (unknown, not installed, or hidden). */
+  _settingsGame(gameId, { includeHidden = false } = {}) {
+    const game = typeof gameId === 'string' ? this._games().find(g => g.id === gameId) : null;
+    if (!game) throw new Error('That game is not installed');
+    if (!includeHidden && this.library && this._library('state').hidden.includes(gameId)) throw new Error('That game is not installed');
+    return game;
+  }
+
+  async _settingsFields(entry, game) {
+    const { group } = entry;
+    if (typeof group.fields !== 'function') return group.fields;
+    return cleanSettingsFields(await group.fields(frozenCopy(game)));
+  }
+
+  async _settingsValues(entry, fields, gameId) {
+    const values = await withTimeout(Promise.resolve().then(() => entry.group.get(gameId)), GAME_SETTINGS_GET_TIMEOUT_MS, `${entry.extensionName}: reading settings`);
+    return structuredClone(cleanSettingsValues(fields, values));
+  }
+
+  /**
+   * The settings groups for an installed game, by order then title:
+   * [{ group: '<extensionId>/<groupId>', extensionId, extensionName, title, order, fields, values, error? }].
+   * A group that fails is listed with its error (and no fields); the others aren't affected.
+   * Hidden games are refused unless options.includeHidden.
+   */
+  async listGameSettings(gameId, options = {}) {
+    const game = this._settingsGame(gameId, options);
+    const groups = await Promise.all(this._settingsGroups().map(async (entry) => {
+      const base = { group: entry.key, extensionId: entry.extensionId, extensionName: entry.extensionName, title: entry.group.title, order: entry.group.order };
+      try {
+        const fields = await this._settingsFields(entry, game);
+        if (!fields.length) return null; // nothing for this game
+        return { ...base, fields: structuredClone(fields), values: await this._settingsValues(entry, fields, game.id) };
+      } catch (err) {
+        console.error(`[ext:${entry.extensionId}]`, `game settings "${entry.group.id}" failed:`, err);
+        return { ...base, fields: [], values: {}, error: `Could not load: ${(err && err.message) || err}` };
+      }
+    }));
+    return groups.filter(Boolean).sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+  }
+
+  /**
+   * Change some values of one group for an installed game. The game, the group
+   * (its extension must be running) and every key and value are checked against
+   * the schema first; set() gets only what passed. Resolves to { values, error? }:
+   * the group's values read again afterwards (error: set() failed, the values
+   * show what is saved now). Throws when the change is refused before set().
+   */
+  async setGameSettings(gameId, groupKey, values, options = {}) {
+    const game = this._settingsGame(gameId, options);
+    const entry = typeof groupKey === 'string' ? this._settingsGroups().find(e => e.key === groupKey) : null;
+    if (!entry) throw new Error('Those settings are not available (their extension may be off)');
+    const fields = await this._settingsFields(entry, game);
+    const change = cleanSettingsChange(fields, values);
+    let error = null;
+    try {
+      await withTimeout(Promise.resolve().then(() => entry.group.set(game.id, structuredClone(change))), GAME_SETTINGS_SET_TIMEOUT_MS, `${entry.extensionName}: saving settings`);
+    } catch (err) {
+      error = String((err && err.message) || err);
+    }
+    let now = {};
+    try {
+      // The extension may have been turned off meanwhile: then nothing more is read.
+      const still = this._settingsGroups().find(e => e.key === groupKey && e.group === entry.group);
+      if (still) now = await this._settingsValues(entry, await this._settingsFields(entry, game), game.id);
+    } catch (err) {
+      error = error || String((err && err.message) || err);
+    }
+    return error ? { values: now, error } : { values: now };
   }
 
   // ---------------------------------------------------------------
@@ -1096,4 +1360,4 @@ class ExtensionHost {
   }
 }
 
-module.exports = { ExtensionHost, readManifest, API_VERSION, MIME_TYPES };
+module.exports = { ExtensionHost, readManifest, API_VERSION, MIME_TYPES, cleanSettingsGroup, cleanSettingsChange, cleanSettingsValues };

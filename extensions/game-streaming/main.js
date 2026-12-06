@@ -5,19 +5,48 @@
  * pictures, streaming one game (never the desktop), and closing a game no
  * one has watched for a while.
  *
+ * Per-game settings before a launch: a paired client lists a game's settings
+ * groups ('game-settings', one request) and changes one group's values
+ * ('game-settings-set'); only what extensions declared with
+ * ctx.gameSettings, checked on this PC (see _streaming/game-settings-remote.js).
+ *
  * Saved in storage (besides what link.js keeps):
  *   settings.closeUnwatched   close a game 10 minutes after its stream ends unwatched
+ *   streamPrefs               as a client, Stream Settings' choices kept on this PC per host and
+ *                             game: { "<hostId>|<gameId>": { quality, fps, priority, fullScreen } }
  */
 const { createLink } = require('../_streaming/link');
 const { closeGame, idleMs, gameIdentity } = require('../_streaming/input');
+const { createRemoteGameSettings, streamPrefsFor } = require('../_streaming/game-settings-remote');
 
 const DEFAULT_PORT = 47700;
 const DISCOVERY_PORT = 47701;
 const UNWATCHED_CLOSE_MS = 10 * 60 * 1000; // close a game no one has watched for this long
 const CLOSE_GRACE_S = 20;                  // time a game gets to close itself before it's ended
 
+const MAX_STREAM_PREFS = 500;
+
+/**
+ * Stream Settings' choices a client keeps for itself, per host and game: how
+ * this PC shows the stream. Same schema as ctx.gameSettings fields; "default"
+ * is the stream window's own saved choice.
+ */
+const CLIENT_STREAM_FIELDS = Object.freeze([
+  { key: 'quality', label: 'Quality', type: 'enum', options: [
+    { value: 'default', label: 'My default' }, { value: 'auto', label: 'Auto' }, { value: 'high', label: 'High' },
+    { value: 'medium', label: 'Medium' }, { value: 'low', label: 'Low' }] },
+  { key: 'fps', label: 'Frame rate cap', type: 'enum', options: [
+    { value: 'default', label: 'My default' }, { value: 30, label: '30 fps' }, { value: 60, label: '60 fps' }, { value: 120, label: '120 fps' }] },
+  { key: 'priority', label: 'Auto aims for', type: 'enum', options: [
+    { value: 'default', label: 'My default' }, { value: 'latency', label: 'Fast response' },
+    { value: 'balanced', label: 'Balanced' }, { value: 'quality', label: 'Sharp picture' }] },
+  { key: 'fullScreen', label: 'Open the stream window in full screen', type: 'boolean' },
+]);
+const CLIENT_STREAM_DEFAULTS = Object.freeze({ quality: 'default', fps: 'default', priority: 'default', fullScreen: false });
+
 let ctx = null;
 let link = null;
+let remoteSettings = null;
 const unwatched = new Map(); // host side: gameId -> { timer, since, title }, games waiting to be closed
 
 const hiddenIds = () => new Set(ctx.library.hidden());
@@ -57,6 +86,61 @@ function serve(channel) {
     if (hiddenIds().has(gameId)) return null;
     return ctx.games.image(gameId, kind === 'hero' ? 'hero' : 'cover');
   });
+  // Per-game settings before a launch: only declared fields, checked on this PC (game-settings-remote.js).
+  channel.handle('game-settings', gameId => remoteSettings.list(gameId));
+  channel.handle('game-settings-set', (gameId, group, values) => remoteSettings.set(channel.peer.deviceId, gameId, group, values));
+}
+
+// -----------------------------------------------------------------
+// Stream Settings kept on this PC as a client (per host and game)
+// -----------------------------------------------------------------
+
+const prefsKey = (hostId, gameId) => `${hostId}|${gameId}`;
+
+function allStreamPrefs() {
+  const saved = ctx.storage.get('streamPrefs', {});
+  return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+}
+
+const fieldAllows = (field, value) => (field.type === 'boolean' ? typeof value === 'boolean' : field.options.some(o => o.value === value));
+
+function streamPrefs(hostId, gameId) {
+  const saved = allStreamPrefs()[prefsKey(hostId, gameId)] || {};
+  const out = {};
+  for (const f of CLIENT_STREAM_FIELDS) out[f.key] = fieldAllows(f, saved[f.key]) ? saved[f.key] : CLIENT_STREAM_DEFAULTS[f.key];
+  return out;
+}
+
+function setStreamPrefs(hostId, gameId, patch) {
+  if (typeof hostId !== 'string' || typeof gameId !== 'string' || !gameId || gameId.length > 500) throw new Error('Unknown game');
+  if (!patch || typeof patch !== 'object') throw new Error('Nothing to change');
+  const next = streamPrefs(hostId, gameId);
+  for (const [key, value] of Object.entries(patch)) {
+    const field = CLIENT_STREAM_FIELDS.find(f => f.key === key);
+    if (!field) throw new Error(`Unknown setting "${key}"`);
+    if (!fieldAllows(field, value)) throw new Error(`"${field.label}" can't be ${JSON.stringify(value)}`);
+    next[key] = value;
+  }
+  const all = allStreamPrefs();
+  const key = prefsKey(hostId, gameId);
+  delete all[key];
+  if (CLIENT_STREAM_FIELDS.some(f => next[f.key] !== CLIENT_STREAM_DEFAULTS[f.key])) all[key] = next;
+  const keys = Object.keys(all);
+  for (const old of keys.slice(0, Math.max(0, keys.length - MAX_STREAM_PREFS))) delete all[old];
+  ctx.storage.set('streamPrefs', all);
+  return next;
+}
+
+/** What 'watch' gets from the page for a stream: this PC's Stream Settings for the game, or nothing. */
+function watchOptions(hostId, gameId, opts) {
+  if (!opts || opts.streamSettings !== true || typeof gameId !== 'string') return {};
+  const p = streamPrefs(hostId, gameId);
+  return {
+    ...(p.quality !== 'default' ? { quality: p.quality } : {}),
+    ...(p.fps !== 'default' ? { fps: p.fps } : {}),
+    ...(p.priority !== 'default' ? { priority: p.priority } : {}),
+    fullScreen: p.fullScreen,
+  };
 }
 
 /** A paired client asked to stream a game. Only games: never the desktop. */
@@ -65,7 +149,17 @@ async function streamTarget(channel, gameId) {
   const game = typeof gameId === 'string' ? ctx.games.get(gameId) : null;
   if (!game || hiddenIds().has(gameId)) throw new Error('That game is not installed on this PC');
   cancelUnwatched(game.id); // someone is watching it again
-  return { kind: 'game', game };
+  // Stream Settings on this PC: controller only, what controllers become, full screen key on start.
+  const prefs = await streamPrefsFor(ctx, game.id);
+  return {
+    kind: 'game',
+    game,
+    session: {
+      inputKinds: prefs.input,
+      padAs: prefs.padAs ? () => prefs.padAs : undefined,
+      fullscreenOnStart: prefs.fullscreenKey,
+    },
+  };
 }
 
 // -----------------------------------------------------------------
@@ -121,6 +215,7 @@ async function closeUnwatched(game, since) {
 
 function activate(context) {
   ctx = context;
+  remoteSettings = createRemoteGameSettings(ctx);
   link = createLink({
     ctx,
     service: 'game-streaming',
@@ -166,7 +261,13 @@ function activate(context) {
   // check: a link that died without closing is replaced instead of waited on.
   ctx.ipc.handle('library', async (hostId) => (await link.remote(String(hostId), { check: true })).request('library'));
   ctx.ipc.handle('image', async (hostId, gameId, kind) => (await link.remote(String(hostId))).request('image', gameId, kind));
-  ctx.ipc.handle('watch', (hostId, gameId) => link.watch(String(hostId), typeof gameId === 'string' ? gameId : null));
+  // opts.streamSettings: start with this PC's Stream Settings for the game (the pre-launch panel).
+  ctx.ipc.handle('watch', (hostId, gameId, opts) => link.watch(String(hostId), typeof gameId === 'string' ? gameId : null, watchOptions(String(hostId), gameId, opts)));
+  // The pre-launch panel: the host's groups for a game (one request), and changes to one group.
+  ctx.ipc.handle('game-settings', async (hostId, gameId) => (await link.remote(String(hostId), { check: true })).request('game-settings', gameId));
+  ctx.ipc.handle('game-settings-set', async (hostId, gameId, group, values) => (await link.remote(String(hostId))).request('game-settings-set', gameId, group, values));
+  ctx.ipc.handle('stream-prefs', (hostId, gameId) => ({ fields: CLIENT_STREAM_FIELDS, values: streamPrefs(String(hostId), String(gameId)) }));
+  ctx.ipc.handle('set-stream-prefs', (hostId, gameId, patch) => setStreamPrefs(String(hostId), String(gameId), patch));
   ctx.ipc.handle('keep-running', (gameId) => { cancelUnwatched(String(gameId)); return link.state(); });
 
   // Tell connected clients when the library changes, so an open browser refreshes.
@@ -185,6 +286,7 @@ function deactivate() {
   link.deactivate();
   cancelUnwatched();
   link = null;
+  remoteSettings = null;
   ctx = null;
 }
 

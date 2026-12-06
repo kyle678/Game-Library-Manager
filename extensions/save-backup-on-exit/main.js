@@ -168,6 +168,19 @@ function activate(context) {
     return next;
   });
 
+  ctx.gameSettings.register({
+    id: 'game',
+    title: 'Save backup after playing',
+    fields: [{ key: 'on', label: 'Back up this game\'s saves after playing', type: 'boolean' }],
+    get: gameId => ({ on: !readSkipped().has(gameId) }),
+    set(gameId, { on }) {
+      const skipped = readSkipped();
+      if (on) skipped.delete(gameId);
+      else skipped.add(gameId);
+      ctx.storage.set('skipped', [...skipped]);
+    },
+  });
+
   ctx.ipc.handle('set-enabled-for-game', (gameId, on) => {
     if (!ctx.games.get(gameId)) throw new Error('Unknown game');
     const skipped = readSkipped();

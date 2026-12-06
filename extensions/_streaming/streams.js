@@ -75,6 +75,8 @@ const FULLSCREEN_KEY_TEXT = {
 // Fixed here, never named by a client; pressed only into the game in front (as the shortcut).
 const DEFAULT_FULLSCREEN_KEY = 'F11';
 const FILL_MODES = new Set(['key', 'fill']);
+// Stream Settings' full screen on start: how long a game this stream started has been in front first.
+const START_FULLSCREEN_DELAY_MS = 3000;
 // Game streams running now, of every service (Game Streaming and Phone Streaming share this
 // module): a new stream of a game replaces one of the same game whose connection is lost.
 const liveSessions = new Set();
@@ -154,8 +156,11 @@ class HostSession {
    *        stream, so none is ever in the picture (Phone Streaming: a phone has no use for one)
    * @param {() => string} [opts.padAs] what the client's controllers become here: 'match' (default),
    *        'xbox' or 'ds4' (see input.js padKind); asked again for every controller state
+   * @param {boolean} [opts.fullscreenOnStart] a game this stream starts: once it's in front on the
+   *        streamed display, press its own full screen shortcut here once (toggleFill('key'); the
+   *        host's setting, never a key from the client). Not for a game that was already running.
    */
-  constructor({ ctx, channel, target, allowInput, quality, fps, priority, onEnd, inputKinds = 'all', hidePointer = false, padAs }) {
+  constructor({ ctx, channel, target, allowInput, quality, fps, priority, onEnd, inputKinds = 'all', hidePointer = false, padAs, fullscreenOnStart = false }) {
     this.ctx = ctx;
     this.channel = channel;
     this.target = target;
@@ -188,6 +193,9 @@ class HostSession {
     this.gameSeen = false;     // its programs have been seen running
     this.filled = false;       // a game: its window fills the display ("Fill the screen", see toggleFill)
     this.filling = false;
+    this.fullscreenOnStart = fullscreenOnStart === true;
+    this.launchedHere = false; // a game: this stream started it (it wasn't running)
+    this.startFullscreenDone = false;
   }
 
   get title() {
@@ -219,6 +227,7 @@ class HostSession {
       // current user (a launcher that asks for admin out of habit runs anyway).
       const result = await this.ctx.games.launch(this.game.id, { noElevation: true });
       if (!result.success) throw new Error(`Could not start ${this.title}: ${result.error || 'unknown error'}`);
+      this.launchedHere = true;
     }
     const { rect, ...source } = await screenSource();
     if (this.ended) return;
@@ -341,7 +350,10 @@ class HostSession {
     this.state = state;
     clearTimeout(this.disconnectTimer);
     // The client's menu: Toggle full screen (<key>) or Fill the screen.
-    if (state === 'connected' && was !== 'connected' && this.kind === 'game') this._tellFill();
+    if (state === 'connected' && was !== 'connected' && this.kind === 'game') {
+      this._tellFill();
+      this._maybeStartFullscreen();
+    }
     if (state !== 'connected' && this.input) this.input.send({ t: 'r' }); // don't leave keys held
     if (state === 'failed' || state === 'closed') this.end('The connection was lost');
     else if (state === 'disconnected') {
@@ -373,6 +385,7 @@ class HostSession {
     } else if (typeof e.front === 'boolean') {
       this.front = e.front;
       this._setPaused(true);
+      this._maybeStartFullscreen();
     } else if (typeof e.away === 'boolean') {
       // In front, but on another monitor of this PC: the helper is moving it back
       // (a game in exclusive full screen may not move). Nothing of it is shown meanwhile.
@@ -479,6 +492,28 @@ class HostSession {
     return { filled: this.filled, text, key: label };
   }
 
+  /**
+   * Stream Settings' "Press the game's full screen shortcut when it starts": once,
+   * for a game this stream started, a moment after it is first in front on the
+   * streamed display with the stream connected. The key is the game's own
+   * shortcut set in the app (or F11), as the menu's Full screen on host.
+   */
+  _maybeStartFullscreen() {
+    if (!this.fullscreenOnStart || this.startFullscreenDone || !this.launchedHere) return;
+    if (this.ended || this.state !== 'connected' || !this.front || this.away || !this.input) return;
+    this.startFullscreenDone = true;
+    this.timers.push(setTimeout(() => {
+      if (this.ended) return;
+      if (!this.front || this.away) {
+        this.startFullscreenDone = false; // try again when it's back in front
+        return;
+      }
+      this.toggleFill('key')
+        .then(r => this._toClient({ type: 'notice', text: r.text }))
+        .catch(err => this._toClient({ type: 'notice', text: err.message }));
+    }, START_FULLSCREEN_DELAY_MS));
+  }
+
   /** Tell the client what its menu offers: the game's full screen shortcut (null: none set) and whether it's filled. */
   _tellFill(key = gameFullscreenKey(this.ctx, this.game.id)) {
     this._toClient({ type: 'fill', on: this.filled, key: key ? key.label : null });
@@ -544,10 +579,11 @@ class StreamWindow {
    * @param {(patch: object) => void} opts.savePrefs save some of them (the menu's "Save as my defaults",
    *        and the volume, mute and stats overlay, which are remembered as they change)
    * @param {boolean} [opts.canStopGame] the menu offers to close the game on the host
+   * @param {boolean} [opts.startFullScreen] open the window in full screen (Stream Settings)
    * @param {(w: StreamWindow) => void} opts.onClosed
    */
-  constructor({ ctx, hostId, hostName, getChannel, arg, title, kind = 'game', serviceName = 'Game Streaming', prefs = {}, savePrefs = () => {}, canStopGame = false, onClosed }) {
-    Object.assign(this, { ctx, hostId, hostName, getChannel, arg, title, kind, serviceName, savePrefs, canStopGame, onClosed });
+  constructor({ ctx, hostId, hostName, getChannel, arg, title, kind = 'game', serviceName = 'Game Streaming', prefs = {}, savePrefs = () => {}, canStopGame = false, startFullScreen = false, onClosed }) {
+    Object.assign(this, { ctx, hostId, hostName, getChannel, arg, title, kind, serviceName, savePrefs, canStopGame, startFullScreen, onClosed });
     this.prefs = prefs;
     this.quality = cleanMode(prefs.quality);
     this.fps = cleanFps(prefs.fps);
@@ -606,6 +642,7 @@ class StreamWindow {
       this.close();
     });
     await this.win.loadFile(path.join(__dirname, 'player.html'));
+    if (this.startFullScreen) this._setFullScreen(true);
     this._pageFullScreen();
   }
 

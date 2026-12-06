@@ -293,6 +293,19 @@ function activate(context) {
     ctx.storage.set('enabled', [...enabled]);
     return [...enabled];
   });
+  ctx.gameSettings.register({
+    id: 'game',
+    title: 'Performance Mode',
+    fields: [{ key: 'on', label: 'Switch to the performance power plan while this game runs', type: 'boolean' }],
+    get: gameId => ({ on: isOn(gameId) }),
+    set(gameId, { on }) {
+      const enabled = enabledSet();
+      if (on) enabled.add(gameId);
+      else enabled.delete(gameId);
+      ctx.storage.set('enabled', [...enabled]);
+      ctx.ipc.send('changed', null);
+    },
+  });
   ctx.ipc.handle('restore-now', () => serial(async () => {
     const state = readState();
     if (state) await restore(state, 'from Settings');

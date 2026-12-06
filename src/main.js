@@ -2314,6 +2314,62 @@ function libraryChanged() {
   if (extensionLibrary) extensionLibrary.pageChanged();
 }
 
+/**
+ * The app's own per-game settings a streaming client may change (see
+ * ctx.gameSettings in extensions/README.md): which of the game's own targets
+ * the Launch button starts (its scanned executables, or Steam: a fixed set,
+ * offered by path inside the game folder) and whether it's a favorite.
+ * Never a custom command, arguments, "Start in", shortcuts or save folders.
+ */
+function appGameSettings() {
+  const targetValue = (game, target) => (target === STEAM_TARGET ? STEAM_TARGET : path.relative(game.path, target) || path.basename(target));
+  const ownTargets = game => [...(game.appid ? [STEAM_TARGET] : []), ...game.executables.filter(exe => fs.existsSync(exe))];
+  const installed = (gameId) => {
+    const game = getGame(gameId);
+    if (!game) throw new Error('Game not found. Try rescanning.');
+    return game;
+  };
+  return [{
+    id: 'game',
+    title: 'Game',
+    order: 10,
+    fields(seen) {
+      const game = installed(seen.id);
+      const targets = ownTargets(game);
+      const custom = customCommandFor(game.id);
+      return [
+        ...(targets.length ? [{
+          key: 'launchTarget',
+          label: 'Starts with',
+          type: 'enum',
+          options: targets.map(t => ({ value: targetValue(game, t), label: t === STEAM_TARGET ? 'Steam' : targetValue(game, t) })),
+          help: custom && custom.active ? 'A custom launch command (set on this PC) starts the game now. Choosing one of these switches back to it; the command is kept.' : undefined,
+        }] : []),
+        { key: 'favorite', label: 'Favorite', type: 'boolean' },
+      ];
+    },
+    get(gameId) {
+      const game = installed(gameId);
+      return {
+        launchTarget: game.launchTarget === CUSTOM_TARGET || !game.launchTarget ? null : targetValue(game, game.launchTarget),
+        favorite: extensionLibrary ? extensionLibrary.state().favorites.includes(gameId) : false,
+      };
+    },
+    set(gameId, values) {
+      const game = installed(gameId);
+      if ('launchTarget' in values) {
+        const target = ownTargets(game).find(t => targetValue(game, t) === values.launchTarget);
+        if (!target) throw new Error('That program is no longer in the game folder. Try rescanning.');
+        rememberLaunchTarget(game, target);
+      }
+      if ('favorite' in values && extensionLibrary) {
+        const result = extensionLibrary.setListMember('favorites', gameId, values.favorite);
+        if (result && result.success === false) throw new Error(result.error || 'Could not change the favorite');
+      }
+    },
+  }];
+}
+
 function createExtensionHost() {
   extensions = new ExtensionHost({
     store,
@@ -2343,6 +2399,7 @@ function createExtensionHost() {
       const result = await loadCoverImage(gameId, kind);
       return (result && result.dataUrl) || null;
     },
+    appGameSettings: appGameSettings(),
   });
 
   protocol.handle(EXT_SCHEME, async (request) => {

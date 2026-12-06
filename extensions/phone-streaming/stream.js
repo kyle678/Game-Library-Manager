@@ -21,6 +21,10 @@
  *                            the PC (<key>)" (the game's own shortcut, set in the app) or "Send F11 to
  *                            the game"; mode 'fill': "Fill the screen" / "Restore window"
  *                            (HostSession.toggleFill): the phone never names a window or a key
+ *   GET  /api/game-settings?id=<gameId> -> { groups }   the game's settings groups (one request)
+ *   POST /api/game-settings  { gameId, group, values } -> { values, error? }
+ *                            only fields extensions declared (ctx.gameSettings), checked on this
+ *                            PC, writes rate-limited per phone (_streaming/game-settings-remote.js)
  * Events to the page: 'signal' { sessionId, msg }, 'stream-ended' { sessionId, reason }.
  *
  * One stream at a time. A game whose stream ended without being stopped (the
@@ -31,6 +35,7 @@ const { HostSession } = require('../_streaming/streams');
 const { closeGame, idleMs, gameIdentity } = require('../_streaming/input');
 const { HttpError } = require('./server');
 const { parseOverlayKey } = require('./overlay-key');
+const { createRemoteGameSettings, streamPrefsFor } = require('../_streaming/game-settings-remote');
 
 const UNWATCHED_CLOSE_MS = 10 * 60 * 1000;
 const CLOSE_GRACE_S = 20;
@@ -75,6 +80,7 @@ function createStreaming(o) {
   let sessionConn = null;    // the page it streams to
   let lastOverlayKey = 0;
   const unwatched = new Map(); // gameId -> { timer, since, title }
+  const remoteSettings = createRemoteGameSettings(ctx);
 
   const hiddenIds = () => new Set(ctx.library.hidden());
 
@@ -87,6 +93,9 @@ function createStreaming(o) {
     const gameId = typeof body.gameId === 'string' ? body.gameId : '';
     const game = ctx.games.get(gameId);
     if (!game || hiddenIds().has(gameId)) throw new HttpError(404, 'That game is not installed on this PC');
+    // Stream Settings on this PC: what the phone's controller becomes, full screen key on start
+    // (a phone's input is always controller only).
+    const prefs = await streamPrefsFor(ctx, game.id);
     // Another phone: only when its stream's connection is lost (it's then replaced).
     if (session && sessionConn && sessionConn.deviceId !== device.id && session.state !== 'disconnected') {
       throw new HttpError(409, `${o.settings().name} is already streaming to ${sessionConn.name}`);
@@ -113,7 +122,8 @@ function createStreaming(o) {
       allowInput: true,
       inputKinds: 'pad', // controllers and taps only: a phone never types or moves the mouse here
       hidePointer: true, // no Windows pointer in the picture: a phone has no use for one
-      padAs: () => o.settings().padAs, // a DualShock 4 or an Xbox 360 controller on this PC
+      padAs: () => prefs.padAs || o.settings().padAs, // a DualShock 4 or an Xbox 360 controller on this PC
+      fullscreenOnStart: prefs.fullscreenKey,
       quality,
       fps: body.fps,
       priority: body.priority,
@@ -205,6 +215,23 @@ function createStreaming(o) {
     }
   }
 
+  /** Per-game settings: the paired phone (checked by server.js) and a game it may see. */
+  async function listSettings(device, query) {
+    try {
+      return await remoteSettings.list(String(query.get('id') || ''));
+    } catch (err) {
+      throw new HttpError(404, err.message);
+    }
+  }
+
+  async function setSettings(device, body) {
+    try {
+      return await remoteSettings.set(device.id, body.gameId, body.group, body.values);
+    } catch (err) {
+      throw new HttpError(/^Too many/.test(err.message) ? 429 : 400, err.message);
+    }
+  }
+
   function stop(device, body) {
     if (!owns(device, body.sessionId)) return { ok: true };
     const s = session;
@@ -271,6 +298,8 @@ function createStreaming(o) {
       'POST /api/stream/stop': (req, { device, body }) => stop(device, body),
       'POST /api/stream/overlay-key': (req, { device, body }) => pressOverlayKey(device, body),
       'POST /api/stream/fill': (req, { device, body }) => toggleFill(device, body),
+      'GET /api/game-settings': (req, { device, query }) => listSettings(device, query),
+      'POST /api/game-settings': (req, { device, body }) => setSettings(device, body),
     },
     state: () => ({
       streaming: session ? {

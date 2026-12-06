@@ -195,6 +195,207 @@
     $('playBtn').disabled = !game.launchable && !game.playing;
     $('playBtn').textContent = game.playing ? 'Resume' : 'Play';
     $('sheet').hidden = false;
+    loadSettings(game);
+  }
+
+  // ---------- settings before Play ----------
+  //
+  // The game's settings on the PC (the groups its extensions declared, one
+  // request), Stream Settings first, each collapsible; every change is saved at
+  // once. The picture choices of Stream Settings are this phone's own, kept in
+  // its browser per game. Shown here, never in the stream.
+
+  const STREAM_GROUP = 'stream-settings/stream';
+  const PHONE_GROUP = '@this-phone';
+  const PHONE_FIELDS = [
+    { key: 'quality', label: 'Quality', type: 'enum', options: [
+      { value: 'default', label: 'My default' }, { value: 'auto', label: 'Auto' }, { value: 'high', label: 'High' },
+      { value: 'medium', label: 'Medium' }, { value: 'low', label: 'Low' }] },
+    { key: 'fps', label: 'Frame rate cap', type: 'enum', options: [
+      { value: 'default', label: 'My default' }, { value: 30, label: '30 fps' }, { value: 60, label: '60 fps' }, { value: 120, label: '120 fps' }] },
+    { key: 'priority', label: 'Auto aims for', type: 'enum', options: [
+      { value: 'default', label: 'My default' }, { value: 'latency', label: 'Fast response' },
+      { value: 'balanced', label: 'Balanced' }, { value: 'quality', label: 'Sharp picture' }] },
+  ];
+  const openSections = new Set([STREAM_GROUP]);
+  let pre = null; // { gameId, groups, error }
+  const streamSettingsOn = new Set(); // games whose PC has Stream Settings on (their phone choices apply)
+
+  function phoneGamePrefs(gameId) {
+    let all = {};
+    try { all = JSON.parse(localStorage.getItem('glm-phone-games') || '{}') || {}; } catch { all = {}; }
+    const saved = all[gameId] || {};
+    const out = {};
+    for (const f of PHONE_FIELDS) out[f.key] = f.options.some(o => o.value === saved[f.key]) ? saved[f.key] : 'default';
+    return out;
+  }
+
+  function setPhoneGamePrefs(gameId, patch) {
+    let all = {};
+    try { all = JSON.parse(localStorage.getItem('glm-phone-games') || '{}') || {}; } catch { all = {}; }
+    const next = { ...phoneGamePrefs(gameId), ...patch };
+    delete all[gameId];
+    if (PHONE_FIELDS.some(f => next[f.key] !== 'default')) all[gameId] = next;
+    const keys = Object.keys(all);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 300))) delete all[k];
+    localStorage.setItem('glm-phone-games', JSON.stringify(all));
+    return next;
+  }
+
+  async function loadSettings(game) {
+    pre = { gameId: game.id, groups: null, error: null, status: new Map() };
+    renderSettings();
+    $('playBtn').disabled = true;
+    const at = pre;
+    try {
+      const data = await api('GET', `/api/game-settings?id=${encodeURIComponent(game.id)}`);
+      at.groups = data && Array.isArray(data.groups) ? data.groups : [];
+    } catch (err) {
+      at.groups = [];
+      at.error = err.status === 404 && /Not found/.test(err.message)
+        ? 'The app on the PC is an older version: its settings can\'t be changed from here.'
+        : err.message;
+    }
+    if (pre !== at) return;
+    if (at.groups.some(g => g.group === STREAM_GROUP)) streamSettingsOn.add(game.id);
+    else streamSettingsOn.delete(game.id);
+    $('playBtn').disabled = !game.launchable && !game.playing;
+    renderSettings();
+  }
+
+  function sections() {
+    const groups = pre.groups || [];
+    const stream = groups.find(g => g.group === STREAM_GROUP);
+    const out = [];
+    if (stream) {
+      out.push({ key: STREAM_GROUP, title: 'Stream Settings', sub: '', error: stream.error, parts: [
+        { ...stream, label: 'On the PC' },
+        { group: PHONE_GROUP, label: 'On this phone', fields: PHONE_FIELDS, values: phoneGamePrefs(pre.gameId) },
+      ] });
+    }
+    for (const g of groups) {
+      if (g !== stream) out.push({ key: g.group, title: g.title, sub: g.extensionName !== g.title ? g.extensionName : '', error: g.error, parts: [g] });
+    }
+    return out;
+  }
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function fieldRow(part, f) {
+    const row = el('div', 'pre-row');
+    const value = part.values ? part.values[f.key] : null;
+    const st = pre.status.get(`${part.group}|${f.key}`);
+    let control;
+    if (f.type === 'boolean') {
+      control = el('input');
+      control.type = 'checkbox';
+      control.checked = value === true;
+      control.addEventListener('change', () => saveField(part.group, f, control.checked));
+    } else if (f.type === 'enum') {
+      control = el('select');
+      if (value === null || value === undefined) {
+        const none = el('option', '', '—');
+        none.value = '';
+        none.disabled = true;
+        none.selected = true;
+        control.append(none);
+      }
+      f.options.forEach((o, i) => {
+        const opt = el('option', '', o.label);
+        opt.value = String(i);
+        opt.selected = o.value === value;
+        control.append(opt);
+      });
+      control.addEventListener('change', () => saveField(part.group, f, f.options[Number(control.value)].value));
+    } else {
+      control = el('input');
+      control.type = 'number';
+      control.inputMode = 'decimal';
+      control.min = String(f.min);
+      control.max = String(f.max);
+      control.step = f.step === undefined ? 'any' : String(f.step);
+      control.value = typeof value === 'number' ? String(value) : '';
+      control.addEventListener('change', () => saveField(part.group, f, control.value.trim() === '' ? NaN : Number(control.value)));
+    }
+    control.disabled = Boolean(st && st.saving);
+    const label = el('label', f.type === 'boolean' ? 'pre-bool' : 'pre-field');
+    const name = el('span', 'pre-label', f.label + (f.unit ? ` (${f.unit})` : ''));
+    if (f.type === 'boolean') label.append(control, name);
+    else label.append(name, control);
+    row.append(label);
+    if (st) row.append(el('div', `pre-status${st.error ? ' error' : ''}`, st.text));
+    if (f.help) row.append(el('div', 'pre-help', f.help));
+    return row;
+  }
+
+  function renderSettings() {
+    const box = $('sheetSettings');
+    box.textContent = '';
+    if (!pre) return;
+    if (pre.groups === null) {
+      box.append(el('p', 'muted', 'Loading its settings…'));
+      return;
+    }
+    if (pre.error) box.append(el('p', 'error', pre.error));
+    for (const s of sections()) {
+      const details = el('details', 'pre-section');
+      details.open = openSections.has(s.key);
+      details.addEventListener('toggle', () => { if (details.open) openSections.add(s.key); else openSections.delete(s.key); });
+      const summary = el('summary');
+      summary.append(el('span', 'pre-title', s.title));
+      if (s.sub) summary.append(el('span', 'pre-sub', s.sub));
+      details.append(summary);
+      const body = el('div', 'pre-body');
+      if (s.error) body.append(el('p', 'error', s.error));
+      for (const part of s.parts) {
+        if (part.label) body.append(el('div', 'pre-part', part.label));
+        for (const f of part.fields || []) body.append(fieldRow(part, f));
+      }
+      details.append(body);
+      box.append(details);
+    }
+  }
+
+  async function saveField(groupKey, field, value) {
+    if (!pre) return;
+    const at = pre;
+    const key = `${groupKey}|${field.key}`;
+    if (field.type === 'number' && !Number.isFinite(value)) {
+      at.status.set(key, { error: true, text: 'Enter a number' });
+      renderSettings();
+      return;
+    }
+    at.status.set(key, { saving: true, text: 'Saving…' });
+    renderSettings();
+    let next;
+    try {
+      if (groupKey === PHONE_GROUP) {
+        setPhoneGamePrefs(at.gameId, { [field.key]: value });
+        next = { text: 'Saved' };
+      } else {
+        const result = await api('POST', '/api/game-settings', { gameId: at.gameId, group: groupKey, values: { [field.key]: value } });
+        const group = at.groups.find(g => g.group === groupKey);
+        if (group && result && result.values) group.values = result.values;
+        next = result && result.error ? { error: true, text: result.error } : { text: 'Saved' };
+      }
+    } catch (err) {
+      next = { error: true, text: err.message };
+    }
+    at.status.set(key, next);
+    if (pre !== at) return;
+    renderSettings();
+    if (!next.error) {
+      setTimeout(() => {
+        if (at.status.get(key) !== next) return;
+        at.status.delete(key);
+        if (pre === at) renderSettings();
+      }, 2000);
+    }
   }
 
   function play() {
@@ -214,10 +415,16 @@
     throw new Error("Can't reach the PC");
   }
 
-  function streamPrefs() {
+  /** The picture a stream of `game` starts with: this phone's defaults, or Stream Settings' choices for it. */
+  function streamPrefs(game) {
     let p = {};
     try { p = JSON.parse(localStorage.getItem('glm-phone-picture') || '{}') || {}; } catch { p = {}; }
-    return { quality: p.quality || 'auto', fps: p.fps || 60, priority: p.priority || 'balanced' };
+    const out = { quality: p.quality || 'auto', fps: p.fps || 60, priority: p.priority || 'balanced' };
+    if (game && streamSettingsOn.has(game.id)) {
+      const g = phoneGamePrefs(game.id);
+      for (const k of ['quality', 'fps', 'priority']) if (g[k] !== 'default') out[k] = g[k];
+    }
+    return out;
   }
 
   const player = window.PhonePlayer({
@@ -237,6 +444,7 @@
     $('sheet').hidden = true;
     $('menu').hidden = true;
     current = null;
+    pre = null;
   }
 
   function openMenu() {

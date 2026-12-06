@@ -310,3 +310,135 @@
   color: var(--text-secondary, inherit);
 }
 .gs-wake-list li { margin: 3px 0; }
+
+/* The pre-launch panel: a game's settings on the host, then Play / Resume. */
+
+.gs-pre {
+  display: flex;
+  gap: 18px;
+  align-items: flex-start;
+  max-height: 70vh;
+}
+
+.gs-pre-side {
+  flex: 0 0 220px;
+}
+
+.gs-pre-play {
+  width: 100%;
+  margin-top: 10px;
+  padding: 12px;
+  font-size: 16px;
+}
+
+.gs-pre-sections {
+  flex: 1;
+  min-width: 0;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.gs-pre-section {
+  margin-bottom: 8px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+}
+
+.gs-pre-section > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.gs-pre-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.gs-pre-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.gs-pre-body {
+  padding: 0 12px 10px;
+}
+
+.gs-pre-part {
+  margin: 8px 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.gs-pre-row {
+  padding: 6px 0;
+}
+
+.gs-pre-row + .gs-pre-row {
+  border-top: 1px solid var(--border-color);
+}
+
+.gs-pre-field,
+.gs-pre-bool {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.gs-pre-field .gs-pre-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.gs-pre-field select,
+.gs-pre-field input {
+  max-width: 260px;
+  padding: 5px 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+}
+
+.gs-pre-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gs-pre-number input {
+  width: 90px;
+}
+
+.gs-pre-help {
+  display: block;
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.gs-pre-status {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: #4caf50;
+}
+
+.gs-pre-status.error {
+  flex: 1 1 100%;
+  color: var(--danger, #e57373);
+}
+
+.gs-pre-field:has(.gs-pre-status.error),
+.gs-pre-bool:has(.gs-pre-status.error) {
+  flex-wrap: wrap;
+}
