@@ -257,6 +257,7 @@ few MB at most) and put big data in files under `ctx.dataPath`.
 | `ctx.games.list(options?)` | Deep-frozen copies of the **installed** games from the last scan (empty before the first scan). *1.3.0:* with `{ includeUninstalled: true }`, also the [games that aren't installed](#games-that-arent-installed) any more. |
 | `ctx.games.get(id, options?)` | One installed game, or `null`. A game's `id` is its folder path. *1.3.0:* with `{ includeUninstalled: true }`, also a game that isn't installed. |
 | `ctx.games.playing()` | Frozen array of the ids of games started from the app (or a desktop shortcut) that are running right now. Empty when none are. Games started some other way aren't tracked. |
+| `ctx.games.programs(gameId)` | *1.5.6.* Frozen array of the exact program paths (full, lower-case) outside the game's folder that count as the game running: for a game launched with its [custom launch command](#launch-commands), the command's program as started and the path Windows really runs it from (an app alias can run another file; learned a few seconds after the launch). Never a folder. Empty while the game isn't being waited for or played, or when it was launched another way. Game Streaming and Phone Streaming use it so an emulator's window, input and sound count as the game's. |
 | `ctx.games.launch(gameId, options?)` | *1.5.0.* Start an installed game the way its **Play** button does: the target it was last launched with, every extension's [before-launch handlers](#ctx-reference), play time, `'game-launched'` and, when it's over, the after-exit handlers. The window shows a toast "Launching *name* (started by *your extension's name*)…". *1.5.3:* `options.noElevation: true` starts it as the current user even when it asks for administrator rights (Windows' `RunAsInvoker` compatibility layer, which programs it starts inherit) and never shows Windows' admin prompt: for launches nobody at the PC can approve, such as a stream. A game that asks for admin only out of habit then runs; one that really needs it may fail. Resolves to `{ success: true }` or `{ success: false, error }`; never throws. Refused for games that aren't installed or aren't in the last scan, and after the extension is turned off. *1.5.6:* `options.exe` (one of `game.executables`) starts that program instead, as a one-off: the app's Launch button keeps its own target (for a mod loader, say). *1.5.6:* when the Launch button's target is the game's [custom launch command](#launch-commands) (an emulator, say), a launch without `options.exe` runs that command; `options.exe` still starts the game's own exe. Extensions can't create or change custom commands or launch arguments. Only launch when the user asked for it (a click in your UI, a request from a PC they paired). |
 | `ctx.games.image(gameId, kind?)` | *1.5.0.* The image the app shows for a game, as a `data:` URL, or `null` when there's none: `kind` `'cover'` (default, the tile image) or `'hero'` (the panel banner). Same choice as the app: the user's cover, else an extension's suggestion, else the art the scan found. The exe icon isn't included. Works for remembered games that aren't installed too. |
 
@@ -301,7 +302,15 @@ after-exit payloads and in `'game-launched'` (see below): `launchWith` /
 argument list after placeholders are filled in, and `program` / `cwd` are
 `null` for Steam. Play time also counts a custom command's program running
 outside the game's folder, so `ctx.games.playing()`, `'playing-changed'` and the
-after-exit outcomes work for emulator games too.
+after-exit outcomes work for emulator games too. `ctx.games.programs(gameId)`
+lists the exact program paths that count.
+
+Game Streaming and Phone Streaming stream a custom-command game by exact program
+path: the program's own process (and the path it really runs from) is the game,
+never its folder and not the processes it starts. They refuse a command whose
+program is in the Windows folder, a shell or console (`cmd.exe`, PowerShell,
+Windows Terminal...), Explorer, a browser or Steam, since that would show more
+than the game.
 
 #### Games that aren't installed
 

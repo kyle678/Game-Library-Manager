@@ -9,7 +9,7 @@
  *   settings.closeUnwatched   close a game 10 minutes after its stream ends unwatched
  */
 const { createLink } = require('../_streaming/link');
-const { closeGame, idleMs } = require('../_streaming/input');
+const { closeGame, idleMs, gameIdentity } = require('../_streaming/input');
 
 const DEFAULT_PORT = 47700;
 const DISCOVERY_PORT = 47701;
@@ -103,7 +103,7 @@ async function closeUnwatched(game, since) {
     ctx.log.info(`Not closing ${title}: this PC was used ${Math.round(idle / 1000)} s ago`);
     return;
   }
-  const result = await closeGame(ctx.dataPath, current.path, CLOSE_GRACE_S);
+  const result = await closeGame(ctx.dataPath, gameIdentity(ctx, current), CLOSE_GRACE_S);
   ctx.log.info(`Closed ${title}: ${result.found} programs, ${result.asked} asked to close, ${result.ended} ended, ${result.failed} could not be ended`);
   if (ctx) ctx.notify(`Game Streaming: closed ${title}, which no one had watched for ${UNWATCHED_CLOSE_MS / 60000} minutes`, 'info');
 }
@@ -135,7 +135,7 @@ function activate(context) {
         cancelUnwatched(game.id);
         if (!ctx.games.playing().includes(game.id)) return;
         const current = ctx.games.get(game.id) || game;
-        const result = await closeGame(ctx.dataPath, current.path, CLOSE_GRACE_S);
+        const result = await closeGame(ctx.dataPath, gameIdentity(ctx, current), CLOSE_GRACE_S);
         ctx.log.info(`Closed ${session.title} for ${session.channel.peer.name}: ${result.found} programs, ${result.asked} asked to close, ${result.ended} ended, ${result.failed} could not be ended`);
       },
       async title(hostId, gameId, channel) {

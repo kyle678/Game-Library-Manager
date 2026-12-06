@@ -29,13 +29,14 @@
 const crypto = require('crypto');
 const path = require('path');
 const { BrowserWindow, desktopCapturer, screen } = require('electron');
-const { InputSink, CursorHider, GameAudio, safeGameFolder } = require('./input');
+const { InputSink, CursorHider, GameAudio, safeGameFolder, gameIdentity, unsafeGameProgram } = require('./input');
 
 const PRELOAD = path.join(__dirname, 'window-preload.js');
 const CONNECT_TIMEOUT_MS = 30000;
 const DISCONNECTED_GRACE_MS = 10000;
 const GAME_START_TIMEOUT_MS = 3 * 60 * 1000; // launchers may update the game first
 const GAME_GONE_MS = 8000;
+const PROGRAMS_POLL_MS = 3000; // how often a custom command's real program path is looked for (gameIdentity)
 
 // The most a stream sends; adapt.js picks a step at or below it (fps: 120 only
 // with that cap chosen and a display that refreshes that fast).
@@ -160,6 +161,13 @@ class HostSession {
   async start() {
     if (this.kind === 'desktop') return this._startDesktop();
     if (!safeGameFolder(this.game.path)) throw new Error(`${this.title} can't be streamed: its folder (${this.game.path}) is too broad to tell the game apart from other programs`);
+    // A custom launch command (an emulator): its program is the game too, by
+    // exact path. One that could be the desktop, a shell or a browser is refused.
+    const command = this.game.launchCommand;
+    if (command && command.custom) {
+      const why = unsafeGameProgram(command.program);
+      if (why) throw new Error(`${this.title} can't be streamed: its launch command starts ${command.program}, which can't be told apart from the rest of this PC (${why}). Use a program that only runs the game, such as the emulator itself.`);
+    }
     const running = this.ctx.games.playing().includes(this.game.id);
     if (!running) {
       // Nobody at this PC can answer an admin prompt: start the game as the
@@ -169,10 +177,16 @@ class HostSession {
     }
     const { rect, ...source } = await screenSource();
     if (this.ended) return;
+    // What is the game on this PC: its folder and, for a custom command, its
+    // program's exact file(s), as the app knows them (gameIdentity).
+    const identity = gameIdentity(this.ctx, this.ctx.games.get(this.game.id) || this.game);
+    for (const r of identity.refused) this.ctx.log.info(`Stream of ${this.title}: ${r.program} is not treated as the game (${r.why})`);
+    if (identity.custom && identity.programs.length === 0) throw new Error(`${this.title} can't be streamed: its launch command's program can't be told apart from the rest of this PC`);
     // The helper always runs: it tells when the game is in front and when it
     // has closed, and only passes input to the game.
     this.input = new InputSink(this.ctx.dataPath, rect, this.ctx.log, {
       gameDir: this.game.path,
+      gamePrograms: identity.programs,
       hidePointer: this.hidePointer,
       padAs: this.padAs,
       onNotice: text => this._toClient({ type: 'notice', text }),
@@ -181,12 +195,32 @@ class HostSession {
     // The game's sound only: never the rest of this PC's. If Windows can't
     // record it, the stream goes on without sound.
     this.audio = new GameAudio(this.ctx.dataPath, this.game.path, this.ctx.log, {
+      gamePrograms: identity.programs,
       onSound: (data) => { if (this.captureReady) this._toCapture({ type: 'sound', data }); },
       onProblem: why => this._toClient({ type: 'notice', text: `Some of ${this.title}'s sound can't be streamed from this PC (${why}). Sound from the rest of the PC is never sent instead.` }),
     });
     this.timers.push(setTimeout(() => {
       if (!this.gameSeen) this.end(`${this.title} didn't start`, { local: true });
     }, GAME_START_TIMEOUT_MS));
+    // The app learns the path a custom command's program really runs from a
+    // few seconds after it starts (Windows may run another file): pass it on.
+    if (identity.custom) {
+      const known = new Set(identity.programs.map(p => p.toLowerCase()));
+      const startedWith = String(identity.program).toLowerCase();
+      this.timers.push(setInterval(() => {
+        if (this.ended) return;
+        const now = gameIdentity(this.ctx, this.ctx.games.get(this.game.id) || this.game);
+        // The Launch target or its program changed meanwhile: keep what the stream started with.
+        if (!now.custom || String(now.program).toLowerCase() !== startedWith) return;
+        for (const program of now.programs) {
+          if (known.has(program.toLowerCase())) continue;
+          known.add(program.toLowerCase());
+          this.ctx.log.info(`Stream of ${this.title}: ${program} is the game too (where its launch command runs from)`);
+          if (this.input) this.input.addGameProgram(program);
+          if (this.audio) this.audio.addGameProgram(program);
+        }
+      }, PROGRAMS_POLL_MS));
+    }
     // Pointers blank before the capture starts: it pictures the pointer as it first sees it.
     await this.input.pointerReady;
     await this._openCapture(source);

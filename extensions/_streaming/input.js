@@ -240,6 +240,8 @@ class InputSink {
    * @param {object} [opts]
    * @param {(text: string) => void} [opts.onNotice] something the person watching should know
    * @param {string} [opts.gameDir] the game's folder: input only reaches the game (see input-helper.cs)
+   * @param {string[]} [opts.gamePrograms] exact programs outside that folder that are also the game
+   *        (a custom launch command's: see gameIdentity); more can come later with addGameProgram
    * @param {() => string} [opts.padAs] what controllers become on this PC: 'match' (default:
    *        a DualShock 4 for a client's DualShock 4, otherwise an Xbox 360 controller), 'xbox', 'ds4'
    * @param {boolean} [opts.hidePointer] keep every Windows pointer blank for the whole stream, so the
@@ -250,7 +252,7 @@ class InputSink {
    *        away: the game is in front but on another monitor than the streamed one (nothing of it is
    *        shown); untrusted: the streamed display can't be matched to a monitor (nothing is ever shown)
    */
-  constructor(helperDir, rect, log, { onNotice = () => {}, gameDir = null, onGame = () => {}, hidePointer = false, padAs = () => 'match' } = {}) {
+  constructor(helperDir, rect, log, { onNotice = () => {}, gameDir = null, gamePrograms = [], onGame = () => {}, hidePointer = false, padAs = () => 'match' } = {}) {
     this.log = log;
     this.onNotice = onNotice;
     this.padAs = padAs;
@@ -263,6 +265,8 @@ class InputSink {
     let pointerHidden = () => {};
     this.pointerReady = hidePointer ? new Promise((resolve) => { pointerHidden = resolve; }) : Promise.resolve();
     if (hidePointer) this.queue.push('p 0'); // before 'f'
+    // The exact programs first, so the game is whole from the helper's first look.
+    if (gameDir) for (const program of gamePrograms) this.queue.push(fxLine(program));
     if (gameDir) this.queue.push(`f ${path.resolve(gameDir).replace(/[\r\n]/g, '')}`);
     this.ready = buildHelper(helperDir).then((exe) => {
       if (this.closed) return;
@@ -281,6 +285,7 @@ class InputSink {
           else if (line === 'uac 1' || line === 'uac 0') this.onGame({ adminPrompt: line === 'uac 1' });
           else if (line === 'away 1' || line === 'away 0') this.onGame({ away: line === 'away 1' });
           else if (line === 'display-untrusted') this.onGame({ untrusted: true });
+          else if (line.startsWith('fx-refused ')) this.log.info(`input helper: not treated as the game: ${line.slice(11)}`);
           else if (line.startsWith('rects ')) {
             const region = parseRegion(line);
             if (region) this.onGame({ region });
@@ -316,6 +321,13 @@ class InputSink {
     if (this.proc && lines.length) this.proc.stdin.write(`${lines.join('\n')}\n`);
   }
 
+  /** Another exact program of the game (one learned after the launch: see gameIdentity). */
+  addGameProgram(program) {
+    if (this.closed || typeof program !== 'string' || !program) return;
+    if (this.proc) this._write([fxLine(program)]);
+    else this.queue.push(fxLine(program));
+  }
+
   /** One event from the client (unchecked). */
   send(event) {
     if (event && event.t === 'g') {
@@ -329,7 +341,7 @@ class InputSink {
     const padAs = event && event.t === 'g' ? this.padAs() : 'match';
     const cmd = toCommand(event, padAs);
     if (cmd && event.t === 'g') this._tellPadKind(event, padAs);
-    if (!cmd || cmd.startsWith('f ') || cmd.startsWith('d ') || this.closed) return;
+    if (!cmd || cmd.startsWith('f ') || cmd.startsWith('fx ') || cmd.startsWith('d ') || this.closed) return;
     if (this.proc) this._write([cmd]);
     else if (this.queue.length < 50) this.queue.push(cmd);
   }
@@ -424,10 +436,12 @@ class CursorHider {
 const SOUND_BLOCK = 480 * 4; // 10 ms of 48 kHz 16-bit stereo
 
 class GameAudio {
-  constructor(helperDir, gameDir, log, { onSound = () => {}, onProblem = () => {} } = {}) {
+  /** gamePrograms: exact programs outside gameDir that are also the game (see gameIdentity). */
+  constructor(helperDir, gameDir, log, { gamePrograms = [], onSound = () => {}, onProblem = () => {} } = {}) {
     this.log = log;
     this.proc = null;
     this.closed = false;
+    this.later = []; // programs added before the helper ran
     let problem = false;
     const report = (why) => {
       if (problem) return;
@@ -436,7 +450,7 @@ class GameAudio {
     };
     buildHelper(helperDir).then((exe) => {
       if (this.closed) return;
-      const proc = spawn(exe, ['audio', path.resolve(gameDir)], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      const proc = spawn(exe, ['audio', path.resolve(gameDir), ...gamePrograms.map(cleanPathArg)], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
       let pending = Buffer.alloc(0);
       proc.stdout.on('data', (chunk) => {
         pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
@@ -456,16 +470,25 @@ class GameAudio {
           if (!line) continue;
           this.log.info(`game sound: ${line}`);
           if (line.startsWith('audio-error ')) report(line.replace(/^audio-error \d+ /, ''));
+          if (line.startsWith('fx-refused ')) this.log.info(`game sound: not treated as the game: ${line.slice(11)}`);
         }
       });
       proc.on('error', e => this.log.info(`game sound: ${e.message}`));
       proc.on('exit', () => { if (this.proc === proc) this.proc = null; });
       proc.stdin.on('error', () => {});
       this.proc = proc;
+      if (this.later.length) proc.stdin.write(`${this.later.splice(0).map(fxLine).join('\n')}\n`);
     }).catch((e) => {
       this.log.info(`game sound: ${e.message}`);
       report(e.message);
     });
+  }
+
+  /** Another exact program of the game (see InputSink.addGameProgram). */
+  addGameProgram(program) {
+    if (this.closed || typeof program !== 'string' || !program) return;
+    if (this.proc) this.proc.stdin.write(`${fxLine(program)}\n`);
+    else this.later.push(program);
   }
 
   close() {
@@ -514,17 +537,101 @@ function safeGameFolder(dir) {
   return !keep.some(p => inside(p, full)) && !inside(full, process.env.WINDIR || 'C:\\Windows');
 }
 
+function cleanPathArg(p) {
+  return path.resolve(String(p)).replace(/[\r\n]/g, '');
+}
+
+function fxLine(program) {
+  return `fx ${cleanPathArg(program)}`;
+}
+
+// Programs that are never "the game" of a custom launch command: they would
+// show the desktop, files, other programs, web pages or a command line.
+// Windows' own folder is refused as a whole (see safeGameProgram). Kept in
+// step with UNSAFE_NAMES in input-helper.cs, which refuses them too.
+const UNSAFE_PROGRAMS = new Set([
+  'explorer.exe', 'cmd.exe', 'powershell.exe', 'pwsh.exe', 'powershell_ise.exe', 'conhost.exe', 'openconsole.exe',
+  'windowsterminal.exe', 'wt.exe', 'bash.exe', 'wsl.exe', 'wslhost.exe', 'mintty.exe', 'rundll32.exe', 'mshta.exe',
+  'wscript.exe', 'cscript.exe', 'regedit.exe', 'mmc.exe', 'taskmgr.exe', 'msiexec.exe', 'dllhost.exe', 'svchost.exe',
+  'msedge.exe', 'chrome.exe', 'firefox.exe', 'brave.exe', 'opera.exe', 'iexplore.exe',
+  'steam.exe', 'steamwebhelper.exe',
+]);
+
 /**
- * Close every program running from the game's folder: ask politely, wait
- * up to graceSeconds, then end the rest.
+ * Why an exact program can't be streamed as the game, or null when it can: it
+ * must be a full drive path to an .exe, not one of Windows' own programs (or
+ * anything else in the Windows folder: no exceptions), a shell, a browser,
+ * Steam, this app or the helper itself. A custom command that starts one of
+ * these would make it the game and show whatever it shows.
+ */
+function unsafeGameProgram(program) {
+  if (typeof program !== 'string' || !program.trim()) return 'no program';
+  if (!/^[a-zA-Z]:[\\/]/.test(program)) return 'not a full path on a drive';
+  const full = path.win32.resolve(program);
+  const name = path.win32.basename(full).toLowerCase();
+  if (path.win32.extname(name) !== '.exe') return 'not an .exe';
+  if (UNSAFE_PROGRAMS.has(name) || name.startsWith('glm-stream-input')) return `${name} shows more than a game`;
+  const lower = full.toLowerCase();
+  const windir = path.win32.resolve(process.env.WINDIR || 'C:\\Windows').toLowerCase().replace(/\\+$/, '');
+  if (lower.startsWith(`${windir}\\`)) return "it is one of Windows' own programs";
+  if (lower === path.win32.resolve(process.execPath).toLowerCase()) return 'it is this app';
+  return null;
+}
+
+/**
+ * What counts as the game on this PC while it's streamed or closed: its folder,
+ * and for a game whose Launch target is a custom command (an emulator) the
+ * exact files of that command's program, as configured, with its real path
+ * (8.3 names and links resolved), and the path it was seen running from after
+ * the app launched it (ctx.games.programs: Windows may run another file, as
+ * for app aliases). Never the program's folder. Everything comes from the app
+ * (ctx.games), nothing from the client.
+ * @returns {{ dir: string, programs: string[], refused: { program: string, why: string }[], custom: boolean,
+ *   program: string|null }} program: the custom command's program as configured
+ *   refused: programs left out as unsafe; for a stream, a refused configured
+ *   program means the game can't be streamed (see streams.js)
+ */
+function gameIdentity(ctx, game) {
+  const command = game && game.launchCommand;
+  const custom = Boolean(command && command.custom && command.kind === 'custom');
+  const programs = [];
+  const refused = [];
+  const add = (program) => {
+    if (typeof program !== 'string' || !program) return;
+    const why = unsafeGameProgram(program);
+    if (why) {
+      if (!refused.some(r => r.program.toLowerCase() === program.toLowerCase())) refused.push({ program, why });
+      return;
+    }
+    const full = path.win32.resolve(program);
+    if (!programs.some(p => p.toLowerCase() === full.toLowerCase())) programs.push(full);
+  };
+  if (custom) {
+    add(command.program);
+    try { add(fs.realpathSync.native(command.program)); } catch { /* not there now: the configured path only */ }
+    const learned = ctx && ctx.games && typeof ctx.games.programs === 'function' ? ctx.games.programs(game.id) : [];
+    for (const program of learned || []) add(program);
+  }
+  return { dir: game.path, programs, refused, custom, program: custom ? command.program : null };
+}
+
+/**
+ * Close every program of the game (its folder, and the exact programs of
+ * gameIdentity): ask politely, wait up to graceSeconds, then end the rest.
+ * `game` is gameIdentity's result, or the game's folder alone.
  * @returns {Promise<{ found: number, asked: number, ended: number, failed: number }>}
  */
-async function closeGame(helperDir, dir, graceSeconds = 20) {
+async function closeGame(helperDir, game, graceSeconds = 20) {
+  const { dir, programs = [] } = typeof game === 'string' ? { dir: game } : game;
   if (!safeGameFolder(dir)) throw new Error(`Not closing programs in ${dir}: the folder is too broad`);
-  const out = await runHelper(helperDir, ['close', path.resolve(dir), String(graceSeconds)], (graceSeconds + 60) * 1000);
+  const exact = programs.filter(p => !unsafeGameProgram(p)).map(cleanPathArg);
+  const out = await runHelper(helperDir, ['close', path.resolve(dir), String(graceSeconds), ...exact], (graceSeconds + 60) * 1000);
   const m = /^closed (\d+) (\d+) (\d+) (\d+)/.exec(out);
   if (!m) throw new Error(`unexpected answer "${out}"`);
   return { asked: Number(m[1]), ended: Number(m[2]), failed: Number(m[3]), found: Number(m[4]) };
 }
 
-module.exports = { InputSink, CursorHider, GameAudio, parseRegion, toCommand, padKind, closeGame, idleMs, safeGameFolder, KEYS };
+module.exports = {
+  InputSink, CursorHider, GameAudio, parseRegion, toCommand, padKind, closeGame, idleMs, safeGameFolder,
+  unsafeGameProgram, gameIdentity, KEYS,
+};

@@ -39,6 +39,14 @@
 //                                     shown, so the capture can't draw it (see StartArrowGuard);
 //                                     it reports fg, procs, rects (see GameRegion), away
 //                                     (see MoveToDisplay), display-untrusted and uac lines
+//   fx <exact exe path>               repeatable, before or after "f": a program outside the
+//                                     game's folder that is also the game (a custom launch
+//                                     command's program, such as an emulator). Only processes
+//                                     whose image is exactly that file count: never its folder,
+//                                     and not the processes it starts. Refused (prints
+//                                     "fx-refused <path>") for Windows' own programs, shells and
+//                                     the like (see AddGameExe). It never turns a desktop
+//                                     stream into a game stream: only "f" does that.
 // Writes "ready" once started, and "pad-error <text>" if controllers can't be
 // made (ViGEmBus missing).
 //
@@ -49,13 +57,16 @@
 //
 // cursor: reads "h 1" / "h 0" and hides or shows this PC's pointer (see CursorMode).
 //
-// audio <folder>: the sound of the programs running from <folder> only (and of
-// the programs they start), as raw 48 kHz 16-bit stereo on stdout, without
-// break; silence when they play nothing. Text notes go to stderr (see AudioMode).
+// audio <folder> [<exact exe path> ...]: the sound of the programs running from
+// <folder> or from exactly one of those files only (and of the programs they
+// start), as raw 48 kHz 16-bit stereo on stdout, without break; silence when
+// they play nothing. Reads "fx <path>" lines on stdin to add a program later.
+// Text notes go to stderr (see AudioMode).
 //
-// close <folder> <grace seconds>: asks every process running from <folder> to
-// close (like clicking its X), waits up to <grace> seconds, then ends the ones
-// still running. Prints "closed <asked> <ended> <failed> <found>".
+// close <folder> <grace seconds> [<exact exe path> ...]: asks every process
+// running from <folder> or from exactly one of those files to close (like
+// clicking its X), waits up to <grace> seconds, then ends the ones still
+// running. Prints "closed <asked> <ended> <failed> <found>".
 //
 // idle: prints how many milliseconds ago this PC last got keyboard or mouse input.
 using System;
@@ -507,7 +518,92 @@ static class GlmStreamInput {
 
   static bool IsGamePid(int pid) {
     string path = ProcessPath(pid);
-    return path != null && gameDir != null && path.ToLowerInvariant().StartsWith(gameDir);
+    return path != null && gameDir != null && IsGamePath(path);
+  }
+
+  // ---------- which programs are the game ----------
+  // The game's folder (gameDir), and exact program files outside it ("fx"):
+  // a custom launch command's program, such as an emulator. Exact files only,
+  // never their folder (an emulators folder can hold other tools, and
+  // C:\Windows\System32\notepad.exe must not make all of System32 the game).
+  // Processes an exact program starts are not followed: a parent process id
+  // can be reused by Windows, and what an emulator starts (a browser for a
+  // login, Explorer for "open folder") isn't the game.
+  static volatile string[] gameExes = new string[0]; // normalized (see NormalizeExe); replaced, never changed in place
+  static volatile int gameExesVersion;
+  static readonly object gameExesLock = new object();
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint size);
+
+  /** Full, long (not 8.3), lower-case, without a \\?\ prefix; null when it isn't a plain drive path. */
+  static string NormalizeExe(string p) {
+    if (p == null) return null;
+    p = p.Trim();
+    if (p.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return null;
+    if (p.StartsWith(@"\\?\") || p.StartsWith(@"\??\")) p = p.Substring(4);
+    if (p.Length < 4 || !char.IsLetter(p[0]) || p[1] != ':' || (p[2] != '\\' && p[2] != '/')) return null; // C:\... only
+    try { p = Path.GetFullPath(p); } catch { return null; }
+    var full = new StringBuilder(1024);
+    uint n = GetLongPathName(p, full, (uint)full.Capacity);
+    if (n > 0 && n < full.Capacity) p = full.ToString();
+    return p.ToLowerInvariant();
+  }
+
+  // Programs that are never the game: they would show the desktop, files, other
+  // programs or a command line (Windows' own folder is refused as a whole).
+  // Kept in step with UNSAFE_PROGRAMS in input.js, which refuses the stream first.
+  static readonly HashSet<string> UNSAFE_NAMES = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+    "explorer.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe", "conhost.exe", "openconsole.exe",
+    "windowsterminal.exe", "wt.exe", "bash.exe", "wsl.exe", "wslhost.exe", "mintty.exe", "rundll32.exe", "mshta.exe",
+    "wscript.exe", "cscript.exe", "regedit.exe", "mmc.exe", "taskmgr.exe", "msiexec.exe", "dllhost.exe", "svchost.exe",
+    "msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "opera.exe", "iexplore.exe",
+    "steam.exe", "steamwebhelper.exe", "glm-stream-input.exe",
+  };
+
+  /** Whether an exact program may be the game. */
+  static bool SafeGameExe(string norm) {
+    if (norm == null || !norm.EndsWith(".exe")) return false;
+    string name = Path.GetFileName(norm);
+    if (UNSAFE_NAMES.Contains(name) || name.StartsWith("glm-stream-input")) return false;
+    string win = Environment.GetEnvironmentVariable("WINDIR");
+    if (string.IsNullOrEmpty(win)) win = @"C:\Windows";
+    string winDir = NormalizeExe(win);
+    if (winDir == null || norm.StartsWith(winDir.TrimEnd('\\') + "\\")) return false;
+    string self = NormalizeExe(Process.GetCurrentProcess().MainModule.FileName);
+    return norm != self;
+  }
+
+  /** "fx": add an exact program; false (and nothing added) when it may not be the game. */
+  static bool AddGameExe(string raw) {
+    string norm = NormalizeExe(raw);
+    if (!SafeGameExe(norm)) return false;
+    lock (gameExesLock) {
+      foreach (string e in gameExes) if (e == norm) return true;
+      if (gameExes.Length >= 8) return false;
+      var next = new string[gameExes.Length + 1];
+      gameExes.CopyTo(next, 0);
+      next[gameExes.Length] = norm;
+      gameExes = next;
+      gameExesVersion++;
+    }
+    return true;
+  }
+
+  /** Whether a process image path (from QueryFullProcessImageName) is the game's. */
+  static bool IsGamePath(string path) {
+    if (path == null) return false;
+    string lower = path.ToLowerInvariant();
+    if (lower.StartsWith(@"\\?\")) lower = lower.Substring(4);
+    if (gameDir != null && lower.StartsWith(gameDir)) return true;
+    string[] exes = gameExes;
+    if (exes.Length == 0) return false;
+    foreach (string e in exes) if (lower == e) return true;
+    // A process seen under its 8.3 name (rare): compare the long form too.
+    if (lower.IndexOf('~') >= 0) {
+      string norm = NormalizeExe(lower);
+      foreach (string e in exes) if (norm == e) return true;
+    }
+    return false;
   }
 
   static int CountGameProcesses() {
@@ -624,8 +720,10 @@ static class GlmStreamInput {
   const int WS_EX_TRANSPARENT = 0x20;
 
   static readonly Dictionary<int, bool> gamePidCache = new Dictionary<int, bool>();
+  static int gamePidCacheVersion;
   static bool IsGamePidCached(int pid) {
     bool game;
+    if (gamePidCacheVersion != gameExesVersion) { gamePidCache.Clear(); gamePidCacheVersion = gameExesVersion; } // a program was added
     if (!gamePidCache.TryGetValue(pid, out game)) gamePidCache[pid] = game = IsGamePid(pid);
     return game;
   }
@@ -924,6 +1022,12 @@ static class GlmStreamInput {
           StartArrowGuard();
         }
         break;
+      case "fx":
+        if (line.Length > 3 && !AddGameExe(line.Substring(3))) {
+          Console.WriteLine("fx-refused " + line.Substring(3));
+          Console.Out.Flush();
+        }
+        break;
       case "k": {
         int scan = Int(p, 1, 1, 0xFF);
         bool ext = Int(p, 2, 0, 1) == 1, down = Int(p, 3, 0, 1) == 1;
@@ -996,14 +1100,14 @@ static class GlmStreamInput {
     } finally { CloseHandle(h); }
   }
 
-  static int Close(string folder, int graceSeconds) {
-    string dir = Path.GetFullPath(folder).TrimEnd('\\', '/').ToLowerInvariant() + "\\";
+  static int Close(string folder, int graceSeconds, IEnumerable<string> exes) {
+    gameDir = Path.GetFullPath(folder).TrimEnd('\\', '/').ToLowerInvariant() + "\\";
+    foreach (string e in exes) if (!AddGameExe(e)) Console.Error.WriteLine("fx-refused " + e);
     int self = Process.GetCurrentProcess().Id;
     var targets = new List<Process>();
     foreach (var p in Process.GetProcesses()) {
       if (p.Id == self) continue;
-      string path = ProcessPath(p.Id);
-      if (path != null && path.ToLowerInvariant().StartsWith(dir)) targets.Add(p);
+      if (IsGamePath(ProcessPath(p.Id))) targets.Add(p);
     }
     int asked = 0, ended = 0, failed = 0;
     foreach (var p in targets) {
@@ -1334,14 +1438,20 @@ static class GlmStreamInput {
     return roots;
   }
 
-  static int AudioMode(string folder) {
+  static int AudioMode(string folder, IEnumerable<string> exes) {
     gameDir = Path.GetFullPath(folder).TrimEnd('\\', '/').ToLowerInvariant() + "\\";
+    foreach (string e in exes) if (!AddGameExe(e)) AudioNote("fx-refused " + e);
     var output = Console.OpenStandardOutput();
     var sources = new Dictionary<int, AudioSource>();
     var mixing = new List<AudioSource>();
-    // The stream ended (stdin closed): stop.
+    // "fx <path>": another exact program of the game. The stream ended (stdin closed): stop.
     new Thread(() => {
-      try { while (Console.In.ReadLine() != null) { } } catch { }
+      try {
+        string line;
+        while ((line = Console.In.ReadLine()) != null) {
+          if (line.StartsWith("fx ") && line.Length < 1100 && !AddGameExe(line.Substring(3))) AudioNote("fx-refused " + line.Substring(3));
+        }
+      } catch { }
       Environment.Exit(0);
     }) { IsBackground = true }.Start();
     // Look for the game's programs every second.
@@ -1409,16 +1519,23 @@ static class GlmStreamInput {
     return 0;
   }
 
+  static string[] Rest(string[] args, int from) {
+    if (args.Length <= from) return new string[0];
+    var rest = new string[args.Length - from];
+    Array.Copy(args, from, rest, 0, rest.Length);
+    return rest;
+  }
+
   static int Main(string[] args) {
     // Physical pixels, so the display rectangle and the virtual desktop agree.
     try { if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); } catch { SetProcessDPIAware(); }
     if (args.Length >= 1 && args[0] == "close") {
       int grace;
       if (args.Length < 2 || !int.TryParse(args.Length > 2 ? args[2] : "20", out grace)) grace = 20;
-      return Close(args[1], Math.Max(0, Math.Min(120, grace)));
+      return Close(args[1], Math.Max(0, Math.Min(120, grace)), Rest(args, 3));
     }
     if (args.Length >= 1 && args[0] == "cursor") return CursorMode();
-    if (args.Length >= 2 && args[0] == "audio") return AudioMode(args[1]);
+    if (args.Length >= 2 && args[0] == "audio") return AudioMode(args[1], Rest(args, 2));
     if (args.Length >= 1 && args[0] == "idle") {
       var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
       if (!GetLastInputInfo(ref info)) return 1;

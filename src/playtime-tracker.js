@@ -219,6 +219,17 @@ class PlaytimeTracker {
     return this.sessions.size > 0;
   }
 
+  /**
+   * The exact program paths (full, lower-case) outside the game's folder that
+   * count as this game running: a custom command's program as started, and
+   * the path its process was seen running from. Empty when the game isn't
+   * being waited for or played, or was launched another way.
+   */
+  programs(gameId) {
+    const s = this.sessions.get(gameId);
+    return s ? [...s.programs] : [];
+  }
+
   /** Names of games currently being played (for the tray tooltip). */
   playingIds() {
     return [...this.sessions].filter(([, s]) => s.start).map(([id]) => id);

@@ -278,6 +278,8 @@ class ExtensionHost {
    * @param {(opts?: { includeUninstalled?: boolean }) => object[]} opts.getGames current game list:
    *   installed games, plus remembered ones that aren't installed (installed: false) when asked
    * @param {() => string[]} [opts.getPlayingIds] ids of games being played right now
+   * @param {(gameId: string) => string[]} [opts.getGamePrograms] exact paths of the programs outside a
+   *   game's folder that count as it running (a custom launch command's, as started and as seen running)
    * @param {(channel: string, payload: any) => void} opts.sendToRenderer
    * @param {import('electron').IpcMain} opts.ipcMain
    * @param {string[]} [opts.steamGenres] Steam's genre names (ctx.genres.steam)
@@ -295,13 +297,14 @@ class ExtensionHost {
    * @param {(gameId: string, kind: 'cover'|'hero') => Promise<string|null>} [opts.gameImage]
    *   the cover or banner the app shows for a game, as a data: URL, or null (ctx.games.image)
    */
-  constructor({ store, bundledDir, installedDir, dataDir, getGames, getPlayingIds = () => [], sendToRenderer, ipcMain, steamGenres = [], saves = null, library = null, notify = null, launchGame = null, gameImage = null }) {
+  constructor({ store, bundledDir, installedDir, dataDir, getGames, getPlayingIds = () => [], getGamePrograms = () => [], sendToRenderer, ipcMain, steamGenres = [], saves = null, library = null, notify = null, launchGame = null, gameImage = null }) {
     this.store = store;
     this.bundledDir = bundledDir;
     this.installedDir = installedDir;
     this.dataDir = dataDir;
     this.getGames = getGames;
     this.getPlayingIds = getPlayingIds;
+    this.getGamePrograms = getGamePrograms;
     this.sendToRenderer = sendToRenderer;
     this.ipcMain = ipcMain;
     this.steamGenres = Object.freeze([...steamGenres]);
@@ -500,6 +503,18 @@ class ExtensionHost {
         /** Ids of the games launched from the app that are running right now. */
         playing() {
           return Object.freeze([...host.getPlayingIds()]);
+        },
+        /**
+         * The exact program paths outside the game's folder that count as it
+         * running now: a custom launch command's program, as started and as
+         * Windows really runs it (an app alias may run another file). Empty for
+         * a game that isn't being waited for or played, or that was launched
+         * another way. Read-only; never a folder.
+         */
+        programs(gameId) {
+          if (typeof gameId !== 'string') return Object.freeze([]);
+          const list = host.getGamePrograms(gameId);
+          return Object.freeze(Array.isArray(list) ? list.filter(p => typeof p === 'string') : []);
         },
         /**
          * Launch an installed game as the app's Play button does: its last-used

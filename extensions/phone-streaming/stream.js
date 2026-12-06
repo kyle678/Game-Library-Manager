@@ -24,7 +24,7 @@
  * streamed again or someone used this PC meanwhile, like Game Streaming.
  */
 const { HostSession } = require('../_streaming/streams');
-const { closeGame, idleMs } = require('../_streaming/input');
+const { closeGame, idleMs, gameIdentity } = require('../_streaming/input');
 const { HttpError } = require('./server');
 const { parseOverlayKey } = require('./overlay-key');
 
@@ -194,7 +194,7 @@ function createStreaming(o) {
     cancelUnwatched(game.id);
     if (!ctx.games.playing().includes(game.id)) return;
     const current = ctx.games.get(game.id) || game;
-    const result = await closeGame(ctx.dataPath, current.path, CLOSE_GRACE_S);
+    const result = await closeGame(ctx.dataPath, gameIdentity(ctx, current), CLOSE_GRACE_S);
     ctx.log.info(`Closed ${current.customName || current.name}: ${result.found} programs, ${result.asked} asked to close, ${result.ended} ended, ${result.failed} could not be ended`);
   }
 
@@ -232,7 +232,7 @@ function createStreaming(o) {
       return;
     }
     const current = ctx.games.get(game.id) || game;
-    const result = await closeGame(ctx.dataPath, current.path, CLOSE_GRACE_S);
+    const result = await closeGame(ctx.dataPath, gameIdentity(ctx, current), CLOSE_GRACE_S);
     ctx.log.info(`Closed ${title}: ${result.found} programs, ${result.asked} asked to close, ${result.ended} ended, ${result.failed} could not be ended`);
     if (o.alive()) ctx.notify(`Phone Streaming: closed ${title}, which no one had watched for ${UNWATCHED_CLOSE_MS / 60000} minutes`, 'info');
   }

@@ -2097,6 +2097,7 @@ function createExtensionHost() {
     dataDir: path.join(app.getPath('userData'), 'extension-data'),
     getGames: gamesForExtensions,
     getPlayingIds: () => (playtime ? playtime.playingIds() : []),
+    getGamePrograms: gameId => (playtime ? playtime.programs(gameId) : []),
     sendToRenderer,
     ipcMain,
     steamGenres: Object.values(STEAM_GENRES),
