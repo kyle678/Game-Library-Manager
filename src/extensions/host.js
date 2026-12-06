@@ -41,6 +41,7 @@ const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_DESCRIPTION = 500;
 const MAX_NOTIFY = 300;
 const NOTIFY_TYPES = ['info', 'success', 'error'];
+const PROVIDE_NAME_PATTERN = /^[a-z0-9][a-z0-9.-]{0,63}$/;
 const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 
 const MIME_TYPES = {
@@ -647,6 +648,36 @@ class ExtensionHost {
           host.sendToRenderer('ext-event', { id, channel, payload });
         },
       }),
+      extensions: Object.freeze({
+        /**
+         * Let other extensions call fn(...args) as ctx.extensions.call(thisId, name, ...args).
+         * Removed when this extension is turned off. Providing a name twice throws.
+         */
+        provide(name, fn) {
+          if (typeof name !== 'string' || !PROVIDE_NAME_PATTERN.test(name)) {
+            throw new Error('provide(name, fn): name is lowercase letters, digits, "." and "-"');
+          }
+          if (typeof fn !== 'function') throw new Error('provide(name, fn) needs a function');
+          if (record.provides.has(name)) throw new Error(`"${name}" is already provided`);
+          record.provides.set(name, fn);
+          track(() => {
+            if (record.provides.get(name) === fn) record.provides.delete(name);
+          });
+        },
+        /**
+         * Call what extension extId provides as `name`. Arguments and the result are
+         * copied (structuredClone). Rejects when that extension isn't running or
+         * doesn't provide `name`, when fn throws, and after this extension is turned off.
+         */
+        call(extId, name, ...args) {
+          return host._callProvided(record, extId, name, args);
+        },
+        /** Does running extension extId provide `name` right now? */
+        has(extId, name) {
+          const target = host.active.get(extId);
+          return Boolean(host.active.get(id) === record && target && target.provides.has(name));
+        },
+      }),
       /**
        * Run handler(game) just before a game is started from the app. The launch
        * waits for it (all extensions' handlers run at once, for at most
@@ -731,7 +762,7 @@ class ExtensionHost {
     if (!ext.manifest) return { success: false, error: ext.error || 'Invalid extension' };
     this.activationErrors.delete(id);
 
-    const record = { module: null, ctx: null, disposers: [], handlers: new Map(), beforeLaunch: new Set(), afterExit: new Set() };
+    const record = { module: null, ctx: null, disposers: [], handlers: new Map(), provides: new Map(), beforeLaunch: new Set(), afterExit: new Set() };
     try {
       this._migrateLegacyKeys(ext);
       this._clearRequireCache(ext.dir);
@@ -836,6 +867,31 @@ class ExtensionHost {
       console.error(`[ext:${win.extId}]`, `suggested ${kind} image ${image.file} can't be read:`, err.message);
       return null;
     }
+  }
+
+  // ---------------------------------------------------------------
+  // Calls between extensions (ctx.extensions)
+  // ---------------------------------------------------------------
+
+  /**
+   * ctx.extensions.call from the extension whose activation is `caller` (a ctx
+   * from an earlier activation is refused too). Copies in and out, so neither
+   * side sees the other's objects.
+   */
+  async _callProvided(caller, extId, name, args) {
+    if (![...this.active.values()].includes(caller)) throw new Error('Extension is not running');
+    const target = this.active.get(extId);
+    if (!target) throw new Error(`Extension "${extId}" is not running`);
+    const fn = target.provides.get(name);
+    if (!fn) throw new Error(`Extension "${extId}" does not provide "${name}"`);
+    const copied = structuredClone(args);
+    let result;
+    try {
+      result = await fn(...copied);
+    } catch (err) {
+      throw new Error(`${extId} ${name}: ${(err && err.message) || err}`);
+    }
+    return structuredClone(result);
   }
 
   // ---------------------------------------------------------------

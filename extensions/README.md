@@ -137,7 +137,9 @@ restarted after a library import:
 1. `deactivate()` is called (if exported) and awaited, for at most **5 seconds**.
    Errors are logged and ignored.
 2. Everything registered through `ctx` is undone, newest first: event listeners
-   (`ctx.on`), IPC handlers (`ctx.ipc.handle`), its [genre and metadata
+   (`ctx.on`), IPC handlers (`ctx.ipc.handle`), functions it provides to other
+   extensions (`ctx.extensions.provide`; calls to them are refused from the
+   moment step 1 starts), its [genre and metadata
    suggestions](#suggested-genres-covers-and-descriptions), and every
    `ctx.onDispose` callback.
 3. Its modules are dropped from Node's cache. Its `glm-ext://` files stop being
@@ -153,7 +155,7 @@ processes, timers and intervals, sockets and servers, file watchers, pending
 network requests (use an `AbortController`), and anything else that would keep
 running or call back into `ctx` later. After `deactivate()`, treat `ctx` as dead:
 `ctx.ipc.send` and `ctx.notify` are ignored, `ctx.genres` and `ctx.metadata`
-calls do nothing and `ctx.library` writes are refused, but storage writes
+calls do nothing, `ctx.library` writes and `ctx.extensions.call` are refused, but storage writes
 would still happen. Async work that finishes late should check it is still
 current (both bundled extensions keep a module-level `ctx` and set it to `null`
 in `deactivate()`).
@@ -326,6 +328,33 @@ extension can't call or receive them.
 
 Calling a channel with no handler, or an extension that isn't running, rejects
 the page's promise with an error.
+
+**Calls between extensions.** One extension's main script can offer named
+functions that other extensions' main scripts call. Nothing else is shared:
+`ctx.ipc` channels stay private.
+
+| Member | Description |
+| --- | --- |
+| `ctx.extensions.provide(name, fn)` | Let other extensions call `fn(...args)`. `name` is lowercase letters, digits, `.` and `-` (starting with a letter or digit), e.g. `overlay.toggle`. Providing a name twice throws. Removed when the extension is turned off. |
+| `ctx.extensions.call(extId, name, ...args)` | Call what extension `extId` provides as `name`. Returns a promise of the result. Arguments and the result are copied with `structuredClone`, so pass plain data: functions, class instances with methods, and live objects don't cross. Rejects when `extId` isn't running or doesn't provide `name`, when the arguments or result can't be copied, when `fn` throws (the message names the extension and the call), and after the calling extension is turned off. |
+| `ctx.extensions.has(extId, name)` | `true` when `extId` is running and provides `name` right now. |
+
+The user can turn the other extension off, or it can fail to start, at any
+time, even between `has()` and `call()`. Always handle a rejected `call()`,
+and treat what you got back as a snapshot:
+
+```js
+// In nvidia-graphics: ctx.extensions.provide('overlay.state', () => ({ available, visible }));
+async function overlayState(ctx) {
+  if (!ctx.extensions.has('nvidia-graphics', 'overlay.state')) return null;
+  try {
+    return await ctx.extensions.call('nvidia-graphics', 'overlay.state');
+  } catch (err) {
+    ctx.log.warn('Overlay state unavailable:', err.message);
+    return null;
+  }
+}
+```
 
 **Before a launch**
 
