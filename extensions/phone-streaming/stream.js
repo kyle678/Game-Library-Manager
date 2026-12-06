@@ -60,7 +60,7 @@ function rewriteSignal(payload, address) {
 /**
  * @param {object} o
  * @param {object} o.ctx
- * @param {() => object} o.settings        { name, closeUnwatched, … }
+ * @param {() => object} o.settings        { name, closeUnwatched, padAs, … }
  * @param {(conn, type, payload) => void} o.pushEvent
  * @param {(device, cid) => object} o.connection   the page's open connection (throws if gone)
  * @param {() => void} o.pushState
@@ -108,6 +108,7 @@ function createStreaming(o) {
       allowInput: true,
       inputKinds: 'pad', // controllers and taps only: a phone never types or moves the mouse here
       hidePointer: true, // no Windows pointer in the picture: a phone has no use for one
+      padAs: () => o.settings().padAs, // a DualShock 4 or an Xbox 360 controller on this PC
       quality,
       fps: body.fps,
       priority: body.priority,

@@ -117,8 +117,10 @@ class HostSession {
    *        events from the client are dropped here (Phone Streaming)
    * @param {boolean} [opts.hidePointer] a game: keep every Windows pointer blank for the whole
    *        stream, so none is ever in the picture (Phone Streaming: a phone has no use for one)
+   * @param {() => string} [opts.padAs] what the client's controllers become here: 'match' (default),
+   *        'xbox' or 'ds4' (see input.js padKind); asked again for every controller state
    */
-  constructor({ ctx, channel, target, allowInput, quality, fps, priority, onEnd, inputKinds = 'all', hidePointer = false }) {
+  constructor({ ctx, channel, target, allowInput, quality, fps, priority, onEnd, inputKinds = 'all', hidePointer = false, padAs }) {
     this.ctx = ctx;
     this.channel = channel;
     this.target = target;
@@ -127,6 +129,7 @@ class HostSession {
     this.allowInput = allowInput;
     this.padOnly = inputKinds === 'pad';
     this.hidePointer = hidePointer;
+    this.padAs = padAs;
     this.audio = null;          // a game: its own programs' sound (GameAudio)
     this.captureReady = false;
     this.quality = cleanMode(quality);
@@ -171,6 +174,7 @@ class HostSession {
     this.input = new InputSink(this.ctx.dataPath, rect, this.ctx.log, {
       gameDir: this.game.path,
       hidePointer: this.hidePointer,
+      padAs: this.padAs,
       onNotice: text => this._toClient({ type: 'notice', text }),
       onGame: e => this._onGame(e),
     });

@@ -5,9 +5,11 @@
  * to the phone. Off until turned on in Settings.
  *
  * Saved in storage:
- *   settings: { enabled, port, name, closeUnwatched, overlayKey }
+ *   settings: { enabled, port, name, closeUnwatched, overlayKey, padAs }
  *             overlayKey: the combination the phone's menu can have this PC
  *             press for its stats overlay (overlay-key.js), '' for none
+ *             padAs: what a phone's controller becomes on this PC: 'match' (a DualShock 4
+ *             for a DualShock 4, otherwise an Xbox 360 controller), 'xbox' or 'ds4'
  *   devices:  [{ id, name, tokenHash, pairedAt, lastSeen, lastAddress }]   paired phones
  * In ctx.dataPath:
  *   tls.json  the self-signed certificate; its private key sealed with
@@ -62,6 +64,8 @@ function defaultName() {
   return os.hostname() || 'This PC';
 }
 
+const PAD_AS = new Set(['match', 'xbox', 'ds4']);
+
 function settings() {
   const s = ctx.storage.get('settings', {}) || {};
   const port = Number(s.port);
@@ -71,6 +75,7 @@ function settings() {
     name: typeof s.name === 'string' && s.name.trim() ? s.name.trim().slice(0, 64) : defaultName(),
     closeUnwatched: s.closeUnwatched !== false,
     overlayKey: cleanOverlayKey(s.overlayKey),
+    padAs: PAD_AS.has(s.padAs) ? s.padAs : 'match',
   };
 }
 
@@ -561,6 +566,7 @@ async function setSettings(patch) {
     next.port = port;
   }
   if (typeof patch.name === 'string') next.name = patch.name.trim().slice(0, 64) || defaultName();
+  if (PAD_AS.has(patch.padAs)) next.padAs = patch.padAs; // takes effect at once, even mid-stream
   if (typeof patch.closeUnwatched === 'boolean') {
     next.closeUnwatched = patch.closeUnwatched;
     if (!patch.closeUnwatched && streaming) streaming.cancelUnwatched();

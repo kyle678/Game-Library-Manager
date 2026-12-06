@@ -296,19 +296,24 @@ If the PC shows a message, it needs an answer there.`);
 
   // ---------- controller ----------
   //
-  // Each controller (standard layout) becomes an Xbox 360 controller on the
-  // PC. Its whole state goes on the 'input' channel when it changes and every
-  // 100 ms anyway, numbered so the PC drops late ones. Share + Options (Back +
-  // Start) held for a second opens the menu instead.
+  // Each controller (standard layout) becomes a controller on the PC: a
+  // DualShock 4 for a PS4 controller, an Xbox 360 controller for any other
+  // (or either, as chosen in Phone Streaming's settings on the PC). Its whole
+  // state goes on the 'input' channel, as an Xbox 360 controller's plus k:
+  // 'ds4' and the touchpad click (tp) for a PS4 controller, when it changes
+  // and every 100 ms anyway, numbered so the PC drops late ones. Share +
+  // Options (Back + Start) held for a second opens the menu instead. The PS /
+  // Guide button is never sent: on the PC it opens things outside the game.
 
   const PAD_BUTTONS = [ // standard Gamepad button index -> XUSB button
     [0, 0x1000], [1, 0x2000], [2, 0x4000], [3, 0x8000], // A B X Y (Cross Circle Square Triangle)
     [4, 0x0100], [5, 0x0200], [8, 0x0020], [9, 0x0010], // LB RB Back Start (L1 R1 Share Options)
-    [10, 0x0040], [11, 0x0080], [12, 0x0001], [13, 0x0002], [14, 0x0004], [15, 0x0008], [16, 0x0400], // sticks, d-pad, guide (PS)
-  ];
+    [10, 0x0040], [11, 0x0080], [12, 0x0001], [13, 0x0002], [14, 0x0004], [15, 0x0008], // sticks (L3 R3), d-pad
+  ]; // 16, Guide / PS: never sent
+  const TOUCHPAD = 17; // a PS4 controller's touchpad click, where the browser has it
+  const NEUTRAL = { b: 0, lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0, tp: 0 };
   const BACK_START = 0x0020 | 0x0010;
   const MENU_HOLD_MS = 1000;
-  const NEUTRAL = { b: 0, lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0 };
   const pads = new Map(); // index -> { state, sentAt }
   let padSeq = 0;
   let padTimer = null;
@@ -319,12 +324,29 @@ If the PC shows a message, it needs an answer there.`);
 
   const axis = v => Math.max(-32768, Math.min(32767, Math.round((v || 0) * 32767)));
   const trigger = b => Math.round(Math.max(0, Math.min(1, b ? b.value : 0)) * 255);
-  const same = (a, b) => a.b === b.b && a.lt === b.lt && a.rt === b.rt && a.lx === b.lx && a.ly === b.ly && a.rx === b.rx && a.ry === b.ry;
+  const same = (a, b) => a.b === b.b && a.lt === b.lt && a.rt === b.rt && a.lx === b.lx && a.ly === b.ly && a.rx === b.rx && a.ry === b.ry && a.tp === b.tp;
+
+  /**
+   * A PS4 controller (DualShock 4), from Gamepad.id. Chrome: "Wireless Controller
+   * (STANDARD GAMEPAD Vendor: 054c Product: 09cc)"; Firefox: "054c-09cc-Wireless
+   * Controller"; Android may give only the name, "Wireless Controller" (a DS4's own
+   * name). Sony 054c with product 05c4 (v1), 09cc (v2) or 0ba0 (USB wireless adapter).
+   */
+  const DS4_PRODUCTS = new Set(['05c4', '09cc', '0ba0']);
+  function isDs4(gp) {
+    const id = String(gp.id || '').toLowerCase();
+    const m = /vendor:\s*([0-9a-f]{4}).*product:\s*([0-9a-f]{4})/.exec(id) || /^([0-9a-f]{1,4})-([0-9a-f]{1,4})-/.exec(id);
+    if (m) return m[1].padStart(4, '0') === '054c' && DS4_PRODUCTS.has(m[2].padStart(4, '0'));
+    return /^(wireless controller|dualshock ?4)\b/.test(id.trim());
+  }
 
   function padState(gp) {
     let b = 0;
     for (const [i, bit] of PAD_BUTTONS) if (gp.buttons[i] && gp.buttons[i].pressed) b |= bit;
+    const ds4 = isDs4(gp);
     return {
+      ...(ds4 ? { k: 'ds4' } : null),
+      tp: ds4 && gp.buttons[TOUCHPAD] && gp.buttons[TOUCHPAD].pressed ? 1 : 0,
       b,
       lt: trigger(gp.buttons[6]),
       rt: trigger(gp.buttons[7]),
@@ -394,14 +416,15 @@ If the PC shows a message, it needs an answer there.`);
         continue;
       }
       seen.add(gp.index);
-      let state = visible ? padState(gp) : NEUTRAL;
+      const rest = isDs4(gp) ? { ...NEUTRAL, k: 'ds4' } : NEUTRAL; // still a DS4: the PC keeps it one
+      let state = visible ? padState(gp) : rest;
       if (noteHeld) heldAfterMenu |= state.b;
       if (!padSeen && state.b) {
         padSeen = true;
-        hint('Controller ready: it plays as an Xbox controller on the PC · hold Share + Options for the menu');
+        hint(`Controller ready: it plays as ${isDs4(gp) ? 'a DualShock 4' : 'an Xbox controller'} on the PC · hold Share + Options for the menu`);
       }
       if ((state.b & BACK_START) === BACK_START) combo = true;
-      if (menuOpen || combo) state = NEUTRAL;
+      if (menuOpen || combo) state = rest;
       else if (heldAfterMenu) {
         heldAfterMenu &= state.b;
         state = { ...state, b: state.b & ~heldAfterMenu };

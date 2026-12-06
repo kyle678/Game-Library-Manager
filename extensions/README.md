@@ -1510,7 +1510,12 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
     `Common.h` (MIT), so no extra DLL is shipped. Without the driver, the
     stream window says so once and keyboard and mouse still work. Unplugging
     a controller on the client unplugs it on the host; the driver unplugs the
-    rest when the helper exits.
+    rest when the helper exits. The helper can also make a DualShock 4
+    (`g4`, ViGEm's DualShock4Wired target and DS4_REPORT); a state with
+    `k: 'ds4'` becomes one when the host's `padAs` allows (Phone Streaming
+    uses this; Game Streaming's player doesn't send `k` yet). A pad slot is
+    one kind at a time: the other kind unplugs it and plugs the new one in.
+    The PS button is never sent, like Guide; the touchpad click is.
   - **Let the other PC use this PC's keyboard and mouse** (on by default,
     controllers included) turns this off; the stream is then view-only.
   - Limits: Windows doesn't let a program that isn't running as administrator
@@ -1734,6 +1739,17 @@ landscape, screen kept on, the stream menu, the controller in the library).*
   player (standard mapping; Cross/Circle/Square/Triangle → A/B/X/Y,
   Share/Options → Back/Start), polled every 8 ms. A controller is only
   plugged in on the PC once a button is pressed.
+- **PS4 controllers**: a DualShock 4 (`Gamepad.id` with Sony 054c
+  and product 05c4, 09cc or 0ba0, or just "Wireless Controller" as Android
+  may name it) adds `k: 'ds4'` and its touchpad click (button 17, `tp`)
+  to its state. **Controller appears on the PC as** (settings, `padAs`):
+  *Match my controller* (default: a DualShock 4 for a DualShock 4, an Xbox
+  360 controller for anything else), *Always Xbox 360* (for XInput-only
+  games), *Always DualShock 4*. It applies at once, mid-stream too, and the
+  phone is told when the PC overrides its pad. input.js turns the XUSB
+  state into the DS4 report (sticks 0-255 centred at 128, d-pad as a hat,
+  L2/R2 digital bits past 8/255); PS never goes, the touchpad click does.
+  Gyro, touchpad touches, light bar and rumble aren't passed on.
 - **The stream menu** (0.3.0): ☰, or Share + Options held for a second.
   Quality (automatic, high, medium, low), frame rate cap (30, 60, 120),
   what automatic aims for, **Save as my defaults** (kept in the phone's

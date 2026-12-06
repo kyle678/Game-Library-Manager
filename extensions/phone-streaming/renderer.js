@@ -87,6 +87,15 @@
         </label>
       </div>
       <p class="setting-hint">The phone's stream menu can press this on this PC to show or hide your stats overlay (the one you'd open here with this shortcut, such as the NVIDIA App's or RivaTuner's). Ctrl, Alt and/or Shift plus a key, e.g. Alt+K. It's pressed only while the game is in front. Leave it empty to hide the menu item.</p>
+      <label class="ps-field ps-field-pad">
+        <span>Controller appears on the PC as</span>
+        <select id="psPadAs">
+          <option value="match">Match my controller</option>
+          <option value="xbox">Always Xbox 360</option>
+          <option value="ds4">Always DualShock 4</option>
+        </select>
+      </label>
+      <p class="setting-hint">Match: a PS4 controller plays as a DualShock 4 (PlayStation button prompts), any other as an Xbox 360 controller. Choose Xbox 360 for games that only support Xbox controllers.</p>
       <div id="psStreaming"></div>
       <div id="psAddress"></div>
       <div id="psPairing" class="ps-pairing"></div>
@@ -100,6 +109,7 @@
       // Shows how it was saved ("alt + k" -> "Alt+K"), or what's still saved after an error.
       if (current) e.target.value = current.settings.overlayKey || '';
     });
+    el.querySelector('#psPadAs').addEventListener('change', e => save({ padAs: e.target.value }));
     el.addEventListener('click', onClick);
     el.addEventListener('change', (e) => {
       if (e.target.id === 'psUrl') {
@@ -165,6 +175,7 @@
     setValue(el.querySelector('#psPort'), String(settings.port));
     el.querySelector('#psCloseUnwatched').checked = settings.closeUnwatched !== false;
     setValue(el.querySelector('#psOverlayKey'), settings.overlayKey || '');
+    setValue(el.querySelector('#psPadAs'), settings.padAs || 'match');
 
     const s = current.streaming;
     el.querySelector('#psStreaming').innerHTML = (s ? `
