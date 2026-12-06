@@ -80,6 +80,15 @@
         <span>Close a streamed game when no one has watched it for 10 minutes</span>
       </label>
       <p class="setting-hint">Counts from when the phone loses the connection or goes to sleep without stopping. A game is never closed while someone uses this PC's own keyboard or mouse.</p>
+      <label class="ps-field ps-field-pad">
+        <span>Controller appears on the PC as</span>
+        <select id="psPadAs">
+          <option value="match">Match my controller</option>
+          <option value="xbox">Always Xbox 360</option>
+          <option value="ds4">Always DualShock 4</option>
+        </select>
+      </label>
+      <p class="setting-hint">Match: a PS4 controller plays as a DualShock 4 (PlayStation button prompts), any other as an Xbox 360 controller. Choose Xbox 360 for games that only support Xbox controllers.</p>
       <div id="psStreaming"></div>
       <div id="psAddress"></div>
       <div id="psPairing" class="ps-pairing"></div>
@@ -88,6 +97,7 @@
     el.querySelector('#psName').addEventListener('change', e => save({ name: e.target.value }));
     el.querySelector('#psPort').addEventListener('change', e => save({ port: Number(e.target.value) }));
     el.querySelector('#psCloseUnwatched').addEventListener('change', e => save({ closeUnwatched: e.target.checked }));
+    el.querySelector('#psPadAs').addEventListener('change', e => save({ padAs: e.target.value }));
     el.addEventListener('click', onClick);
     el.addEventListener('change', (e) => {
       if (e.target.id === 'psUrl') {
@@ -152,6 +162,7 @@
     setValue(el.querySelector('#psName'), settings.name);
     setValue(el.querySelector('#psPort'), String(settings.port));
     el.querySelector('#psCloseUnwatched').checked = settings.closeUnwatched !== false;
+    setValue(el.querySelector('#psPadAs'), settings.padAs || 'match');
 
     const s = current.streaming;
     el.querySelector('#psStreaming').innerHTML = (s ? `

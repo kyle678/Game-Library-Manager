@@ -12,9 +12,13 @@
  *   { t: 'b', b: 0-4, d: 0|1 }                  button (left, right, middle, back, forward)
  *   { t: 'w', y: vertical, x: horizontal }      wheel, 120 = one notch
  *   { t: 'r' }                                  release everything held
- *   { t: 'g', i: 0-3, s: seq, b: XUSB buttons, lt, rt: 0-255, lx, ly, rx, ry: -32768-32767 }
- *                                               a controller's whole state (an Xbox 360
- *                                               controller on this PC, through ViGEmBus)
+ *   { t: 'g', i: 0-3, s: seq, b: XUSB buttons, lt, rt: 0-255, lx, ly, rx, ry: -32768-32767,
+ *     k?: 'ds4', tp?: 0|1 }                     a controller's whole state, as an Xbox 360
+ *                                               controller's (XUSB). k: the client's pad is a
+ *                                               DualShock 4; tp: its touchpad is clicked. It
+ *                                               becomes a virtual Xbox 360 controller or
+ *                                               DualShock 4 on this PC, through ViGEmBus (see
+ *                                               padKind and ds4Command)
  *   { t: 'gx', i: 0-3 }                         that controller was unplugged
  *   { t: 'front' }                              bring the game back to the front, if it's
  *                                               behind something (no click)
@@ -135,8 +139,48 @@ function parseRegion(line) {
 
 const int = (v, min, max) => (Number.isFinite(v) ? Math.max(min, Math.min(max, Math.round(v))) : null);
 
-/** Turns checked input events into helper commands. Exported for testing. */
-function toCommand(e) {
+/**
+ * What a controller becomes on this PC: 'ds4' (a DualShock 4) or 'xbox' (an
+ * Xbox 360 controller). padAs is the host's choice: 'match' (as the client's
+ * pad is, the default), 'xbox' or 'ds4'.
+ */
+function padKind(e, padAs = 'match') {
+  if (padAs === 'xbox' || padAs === 'ds4') return padAs;
+  return e && e.k === 'ds4' ? 'ds4' : 'xbox';
+}
+
+// XUSB button -> DS4_BUTTONS bit (ViGEm Common.h). Guide has none: the PS button is never sent.
+const XUSB_TO_DS4 = [
+  [0x1000, 1 << 5], [0x2000, 1 << 6], [0x4000, 1 << 4], [0x8000, 1 << 7], // A B X Y -> cross circle square triangle
+  [0x0100, 1 << 8], [0x0200, 1 << 9], [0x0020, 1 << 12], [0x0010, 1 << 13], // LB RB Back Start -> L1 R1 share options
+  [0x0040, 1 << 14], [0x0080, 1 << 15], // stick clicks -> L3 R3
+];
+// The d-pad as a hat (DS4_DPAD_DIRECTIONS): 0 north, clockwise to 7 north-west, 8 none.
+// Index: up 1, down 2, left 4, right 8 (the XUSB d-pad bits); opposite directions cancel out.
+const HAT = [8, 0, 4, 8, 6, 7, 5, 6, 2, 1, 3, 2, 8, 0, 4, 8];
+const L2_R2_PRESSED = 8; // of 255: a trigger this far in also sets its digital bit, as a real DS4 does
+const stick8 = (v, flip) => Math.max(0, Math.min(255, Math.round(128 + (flip ? -v : v) / 256)));
+
+/**
+ * The helper's "g4" line for a checked XUSB state: DS4_REPORT values, sticks
+ * 0-255 centred at 128 with up = 0 (XUSB has up positive), d-pad as a hat.
+ * The touchpad click (tp) goes in bSpecial; PS never does.
+ */
+function ds4Command(i, [b, lt, rt, lx, ly, rx, ry], tp) {
+  let buttons = HAT[b & 0xF];
+  for (const [x, d] of XUSB_TO_DS4) if (b & x) buttons |= d;
+  if (lt >= L2_R2_PRESSED) buttons |= 1 << 10;
+  if (rt >= L2_R2_PRESSED) buttons |= 1 << 11;
+  const special = tp ? 1 << 1 : 0;
+  return `g4 ${i} ${buttons} ${special} ${lt} ${rt} ${stick8(lx)} ${stick8(ly, true)} ${stick8(rx)} ${stick8(ry, true)}`;
+}
+
+/**
+ * Turns checked input events into helper commands. Exported for testing.
+ * @param {object} e
+ * @param {'match'|'xbox'|'ds4'} [padAs] what controllers become (see padKind)
+ */
+function toCommand(e, padAs) {
   if (!e || typeof e !== 'object') return null;
   switch (e.t) {
     case 'k': {
@@ -168,7 +212,8 @@ function toCommand(e) {
       const i = int(e.i, 0, 3);
       const v = [int(e.b, 0, 0xFFFF), int(e.lt, 0, 255), int(e.rt, 0, 255),
         int(e.lx, -32768, 32767), int(e.ly, -32768, 32767), int(e.rx, -32768, 32767), int(e.ry, -32768, 32767)];
-      return i === null || v.includes(null) ? null : `g ${i} ${v.join(' ')}`;
+      if (i === null || v.includes(null)) return null;
+      return padKind(e, padAs) === 'ds4' ? ds4Command(i, v, e.tp === 1 || e.tp === true) : `g ${i} ${v.join(' ')}`;
     }
     case 'gx': {
       const i = int(e.i, 0, 3);
@@ -195,6 +240,8 @@ class InputSink {
    * @param {object} [opts]
    * @param {(text: string) => void} [opts.onNotice] something the person watching should know
    * @param {string} [opts.gameDir] the game's folder: input only reaches the game (see input-helper.cs)
+   * @param {() => string} [opts.padAs] what controllers become on this PC: 'match' (default:
+   *        a DualShock 4 for a client's DualShock 4, otherwise an Xbox 360 controller), 'xbox', 'ds4'
    * @param {boolean} [opts.hidePointer] keep every Windows pointer blank for the whole stream, so the
    *        capture never draws one (Phone Streaming); this.pointerReady settles once they are
    * @param {(e: { front?: boolean, procs?: number, failed?: string, adminPrompt?: boolean, region?: 'full'|number[][],
@@ -203,9 +250,11 @@ class InputSink {
    *        away: the game is in front but on another monitor than the streamed one (nothing of it is
    *        shown); untrusted: the streamed display can't be matched to a monitor (nothing is ever shown)
    */
-  constructor(helperDir, rect, log, { onNotice = () => {}, gameDir = null, onGame = () => {}, hidePointer = false } = {}) {
+  constructor(helperDir, rect, log, { onNotice = () => {}, gameDir = null, onGame = () => {}, hidePointer = false, padAs = () => 'match' } = {}) {
     this.log = log;
     this.onNotice = onNotice;
+    this.padAs = padAs;
+    this.padTold = [null, null, null, null]; // the kind the client was last told a pad plays as
     this.onGame = onGame;
     this.padSeq = [-1, -1, -1, -1]; // controller states arrive unordered: keep only the newest
     this.proc = null;
@@ -277,10 +326,25 @@ class InputSink {
       if (seq <= this.padSeq[i] && this.padSeq[i] - seq < 1000) return;
       this.padSeq[i] = seq;
     }
-    const cmd = toCommand(event);
+    const padAs = event && event.t === 'g' ? this.padAs() : 'match';
+    const cmd = toCommand(event, padAs);
+    if (cmd && event.t === 'g') this._tellPadKind(event, padAs);
     if (!cmd || cmd.startsWith('f ') || cmd.startsWith('d ') || this.closed) return;
     if (this.proc) this._write([cmd]);
     else if (this.queue.length < 50) this.queue.push(cmd);
+  }
+
+  /** The host's setting makes this pad something else than it is: say so once (and on every change). */
+  _tellPadKind(event, padAs) {
+    const i = int(event.i, 0, 3);
+    const kind = padKind(event, padAs);
+    if (this.padTold[i] === kind) return;
+    const first = this.padTold[i] === null;
+    this.padTold[i] = kind;
+    if (first && kind === padKind(event)) return; // as the client's own pad is: nothing to say
+    this.onNotice(kind === 'ds4'
+      ? 'Your controller plays as a DualShock 4 on the PC, as set there.'
+      : 'Your controller plays as an Xbox 360 controller on the PC, as set there.');
   }
 
   /** Stop: the helper lets go of every key and button before it exits. */
@@ -463,4 +527,4 @@ async function closeGame(helperDir, dir, graceSeconds = 20) {
   return { asked: Number(m[1]), ended: Number(m[2]), failed: Number(m[3]), found: Number(m[4]) };
 }
 
-module.exports = { InputSink, CursorHider, GameAudio, parseRegion, toCommand, closeGame, idleMs, safeGameFolder, KEYS };
+module.exports = { InputSink, CursorHider, GameAudio, parseRegion, toCommand, padKind, closeGame, idleMs, safeGameFolder, KEYS };

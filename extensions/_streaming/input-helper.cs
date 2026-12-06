@@ -16,6 +16,12 @@
 //   g <pad 0-3> <buttons> <lt> <rt> <lx> <ly> <rx> <ry>
 //                                     a virtual Xbox 360 controller's state (XUSB_REPORT
 //                                     values); the pad is plugged in on first use
+//   g4 <pad 0-3> <buttons> <special> <lt> <rt> <lx> <ly> <rx> <ry>
+//                                     a virtual DualShock 4's state (DS4_REPORT values:
+//                                     wButtons with the d-pad hat in its low 4 bits, bSpecial,
+//                                     everything else 0-255, sticks centred at 128). A pad slot
+//                                     is one kind at a time: "g" on a DualShock 4 slot (or "g4"
+//                                     on an Xbox one) unplugs it and plugs in the other kind
 //   gx <pad 0-3>                      unplug that virtual controller
 //   front                             bring the game back to the front if it's behind
 //                                     something (as a click does, without clicking)
@@ -110,9 +116,15 @@ static class GlmStreamInput {
   const uint IOCTL_VIGEM_PLUGIN_TARGET = 0x2AA004, IOCTL_VIGEM_UNPLUG_TARGET = 0x2AA008;
   const uint IOCTL_VIGEM_CHECK_VERSION = 0x2AA00C, IOCTL_VIGEM_WAIT_DEVICE_READY = 0x2AA010;
   const uint IOCTL_XUSB_SUBMIT_REPORT = 0x2AA808;
+  // IOCTL_DS4_SUBMIT_REPORT = BUSENUM_W_IOCTL(IOCTL_VIGEM_BASE + 0x202): 0x801 + 0x202 = 0xA03
+  // (ViGEmClient include/ViGEm/km/BusShared.h at cb8c9f4, the sdk submodule of ViGEmBus master d986e1d).
+  const uint IOCTL_DS4_SUBMIT_REPORT = 0x2AA80C;
+  // VIGEM_TARGET_TYPE (Common.h): Xbox360Wired = 0, DualShock4Wired = 2 (1 skipped on purpose).
+  const int TARGET_X360 = 0, TARGET_DS4 = 2;
   static IntPtr bus = IntPtr.Zero;
   static bool busFailed;
   static readonly int[] padSerial = new int[4]; // 0: not plugged in
+  static readonly int[] padType = new int[4];   // what's plugged in there: TARGET_X360 or TARGET_DS4
   static readonly bool[] padFresh = new bool[4]; // plugged in, no report taken yet
 
   static string BusPath() {
@@ -169,16 +181,21 @@ static class GlmStreamInput {
     Console.Out.Flush();
   }
 
-  static bool PlugIn(int pad) {
-    if (padSerial[pad] != 0) return true;
+  // A pad slot holds one kind of controller: asked for the other kind, the old one is
+  // unplugged first and the new one plugged in (games see a controller swapped).
+  static bool PlugIn(int pad, int type) {
+    if (padSerial[pad] != 0 && padType[pad] == type) return true;
+    if (padSerial[pad] != 0) Unplug(pad);
     if (!OpenBus()) return false;
     for (int serial = 1; serial <= 16; serial++) {
-      // VIGEM_PLUGIN_TARGET { ULONG Size, ULONG SerialNo, VIGEM_TARGET_TYPE TargetType (Xbox360Wired = 0), USHORT VendorId, USHORT ProductId }
+      // VIGEM_PLUGIN_TARGET { ULONG Size, ULONG SerialNo, VIGEM_TARGET_TYPE TargetType, USHORT VendorId, USHORT ProductId }
+      // Vendor and product as ViGEmClient sets them: 045E:028E (Xbox 360), 054C:05C4 (DualShock 4 v1).
       var plug = new byte[16];
       BitConverter.GetBytes(16).CopyTo(plug, 0);
       BitConverter.GetBytes(serial).CopyTo(plug, 4);
-      BitConverter.GetBytes((ushort)0x045E).CopyTo(plug, 12);
-      BitConverter.GetBytes((ushort)0x028E).CopyTo(plug, 14);
+      BitConverter.GetBytes(type).CopyTo(plug, 8);
+      BitConverter.GetBytes((ushort)(type == TARGET_DS4 ? 0x054C : 0x045E)).CopyTo(plug, 12);
+      BitConverter.GetBytes((ushort)(type == TARGET_DS4 ? 0x05C4 : 0x028E)).CopyTo(plug, 14);
       if (!Ioctl(IOCTL_VIGEM_PLUGIN_TARGET, plug)) continue; // serial in use (maybe by another program)
       if (!Ioctl(IOCTL_VIGEM_WAIT_DEVICE_READY, Pair(8, serial)) && Marshal.GetLastWin32Error() != 87) {
         Ioctl(IOCTL_VIGEM_UNPLUG_TARGET, Pair(8, serial)); // 87: driver older than 1.17, no waiting needed
@@ -186,6 +203,7 @@ static class GlmStreamInput {
         return false;
       }
       padSerial[pad] = serial;
+      padType[pad] = type;
       padFresh[pad] = true;
       return true;
     }
@@ -200,7 +218,7 @@ static class GlmStreamInput {
   }
 
   static void Pad(int pad, int buttons, int lt, int rt, int lx, int ly, int rx, int ry) {
-    if (!PlugIn(pad)) return;
+    if (!PlugIn(pad, TARGET_X360)) return;
     // XUSB_SUBMIT_REPORT { ULONG Size, ULONG SerialNo, XUSB_REPORT { USHORT wButtons, BYTE lt, BYTE rt, SHORT lx, ly, rx, ry } }
     var report = new byte[20];
     BitConverter.GetBytes(20).CopyTo(report, 0);
@@ -212,19 +230,62 @@ static class GlmStreamInput {
     BitConverter.GetBytes((short)ly).CopyTo(report, 14);
     BitConverter.GetBytes((short)rx).CopyTo(report, 16);
     BitConverter.GetBytes((short)ry).CopyTo(report, 18);
+    Submit(pad, IOCTL_XUSB_SUBMIT_REPORT, report);
+  }
+
+  /**
+   * DS4_SUBMIT_REPORT for a DualShock 4 pad. Layout from BusShared.h / Common.h (see
+   * IOCTL_DS4_SUBMIT_REPORT): { ULONG Size, ULONG SerialNo, DS4_REPORT Report } where
+   * DS4_REPORT (natural packing, not inside the pshpack1 blocks) is
+   *   0 bThumbLX  1 bThumbLY  2 bThumbRX  3 bThumbRY   (0-255, 0x80 centred, up/left = 0)
+   *   4 USHORT wButtons: d-pad hat in bits 0-3 (0 north, clockwise to 7 north-west, 8 none),
+   *     square 1<<4, cross 1<<5, circle 1<<6, triangle 1<<7, L1 1<<8, R1 1<<9, L2 1<<10,
+   *     R2 1<<11, share 1<<12, options 1<<13, L3 1<<14, R3 1<<15
+   *   6 bSpecial: PS 1<<0, touchpad click 1<<1   7 bTriggerL   8 bTriggerR   (+1 padding)
+   * so sizeof(DS4_REPORT) = 10 and sizeof(DS4_SUBMIT_REPORT) = 20, the Size the driver checks.
+   */
+  static byte[] Ds4Report(int serial, int buttons, int special, int lt, int rt, int lx, int ly, int rx, int ry) {
+    if ((buttons & 0xF) > 8) buttons = (buttons & ~0xF) | 8; // not a direction: none
+    var report = new byte[20];
+    BitConverter.GetBytes(20).CopyTo(report, 0);
+    BitConverter.GetBytes(serial).CopyTo(report, 4);
+    report[8] = (byte)lx;
+    report[9] = (byte)ly;
+    report[10] = (byte)rx;
+    report[11] = (byte)ry;
+    BitConverter.GetBytes((ushort)buttons).CopyTo(report, 12);
+    report[14] = (byte)special;
+    report[15] = (byte)lt;
+    report[16] = (byte)rt;
+    return report;
+  }
+
+  static void Pad4(int pad, int buttons, int special, int lt, int rt, int lx, int ly, int rx, int ry) {
+    if (!PlugIn(pad, TARGET_DS4)) return;
+    Submit(pad, IOCTL_DS4_SUBMIT_REPORT, Ds4Report(padSerial[pad], buttons, special, lt, rt, lx, ly, rx, ry));
+  }
+
+  static void Submit(int pad, uint code, byte[] report) {
     // Access denied: the pad was unplugged meanwhile, plug it in again next time. Other errors
     // (such as right after plugging in, before Windows has started the pad) are passing.
     bool fresh = padFresh[pad];
     padFresh[pad] = false;
     for (int tries = fresh ? 25 : 1; tries > 0; tries--) {
-      if (Ioctl(IOCTL_XUSB_SUBMIT_REPORT, report)) return;
+      if (Ioctl(code, report)) return;
       if (Marshal.GetLastWin32Error() == 5) { padSerial[pad] = 0; return; }
       if (tries > 1) Thread.Sleep(20); // just plugged in: give Windows a moment to start it
     }
   }
 
+  // A pad at rest, as whichever kind it is: no buttons, sticks centred, no d-pad direction.
+  static void NeutralPad(int pad) {
+    if (padSerial[pad] == 0) return;
+    if (padType[pad] == TARGET_DS4) Pad4(pad, 8, 0, 0, 0, 0x80, 0x80, 0x80, 0x80);
+    else Pad(pad, 0, 0, 0, 0, 0, 0, 0);
+  }
+
   static void NeutralPads() {
-    for (int i = 0; i < 4; i++) if (padSerial[i] != 0) Pad(i, 0, 0, 0, 0, 0, 0, 0);
+    for (int i = 0; i < 4; i++) NeutralPad(i);
   }
 
   static readonly HashSet<int> heldKeys = new HashSet<int>();   // scancode | extended << 8
@@ -911,10 +972,15 @@ static class GlmStreamInput {
         if (InputAllowed()) {
           Pad(Int(p, 1, 0, 3), Int(p, 2, 0, 0xFFFF) & ~0x0400, Int(p, 3, 0, 255), Int(p, 4, 0, 255),
             Int(p, 5, -32768, 32767), Int(p, 6, -32768, 32767), Int(p, 7, -32768, 32767), Int(p, 8, -32768, 32767));
-        } else {
-          int pad = Int(p, 1, 0, 3);
-          if (padSerial[pad] != 0) Pad(pad, 0, 0, 0, 0, 0, 0, 0);
-        }
+        } else NeutralPad(Int(p, 1, 0, 3));
+        break;
+      case "g4":
+        // The PS button opens Steam's overlay or Game Bar, outside the game: never sent (as
+        // Guide). The touchpad click is a game button on a DualShock 4 and goes through.
+        if (InputAllowed()) {
+          Pad4(Int(p, 1, 0, 3), Int(p, 2, 0, 0xFFFF), Int(p, 3, 0, 255) & ~0x01, Int(p, 4, 0, 255), Int(p, 5, 0, 255),
+            Int(p, 6, 0, 255), Int(p, 7, 0, 255), Int(p, 8, 0, 255), Int(p, 9, 0, 255));
+        } else NeutralPad(Int(p, 1, 0, 3));
         break;
       case "gx": Unplug(Int(p, 1, 0, 3)); break;
     }

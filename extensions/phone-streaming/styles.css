@@ -28,7 +28,13 @@
   flex: 0 0 110px;
 }
 
+.ps-field-pad {
+  max-width: 260px;
+  margin: 12px 0 0;
+}
+
 .ps-field input,
+.ps-field select,
 .ps-url-select {
   min-width: 0;
   padding: 6px 10px;
@@ -40,7 +46,8 @@
   outline: none;
 }
 
-.ps-field input:focus {
+.ps-field input:focus,
+.ps-field select:focus {
   border-color: var(--accent);
 }
 

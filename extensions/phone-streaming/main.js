@@ -5,7 +5,9 @@
  * to the phone. Off until turned on in Settings.
  *
  * Saved in storage:
- *   settings: { enabled, port, name, closeUnwatched }
+ *   settings: { enabled, port, name, closeUnwatched, padAs }
+ *             padAs: what a phone's controller becomes on this PC: 'match' (a DualShock 4
+ *             for a DualShock 4, otherwise an Xbox 360 controller), 'xbox' or 'ds4'
  *   devices:  [{ id, name, tokenHash, pairedAt, lastSeen, lastAddress }]   paired phones
  * In ctx.dataPath:
  *   tls.json  the self-signed certificate; its private key sealed with
@@ -59,6 +61,8 @@ function defaultName() {
   return os.hostname() || 'This PC';
 }
 
+const PAD_AS = new Set(['match', 'xbox', 'ds4']);
+
 function settings() {
   const s = ctx.storage.get('settings', {}) || {};
   const port = Number(s.port);
@@ -67,6 +71,7 @@ function settings() {
     port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_PORT,
     name: typeof s.name === 'string' && s.name.trim() ? s.name.trim().slice(0, 64) : defaultName(),
     closeUnwatched: s.closeUnwatched !== false,
+    padAs: PAD_AS.has(s.padAs) ? s.padAs : 'match',
   };
 }
 
@@ -557,6 +562,7 @@ async function setSettings(patch) {
     next.port = port;
   }
   if (typeof patch.name === 'string') next.name = patch.name.trim().slice(0, 64) || defaultName();
+  if (PAD_AS.has(patch.padAs)) next.padAs = patch.padAs; // takes effect at once, even mid-stream
   if (typeof patch.closeUnwatched === 'boolean') {
     next.closeUnwatched = patch.closeUnwatched;
     if (!patch.closeUnwatched && streaming) streaming.cancelUnwatched();
