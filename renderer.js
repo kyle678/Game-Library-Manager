@@ -516,7 +516,7 @@ function updateStatusText(s) {
       ? `Version ${s.latest} is downloaded and ready to install.`
       : `Version ${s.latest} is downloaded. Updates install only in the installed app.`;
     case 'error': return s.error;
-    default: return s.hasToken ? '' : 'Add a GitHub token to check for updates.';
+    default: return '';
   }
 }
 
@@ -530,7 +530,7 @@ function renderUpdateState(s) {
 
   const working = s.status === 'checking' || s.status === 'downloading';
   const checkBtn = document.getElementById('updateCheckBtn');
-  checkBtn.disabled = working || !s.hasToken;
+  checkBtn.disabled = working;
   checkBtn.textContent = s.status === 'checking' ? 'Checking…' : 'Check for updates';
   document.getElementById('updateInstallBtn').hidden = !(s.status === 'ready' && s.canInstall);
 
@@ -540,10 +540,10 @@ function renderUpdateState(s) {
 
   document.getElementById('updateCheckOnStart').checked = s.checkOnStart;
   document.getElementById('updateTokenClear').hidden = !s.hasToken;
-  document.getElementById('updateToken').placeholder = s.hasToken ? 'Token saved. Paste a new one to replace it' : 'GitHub token';
+  document.getElementById('updateToken').placeholder = s.hasToken ? 'Token saved. Paste a new one to replace it' : 'GitHub token (optional)';
   document.getElementById('updateTokenHint').textContent = s.hasToken
-    ? `Releases come from the private repo ${s.repo}. The token is encrypted and kept only on this PC.`
-    : `Releases come from the private repo ${s.repo}, so a token is needed. On GitHub: Settings → Developer settings → Fine-grained tokens, give it read-only Contents access to that repo, then paste it here.`;
+    ? `Releases come from github.com/${s.repo}. The token is encrypted and kept only on this PC.`
+    : `Releases come from github.com/${s.repo}. No token is needed while the repo is public. For a private repo: on GitHub, Settings → Developer settings → Fine-grained tokens, give it read-only Contents access to that repo, then paste it here.`;
 
   const banner = document.getElementById('updateBanner');
   const showBanner = s.status === 'ready' && s.canInstall && updateBannerDismissed !== s.latest;

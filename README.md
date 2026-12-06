@@ -1,29 +1,61 @@
 # Game Library Manager
 
-A game launcher and library manager for Windows. Point it at the folders where
-your games are installed (Steam libraries included) and it builds one library
-with covers, play time, save backups and launching, plus optional extensions
-for streaming your games to another PC or your phone.
+**Every game you own in one library, playable from anywhere in your house.**
 
-## Features
+Game Library Manager is a launcher for Windows that pulls Steam, emulators and
+any other installed games into a single library, then lets you play them on
+your laptop or your phone by streaming from the PC they're installed on. Streaming
+stays on your own network: no accounts and no cloud service in between.
+
+## Highlights
+
+### Stream your games to a laptop or phone
+
+- **Play from any PC or your phone's browser.** Your gaming PC does the work;
+  the laptop on the couch or the phone in your hand just shows the game. Phones
+  need no app, only a browser on the same Wi-Fi.
+- **Only the game is ever shown.** Other windows, the desktop and other
+  monitors are blacked out on the host, and input reaches the game and nothing
+  else, so a stream can't be used to poke around your PC.
+- **Controllers just work.** Xbox and PlayStation controllers on the client
+  show up on the host as real controllers, and a PS4 controller on your phone
+  can appear as a genuine DualShock 4 for games that show PlayStation buttons.
+- **Change settings before you play.** ⚙ Settings on any game opens its stream
+  settings, launch options and extension settings, editable from the laptop or
+  phone before you press Play.
+- **Pick up where you left off.** A dropped connection reconnects, and a game
+  already running on the host shows as "Playing on *PC*" with **Resume**.
+- **Wake the host from sleep.** Wake on LAN wakes a sleeping gaming PC from the
+  other device, and the app starts with Windows and waits in the tray.
+- **Built for real play:** Esc goes to the game, full screen on the host with
+  one shortcut, and your stats overlay shortcut (FPS and more) from the phone
+  menu.
+
+### A library that keeps itself up to date
 
 - **One library for every game folder.** Steam libraries are read from their
   manifests (names, genres, art). Any other folder is treated as one game per
   subfolder. Games you uninstall stay in the library, marked as not installed.
-- **Launching.** Launch with Steam or a game's own exe, add launch arguments, or
-  set a **custom launch command** (for example an emulator such as yuzu with
-  `-f -g "{folder}\game.nsp"`). Desktop shortcuts can launch a game directly.
-- **Play time.** Tracked for every game started from the app, including
-  emulators started by a custom command.
-- **Sort and filter.** Sort by name, size, play time, last played or date added,
-  in either direction. Filter by genre and folder, or search. Keep favorites,
+- **Emulators are first-class.** Give a game a custom launch command (yuzu with
+  `-f -g "{folder}\game.nsp"`, for example) and it launches, tracks play time
+  and streams like any other game.
+- **Sort and filter your way.** Name, size, play time, last played or date
+  added, in either direction; filter by genre, folder or search; favorites,
   hidden games and your own collections.
-- **Saves.** Finds a game's save folders, backs them up and restores them.
-- **Covers and details.** Steam art, your own cover images, or covers found by
-  the Cover Art extension.
-- **Updates.** Checks GitHub for a new release and installs it, after verifying
-  the installer's checksum.
-- **Extensions.** Optional features, each off until you turn it on (see below).
+- **Play time** for every game started from the app.
+- **Save backups.** Finds a game's save folders, backs them up and restores
+  them, or backs them up automatically when you close the game.
+- **Covers and details** from Steam, your own images, or SteamGridDB.
+- **Safe updates.** New releases are downloaded from GitHub and checked against
+  their published checksum before they install.
+
+### Add only what you want with extensions
+
+Everything beyond the library is an extension you turn on when you want it:
+streaming, mod management, Discord presence, DLSS overrides, a backlog
+tracker, play time stats and more (the full list is [below](#extensions)).
+You can write your own, too; see the
+[developer guide](extensions/README.md).
 
 ## Requirements
 
@@ -36,8 +68,9 @@ for streaming your games to another PC or your phone.
 
 ## Install
 
-1. Open the repository's **Releases** page and download the latest
-   `Game-Library-Manager-Setup-<version>.exe`.
+1. Download the latest `Game-Library-Manager-Setup-<version>.exe` from the
+   [Releases](https://github.com/kyle678/Game-Library-Manager/releases/latest)
+   page.
 2. Run it. The installer is not code-signed, so Windows SmartScreen may show
    "Windows protected your PC": choose **More info → Run anyway**.
 3. Choose where to install it. Desktop and Start menu shortcuts are created.
@@ -48,17 +81,16 @@ for streaming your games to another PC or your phone.
 
 ### Updates
 
-Settings → General checks for new releases. The repository is private, so the
-updater needs a GitHub token:
+The app checks for new releases on start, and **Settings → General → Check for
+updates** checks any time. An update is downloaded in the background and
+installed when you choose **Restart and update**. If you stream between PCs,
+update all of them.
 
-1. On GitHub: **Settings → Developer settings → Fine-grained tokens → Generate
-   new token**.
-2. Give it access to this repository only, with **Contents: Read-only**.
-3. Paste it into **Settings → General → GitHub token** and press **Save**. It is
-   stored encrypted by Windows on this PC.
+No GitHub token is needed. The optional **GitHub token** field is only for a
+private fork, or if GitHub's limit on anonymous requests gets in the way: use a
+fine-grained token with **Contents: Read-only** on that repository. It is
+stored encrypted by Windows on this PC.
 
-An update is downloaded in the background and installed when you choose
-**Restart and update**. If you stream between PCs, update all of them.
 
 ## Extensions
 

@@ -1,8 +1,9 @@
 // ===================================
 // Updates: checks the GitHub repo's latest release, downloads its installer
-// and runs it. The repo is private, so every request needs a GitHub token the
-// user pastes into Settings → General. The token is encrypted with the OS
-// (safeStorage) before it's saved, and only ever sent to api.github.com.
+// and runs it. A public repo needs no token; for a private one (or to avoid
+// GitHub's rate limit for anonymous requests) the user pastes a GitHub token
+// into Settings → General. The token is encrypted with the OS (safeStorage)
+// before it's saved, and only ever sent to api.github.com.
 // ===================================
 const { app, safeStorage } = require('electron');
 const path = require('path');
@@ -90,7 +91,7 @@ function setToken(token) {
 function headers(token, accept = 'application/vnd.github+json') {
   return {
     Accept: accept,
-    Authorization: `Bearer ${token}`,
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     'User-Agent': 'game-library-manager-updater',
     'X-GitHub-Api-Version': '2022-11-28',
   };
@@ -99,8 +100,16 @@ function headers(token, accept = 'application/vnd.github+json') {
 async function api(token, url, accept) {
   const res = await fetch(url, { headers: headers(token, accept), redirect: 'manual' });
   if (res.status === 401) throw new Error('GitHub didn\'t accept the token. Check it in Settings → General.');
-  if (res.status === 404) throw new Error('No release found. The token may not have access to the repo, or nothing has been released yet.');
-  if (res.status === 403) throw new Error('GitHub refused the request (rate limit or missing permission).');
+  if (res.status === 404) {
+    throw new Error(token
+      ? 'No release found. The token may not have access to the repo, or nothing has been released yet.'
+      : 'No release found. If the repo is private, add a GitHub token below.');
+  }
+  if (res.status === 403 || res.status === 429) {
+    throw new Error(token
+      ? 'GitHub refused the request (rate limit or missing permission).'
+      : 'GitHub refused the request (its limit for checks without a token). Try again later, or add a GitHub token below.');
+  }
   return res;
 }
 
@@ -178,11 +187,7 @@ async function check({ download = true } = {}) {
   busy = (async () => {
     try {
       if (!REPO) throw new Error('No update repo is set in package.json');
-      const token = getToken();
-      if (!token) {
-        setState({ status: 'error', error: 'Add a GitHub token below to check for updates.' });
-        return publicState();
-      }
+      const token = getToken(); // optional: only a private repo needs one
       setState({ status: 'checking', error: '' });
       const res = await api(token, `${API}/repos/${REPO}/releases/latest`);
       if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
@@ -328,7 +333,7 @@ function setup(options) {
   ipcMain.handle('update-set-token', (event, token) => setToken(token));
   ipcMain.handle('update-set-check-on-start', (event, on) => setCheckOnStart(on));
 
-  if (store.get(CHECK_ON_START_KEY, true) && getToken()) {
+  if (store.get(CHECK_ON_START_KEY, true)) {
     setTimeout(() => check().catch(() => {}), START_DELAY_MS);
   }
 }
