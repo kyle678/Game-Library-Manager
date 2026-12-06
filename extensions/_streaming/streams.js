@@ -419,10 +419,25 @@ class StreamWindow {
       backgroundColor: '#000000',
       title: `${this.title} on ${this.hostName}`,
       autoHideMenuBar: true,
+      // The page asks for full screen to keep Esc (player.js, "keyboard and
+      // mouse"): not fullscreenable, that only fills this window. The
+      // window's own full screen (F11) is _setFullScreen.
+      fullscreenable: false,
       webPreferences: windowPrefs('gs-player'),
     });
     this.win.setMenu(null);
     this.win.webContents.ipc.on('gs', (event, msg) => this._fromPlayer(msg));
+    this.win.on('enter-full-screen', () => this._toPlayer({ type: 'fullscreen', on: true }));
+    this.win.on('leave-full-screen', () => {
+      if (this.win && !this.win.isDestroyed()) this.win.setFullScreenable(false);
+      this._toPlayer({ type: 'fullscreen', on: false });
+    });
+    // Esc held down: Chromium leaves the page's full screen. That leaves the
+    // window's too, and the page goes back to filling the window.
+    this.win.on('leave-html-full-screen', () => {
+      if (this.win && !this.win.isDestroyed() && this.win.isFullScreen()) this._setFullScreen(false);
+      setTimeout(() => this._pageFullScreen(), 100);
+    });
     // This PC's pointer is hidden over a game while the page asks for it, and
     // never while the window isn't in front.
     this.cursor = new CursorHider(this.ctx.dataPath, this.ctx.log);
@@ -432,6 +447,20 @@ class StreamWindow {
       this.close();
     });
     await this.win.loadFile(path.join(__dirname, 'player.html'));
+    this._pageFullScreen();
+  }
+
+  /** The page in full screen inside the window (as a user gesture: the page can't ask on its own). */
+  _pageFullScreen() {
+    if (!this.win || this.win.isDestroyed() || this.closed) return;
+    this.win.webContents.executeJavaScript('document.fullscreenElement || document.documentElement.requestFullscreen().catch(() => {}), 0', true)
+      .catch(() => {});
+  }
+
+  _setFullScreen(on) {
+    if (!this.win || this.win.isDestroyed() || on === this.win.isFullScreen()) return;
+    if (on) this.win.setFullScreenable(true); // back off on 'leave-full-screen'
+    this.win.setFullScreen(on);
   }
 
   async _begin() {
@@ -487,6 +516,10 @@ class StreamWindow {
       this._stop(msg.closeGame === true && this.canStopGame);
     } else if (msg.type === 'disconnect') {
       this.close();
+    } else if (msg.type === 'fullscreen') {
+      this._setFullScreen(msg.on === true);
+    } else if (msg.type === 'page-fullscreen') {
+      this._pageFullScreen();
     } else if (msg.type === 'cursor') {
       const focused = this.win && !this.win.isDestroyed() && this.win.isFocused();
       if (this.cursor) this.cursor.set(msg.hide === true && this.kind === 'game' && focused);

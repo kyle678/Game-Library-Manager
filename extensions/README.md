@@ -1428,7 +1428,16 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
     settings apply once; moves are read from `pointerrawupdate`, as the mouse
     reports them, rather than once per drawn frame) and keys go to the host; in full screen
     `navigator.keyboard.lock()` also catches keys such as Alt+Tab and the
-    Windows key. Ctrl+Alt+Shift+Z gives control back. A game stream always
+    Windows key. Ctrl+Alt+Shift+Z gives control back (a hint at the top says
+    so each time control starts); the Ctrl+Alt+Shift that completes a window
+    shortcut is held back, so the shortcut never reaches the host. Esc goes to
+    the host: Chromium drops a pointer lock on any Escape key event (before the
+    page or `before-input-event` sees it) unless the page is in full screen
+    with `navigator.keyboard.lock()` covering Escape. So the stream window is
+    not `fullscreenable` and `StreamWindow` puts the page in full screen inside
+    it (filling just the window), and the page keeps Escape locked; F11 is the
+    window's own `setFullScreen`, from main. Holding Esc for about two seconds
+    still makes Chromium leave full screen and let go. A game stream always
     uses the locked mouse; only Remote Desktop has a free mouse
     (Ctrl+Alt+Shift+X, the host's pointer goes where this one is on the
     picture), and the host refuses free-mouse moves for a game. Leaving the window, losing the
