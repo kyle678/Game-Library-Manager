@@ -65,12 +65,15 @@ let extensions = null; // ExtensionHost, created once the app is ready
 let extensionsStarted = Promise.resolve(); // settles once enabled extensions have activated
 let tray = null;
 let quitting = false;
-let hiddenToTray = false; // window closed while a game is tracked (not just minimized)
+let hiddenToTray = false; // window hidden in the tray (closed while a game is tracked or a host service is on, or a --background start)
+let stayInTray = false;   // hidden on purpose (host services, --background): don't quit when a tracked game ends
 let rendererReady = false;
 const queuedForRenderer = []; // [channel, payload] sent once the page has loaded
 
 // Desktop shortcuts start the app with --launch-game="<game folder>".
 const LAUNCH_ARG = '--launch-game=';
+// Start with Windows starts the app with --background: in the tray, no window.
+const BACKGROUND_ARG = '--background';
 
 // Results of the most recent scan, keyed by game id (its folder path).
 // Every IPC call that touches the filesystem is validated against this map,
@@ -132,7 +135,7 @@ function samePath(a, b) {
 // Window
 // -----------------------------------------------------------------
 
-function createWindow({ minimized = false } = {}) {
+function createWindow({ minimized = false, hidden = false } = {}) {
   rendererReady = false;
   mainWindow = new BrowserWindow({
     show: false,
@@ -156,6 +159,11 @@ function createWindow({ minimized = false } = {}) {
 
   // Opened by a game shortcut: stay out of the way on the taskbar.
   mainWindow.once('ready-to-show', () => {
+    if (hidden) {
+      // Started with Windows: stay in the tray. The page still loads, so
+      // everything works as usual once the window is opened.
+      return;
+    }
     if (minimized) {
       // Show without stealing focus from the game, then minimize to the taskbar.
       mainWindow.showInactive();
@@ -171,13 +179,15 @@ function createWindow({ minimized = false } = {}) {
   });
 
   // Closing the window while a game is being tracked would lose the session,
-  // so keep running in the tray until the game exits.
+  // so keep running in the tray until the game exits. With "Closing the window
+  // keeps the app in the tray" (on by default while a host service is on), keep
+  // running so other devices can reach this PC.
   mainWindow.on('close', (event) => {
-    if (quitting || !playtime || !playtime.isTracking()) return;
+    if (quitting || !playtime) return;
+    const keep = closeKeepsInTray();
+    if (!keep && !playtime.isTracking()) return;
     event.preventDefault();
-    hiddenToTray = true;
-    mainWindow.hide();
-    showTray();
+    hideToTray({ stay: keep });
   });
 
   // The UI never navigates or opens windows; block anything that tries.
@@ -191,6 +201,9 @@ function createWindow({ minimized = false } = {}) {
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {
     console.error('Failed to load page:', errorCode, errorDescription);
   });
+
+  // Windows is signing out or shutting down: don't hold it up in the tray.
+  mainWindow.on('session-end', () => { quitting = true; });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -1713,6 +1726,7 @@ function sendWhenReady(channel, payload) {
 
 function showMainWindow() {
   hiddenToTray = false;
+  stayInTray = false;
   hideTray();
   if (!mainWindow) {
     createWindow();
@@ -1724,8 +1738,125 @@ function showMainWindow() {
 }
 
 // -----------------------------------------------------------------
-// Tray (only while a game is tracked with the window closed)
+// Staying reachable: host services, Start with Windows, closing to the tray
 // -----------------------------------------------------------------
+
+// Extensions that let other devices reach this PC, and when they are on
+// (their extension is on and so is hosting in its settings).
+const HOST_SERVICES = [
+  { id: 'game-streaming', title: 'Game Streaming', on: s => s.hosting === true },
+  { id: 'remote-desktop', title: 'Remote Desktop', on: s => s.hosting === true },
+  { id: 'phone-streaming', title: 'Phone Streaming', on: s => s.enabled === true },
+];
+
+function hostServicesOn() {
+  if (!extensions) return [];
+  return HOST_SERVICES.filter((h) => {
+    if (!extensions.isEnabled(h.id)) return false;
+    const data = store.get(`ext:${h.id}`, {});
+    const settings = data && typeof data === 'object' ? data.settings : null;
+    return Boolean(settings && typeof settings === 'object' && h.on(settings));
+  });
+}
+
+/** "Closing the window keeps the app in the tray": saved, or on while a host service is on. */
+function closeKeepsInTray() {
+  const saved = store.get('closeToTray');
+  return typeof saved === 'boolean' ? saved : hostServicesOn().length > 0;
+}
+
+// Start with Windows: a login item (HKCU\...\Run) that starts the app with
+// --background. Only for the installed app: a run from source would start a
+// bare Electron, not this app.
+const LOGIN_ITEM_ARGS = [BACKGROUND_ARG];
+const LOGIN_ITEM_NAME = 'Game Library Manager'; // the value's name under Run
+
+function startWithWindowsState() {
+  if (process.platform !== 'win32') return { available: false, on: false, reason: 'Only on Windows.' };
+  if (!app.isPackaged) {
+    return { available: false, on: false, reason: 'Only in the installed app. A run from source (npm start) can\'t start with Windows.' };
+  }
+  // Found by name and program: Electron doesn't read back the quoted path's
+  // arguments (launchItems[].args comes back empty), so openAtLogin, which
+  // compares them, is always false.
+  const s = app.getLoginItemSettings({ name: LOGIN_ITEM_NAME, args: LOGIN_ITEM_ARGS });
+  const item = (s.launchItems || []).find(i => i.name === LOGIN_ITEM_NAME && i.path && samePath(i.path, process.execPath));
+  return {
+    available: true,
+    on: Boolean(item),
+    // Turned off in Task Manager → Startup apps: Windows won't run it.
+    blocked: Boolean(item) && item.enabled === false,
+  };
+}
+
+function backgroundState() {
+  const saved = store.get('closeToTray');
+  return {
+    startWithWindows: startWithWindowsState(),
+    closeToTray: closeKeepsInTray(),
+    closeToTrayChosen: typeof saved === 'boolean',
+    hostServices: hostServicesOn().map(h => h.title),
+  };
+}
+
+function registerBackgroundHandlers() {
+  ipcMain.handle('background-get', () => backgroundState());
+  ipcMain.handle('background-set', (event, patch) => {
+    if (!patch || typeof patch !== 'object') throw new Error('Bad settings');
+    if (typeof patch.startWithWindows === 'boolean') {
+      const current = startWithWindowsState();
+      if (!current.available) throw new Error(current.reason);
+      app.setLoginItemSettings({ openAtLogin: patch.startWithWindows, name: LOGIN_ITEM_NAME, args: LOGIN_ITEM_ARGS });
+      store.set('startWithWindowsHinted', true); // chose it: no need to suggest it
+    }
+    if (typeof patch.closeToTray === 'boolean') store.set('closeToTray', patch.closeToTray);
+    refreshTray();
+    return backgroundState();
+  });
+
+  // Suggest Start with Windows once, when a host service is (or turns) on.
+  const keys = ['extensions', ...HOST_SERVICES.map(h => `ext:${h.id}`)];
+  for (const key of keys) {
+    store.onDidChange(key, () => {
+      suggestStartWithWindows();
+      refreshTray();
+    });
+  }
+}
+
+function suggestStartWithWindows() {
+  if (store.get('startWithWindowsHinted') === true) return;
+  const on = hostServicesOn();
+  if (on.length === 0) return;
+  const login = startWithWindowsState();
+  store.set('startWithWindowsHinted', true);
+  if (login.on) return;
+  sendWhenReady('background-hint', { services: on.map(h => h.title), available: login.available });
+}
+
+/** Hide the window to the tray. stay: keep running when a tracked game ends (host services, --background). */
+function hideToTray({ stay = false, notice = true } = {}) {
+  hiddenToTray = true;
+  if (stay) stayInTray = true;
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+  showTray().then(() => {
+    if (!notice || !tray || store.get('trayNoticeShown') === true) return;
+    store.set('trayNoticeShown', true);
+    tray.displayBalloon({
+      iconType: 'info',
+      title: 'Game Library Manager is still running',
+      content: 'It keeps running here in the tray. Click its icon to open it, or right-click it to quit.',
+    });
+  }).catch(err => console.error('Tray failed:', err));
+}
+
+// -----------------------------------------------------------------
+// Tray (while the window is hidden: a game is tracked, a host service is on, or a --background start)
+// -----------------------------------------------------------------
+
+let trayTimer = null;
+let trayRefreshing = false;
+let trayRefreshedAt = 0;
 
 async function showTray() {
   if (!tray) {
@@ -1733,25 +1864,79 @@ async function showTray() {
     if (tray || !hiddenToTray) return; // reopened meanwhile
     tray = new Tray(icon);
     tray.on('click', showMainWindow);
+    // Keep the status fresh: when the pointer is over the icon (before a right-click), and now and then.
+    tray.on('mouse-move', () => { if (Date.now() - trayRefreshedAt > 1000) refreshTray(); });
+    trayTimer = setInterval(refreshTray, 15000);
+  }
+  await refreshTray();
+}
+
+/** "Game Streaming: waiting for devices" from a host extension's own state (its 'state' handler). */
+function describeHost(h, s) {
+  if (!s || typeof s !== 'object') return 'starting';
+  if (s.streaming && s.streaming.title) {
+    return `streaming ${s.streaming.title}${s.streaming.to ? ` to ${s.streaming.to}` : ''}`;
+  }
+  if (h.id === 'phone-streaming') {
+    if (s.error) return 'not reachable, open the app to see why';
+    if (!s.running) return 'starting';
+    const online = (Array.isArray(s.devices) ? s.devices : []).filter(d => d && d.online).map(d => d.name);
+    return online.length ? `${online.join(', ')} connected` : 'waiting for phones';
+  }
+  const hosting = s.hosting || {};
+  if (hosting.error) return 'not reachable, open the app to see why';
+  if (!hosting.listening) return 'starting';
+  const connected = (Array.isArray(s.clients) ? s.clients : []).filter(c => c && c.connected).map(c => c.name);
+  return connected.length ? `${connected.join(', ')} connected` : 'waiting for devices';
+}
+
+async function trayStatusLines() {
+  const lines = [];
+  for (const h of hostServicesOn()) {
+    let text;
+    try {
+      text = describeHost(h, await extensions.invoke(h.id, 'state', []));
+    } catch {
+      text = 'starting'; // extension not running (yet)
+    }
+    lines.push(`${h.title}: ${text}`);
+  }
+  if (playtime && (playtime.isTracking() || !stayInTray)) {
+    const names = playtime.playingIds().map(id => (gamesById.get(id) || { name: path.basename(id) }).name);
+    lines.push(names.length > 0 ? `Tracking play time: ${names.join(', ')}` : 'Waiting for the game to start');
+  }
+  return lines;
+}
+
+async function refreshTray() {
+  if (!tray || trayRefreshing) return;
+  trayRefreshing = true;
+  trayRefreshedAt = Date.now();
+  try {
+    const lines = (await trayStatusLines()).map(line => (line.length > 80 ? `${line.slice(0, 79)}…` : line));
+    if (!tray) return;
+    const tracking = playtime && playtime.isTracking();
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Open Game Library', click: showMainWindow },
+      ...(lines.length ? [{ type: 'separator' }, ...lines.map(label => ({ label, enabled: false }))] : []),
       { type: 'separator' },
-      { label: 'Stop tracking and quit', click: () => { quitting = true; app.quit(); } },
+      { label: tracking ? 'Stop tracking and quit' : 'Quit', click: () => { quitting = true; app.quit(); } },
     ]));
+    tray.setToolTip(['Game Library Manager', ...lines].join('\n').slice(0, 127)); // Windows tooltip limit
+  } catch (err) {
+    console.error('Tray update failed:', err);
+  } finally {
+    trayRefreshing = false;
   }
-  updateTrayTooltip();
 }
 
 function updateTrayTooltip() {
-  if (!tray) return;
-  const names = playtime.playingIds().map(id => (gamesById.get(id) || { name: path.basename(id) }).name);
-  const text = names.length > 0
-    ? `Game Library Manager - tracking play time: ${names.join(', ')}`
-    : 'Game Library Manager - waiting for the game to start';
-  tray.setToolTip(text.slice(0, 127)); // Windows tooltip limit
+  refreshTray();
 }
 
 function hideTray() {
+  clearInterval(trayTimer);
+  trayTimer = null;
   if (tray) {
     tray.destroy();
     tray = null;
@@ -1808,7 +1993,7 @@ function notifyPlayingChanged() {
 /** Called whenever play time changes: quit once nothing is left to track from the tray. */
 function onTrackingChanged() {
   updateTrayTooltip();
-  if (hiddenToTray && !playtime.isTracking() && afterExitRunning === 0) {
+  if (hiddenToTray && !stayInTray && !playtime.isTracking() && afterExitRunning === 0) {
     quitting = true;
     app.quit();
   }
@@ -2260,6 +2445,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on('second-instance', (event, argv) => {
     const gameId = launchArgFrom(argv);
+    if (!gameId && argv.includes(BACKGROUND_ARG)) return; // already running: nothing to show
     if (gameId) {
       launchFromShortcut(gameId).catch(err => console.error('Shortcut launch failed:', err));
     } else {
@@ -2277,6 +2463,7 @@ if (!app.requestSingleInstanceLock()) {
     }, {}, (ended) => afterExit(ended));
     registerIPCHandlers();
     registerAccentHandlers();
+    registerBackgroundHandlers();
     updater.setup({
       store,
       ipcMain,
@@ -2287,9 +2474,16 @@ if (!app.requestSingleInstanceLock()) {
     createExtensionHost();
     adoptInstallerAccent();
     const gameId = launchArgFrom(process.argv);
-    createWindow({ minimized: Boolean(gameId) });
+    // Started with Windows (--background): in the tray, no window and no focus.
+    const background = !gameId && process.argv.includes(BACKGROUND_ARG);
+    createWindow({ minimized: Boolean(gameId), hidden: background });
     applyAccentIcon();
+    if (background) hideToTray({ stay: true, notice: false });
     if (gameId) launchFromShortcut(gameId).catch(err => console.error('Shortcut launch failed:', err));
+    extensionsStarted.then(() => {
+      suggestStartWithWindows();
+      setTimeout(refreshTray, 1500); // the host services are listening by now
+    }).catch(() => {});
   });
 }
 

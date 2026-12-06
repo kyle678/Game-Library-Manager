@@ -89,6 +89,14 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('update-state', listener);
     return () => ipcRenderer.removeListener('update-state', listener);
   },
+  // Start with Windows and closing to the tray (src/main.js)
+  backgroundGet: () => ipcRenderer.invoke('background-get'),
+  backgroundSet: (patch) => ipcRenderer.invoke('background-set', patch),
+  onBackgroundHint: (callback) => {
+    const listener = (event, payload) => callback(payload);
+    ipcRenderer.on('background-hint', listener);
+    return () => ipcRenderer.removeListener('background-hint', listener);
+  },
   listsGet: () => ipcRenderer.invoke('lists-get'),
   listsSave: (lists) => ipcRenderer.invoke('lists-save', lists),
   exportLibrary: (uiSettings) => ipcRenderer.invoke('library-export', uiSettings),

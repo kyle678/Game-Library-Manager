@@ -1397,6 +1397,9 @@ body {
 
 .update-banner[hidden] { display: none; }
 
+/* The Start with Windows suggestion sits above the update banner when both show. */
+#updateBanner:not([hidden]) ~ #backgroundBanner { bottom: 80px; }
+
 .update-banner-close {
   background: none;
   border: none;

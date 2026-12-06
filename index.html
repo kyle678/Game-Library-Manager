@@ -158,6 +158,20 @@
             </div>
             <p class="setting-hint">Saved as soon as you change them.</p>
 
+            <div class="setting-group">
+              <label>Running in the Background</label>
+              <label class="toggle-row">
+                <input type="checkbox" id="startWithWindows">
+                <span>Start with Windows</span>
+              </label>
+              <p class="setting-hint" id="startWithWindowsHint"></p>
+              <label class="toggle-row">
+                <input type="checkbox" id="closeToTray">
+                <span>Closing the window keeps the app in the tray</span>
+              </label>
+              <p class="setting-hint" id="closeToTrayHint"></p>
+            </div>
+
             <div class="setting-group update-group">
               <label>Updates</label>
               <div class="update-status-row">
@@ -240,6 +254,12 @@
     <span id="updateBannerText"></span>
     <button type="button" class="primary-btn" id="updateBannerInstall">Restart and update</button>
     <button type="button" class="update-banner-close" id="updateBannerClose" aria-label="Later" title="Later">×</button>
+  </div>
+
+  <div class="update-banner" id="backgroundBanner" role="status" hidden>
+    <span id="backgroundBannerText"></span>
+    <button type="button" class="primary-btn" id="backgroundBannerOn">Turn on</button>
+    <button type="button" class="update-banner-close" id="backgroundBannerClose" aria-label="Not now" title="Not now">×</button>
   </div>
 
   <script src="contributions.js"></script>

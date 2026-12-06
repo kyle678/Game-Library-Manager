@@ -153,6 +153,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   setupSettingsPages();
   setupUpdates();
+  setupBackground();
   document.getElementById('addFolderBtn').addEventListener('click', addFolder);
   document.getElementById('exportLibraryBtn').addEventListener('click', exportLibrary);
   document.getElementById('importLibraryBtn').addEventListener('click', importLibrary);
@@ -598,6 +599,70 @@ function setupUpdates() {
   document.getElementById('updateTokenClear').addEventListener('click', () => saveUpdateToken(''));
 }
 
+// ===================================
+// Running in the background (Settings → General, and a one-off suggestion)
+// ===================================
+
+function renderBackgroundState(s) {
+  const login = s.startWithWindows;
+  const startBox = document.getElementById('startWithWindows');
+  startBox.checked = login.on;
+  startBox.disabled = !login.available;
+  let startHint = 'Starts in the tray when you sign in to Windows, without opening the window, so other devices can reach this PC.';
+  if (!login.available) startHint = login.reason;
+  else if (login.blocked) startHint = 'Windows has this turned off in Task Manager → Startup apps. Turn it on there for it to start.';
+  document.getElementById('startWithWindowsHint').textContent = startHint;
+
+  document.getElementById('closeToTray').checked = s.closeToTray;
+  const services = s.hostServices.join(', ');
+  let trayHint = 'The app keeps running in the tray (its icon by the clock). Quit from there. While a game is tracked it always does.';
+  if (!s.closeToTrayChosen) {
+    trayHint += services ? ` On because ${services} is on.` : ' On by default while Game Streaming, Remote Desktop or Phone Streaming hosting is on.';
+  }
+  document.getElementById('closeToTrayHint').textContent = trayHint;
+}
+
+function loadBackgroundState() {
+  window.api.backgroundGet().then(renderBackgroundState).catch(err => console.error('Background settings failed:', err));
+}
+
+async function setBackground(patch) {
+  try {
+    renderBackgroundState(await window.api.backgroundSet(patch));
+    return true;
+  } catch (err) {
+    showNotification(String(err.message || err).replace(/^Error invoking remote method[^:]*: (Error: )?/, ''), 'error');
+    loadBackgroundState();
+    return false;
+  }
+}
+
+function setupBackground() {
+  document.getElementById('startWithWindows').addEventListener('change', e => setBackground({ startWithWindows: e.target.checked }));
+  document.getElementById('closeToTray').addEventListener('change', e => setBackground({ closeToTray: e.target.checked }));
+
+  // Shown once, when a host service is (or turns) on: a hint, never in the way.
+  const banner = document.getElementById('backgroundBanner');
+  let hintAvailable = false;
+  window.api.onBackgroundHint((hint) => {
+    hintAvailable = hint.available;
+    document.getElementById('backgroundBannerText').textContent = 'Turn on Start with Windows so other devices can always reach this PC.';
+    document.getElementById('backgroundBannerOn').textContent = hint.available ? 'Turn on' : 'Settings';
+    banner.hidden = false;
+  });
+  document.getElementById('backgroundBannerOn').addEventListener('click', async () => {
+    banner.hidden = true;
+    if (!hintAvailable) {
+      openSettings('general');
+      return;
+    }
+    if (await setBackground({ startWithWindows: true })) {
+      showNotification('Game Library Manager will start with Windows, in the tray', 'success');
+    }
+  });
+  document.getElementById('backgroundBannerClose').addEventListener('click', () => { banner.hidden = true; });
+}
+
 function openSettings(page = settingsPage) {
   showSettingsPage(page);
   const settings = readJSON('gameLibrarySettings', {});
@@ -606,6 +671,7 @@ function openSettings(page = settingsPage) {
   renderFolderList();
   loadAccentSwatches();
   loadSaveBackupDir();
+  loadBackgroundState();
   settingsOverlay.style.display = 'flex';
   extensionsOnSettingsOpen();
 }

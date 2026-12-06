@@ -88,6 +88,7 @@ function createLink(o) {
   let streamWindow = null; // client side: the stream being watched
   let stateTimer = null;
   const waking = new Map(); // client side: host deviceId -> promise of wakeHost()
+  let resumeTimer = null;
 
   // ---------- storage ----------
 
@@ -492,11 +493,36 @@ function createLink(o) {
       hostStatus = { listening: true, port: s.port, error: null };
       pushState();
     });
+    startResponder();
+  }
+
+  function startResponder() {
+    if (responder) responder.close();
     responder = network.startResponder({
       port: discoveryPort,
-      getInfo: () => ({ deviceId: identity().deviceId, name: deviceName(), port: s.port }),
+      getInfo: () => ({ deviceId: identity().deviceId, name: deviceName(), port: settings().port }),
       onError: err => active && ctx.log.warn('Discovery responder stopped:', err.message),
     });
+  }
+
+  /**
+   * The PC woke from sleep. The listening socket normally survives; start
+   * hosting again if it didn't, and always answer discovery afresh (its
+   * socket can die with the network while asleep, and stops for good on an error).
+   */
+  function onResume() {
+    clearTimeout(resumeTimer);
+    resumeTimer = setTimeout(() => { // let the network come back first
+      resumeTimer = null;
+      if (!active || !settings().hosting) return;
+      if (!server || !hostStatus.listening) {
+        ctx.log.info('Starting hosting again after sleep');
+        startHosting();
+        return;
+      }
+      startResponder();
+      pushState();
+    }, 3000);
   }
 
   function revokeClient(deviceId) {
@@ -839,9 +865,12 @@ function createLink(o) {
       return state();
     });
     startHosting();
+    require('electron').powerMonitor.on('resume', onResume);
   }
 
   function deactivate() {
+    require('electron').powerMonitor.removeListener('resume', onResume);
+    clearTimeout(resumeTimer);
     if (streamWindow) streamWindow.close();
     disconnectAll(true);
     stopHosting();

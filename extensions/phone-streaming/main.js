@@ -544,6 +544,18 @@ function stopServing() {
   pushState();
 }
 
+/** The PC woke from sleep: serve again if the server is gone, and check the network (its address may have changed). */
+let resumeTimer = null;
+function onResume() {
+  clearTimeout(resumeTimer);
+  resumeTimer = setTimeout(() => { // let the network come back first
+    resumeTimer = null;
+    if (!ctx || !settings().enabled) return;
+    if (server) checkNetwork();
+    else startServing();
+  }, 3000);
+}
+
 /** A new network address (another Wi-Fi, DHCP): a certificate that names it. */
 function checkNetwork() {
   if (!server) return;
@@ -616,10 +628,13 @@ function activate(context) {
   ctx.on('playing-changed', libraryChanged);
 
   if (settings().enabled) startServing();
+  require('electron').powerMonitor.on('resume', onResume);
 }
 
 function deactivate() {
   if (!ctx) return;
+  require('electron').powerMonitor.removeListener('resume', onResume);
+  clearTimeout(resumeTimer);
   stopServing();
   streaming = null;
   ctx = null;
