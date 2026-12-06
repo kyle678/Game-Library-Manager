@@ -9,6 +9,19 @@
  * Processes running as administrator are seen too. If something in the folder
  * runs only briefly (a launcher stub), we keep waiting for the real game.
  *
+ * A game started by a custom command (an emulator such as yuzu, or any program
+ * outside the game's folder) is also seen running while that program is. The
+ * launch passes the program's path (`programs`, matched exactly: not its
+ * folder, which could be shared, such as System32) and the id of the process
+ * it spawned (`pids`). The first poll that sees that process learns the path
+ * it really runs from, which can differ from the one started (Windows app
+ * aliases: System32\notepad.exe runs as WindowsApps\...\Notepad.exe), and
+ * matches that path from then on; a process id is only trusted together with
+ * its path, so a reused id doesn't count. Children of the program that live
+ * in its folder aren't followed (Windows has no cheap way to list them here);
+ * emulators run as one process, and the exact path also covers a program that
+ * restarts itself.
+ *
  * Active sessions are checkpointed to the store on every poll, so if the app is
  * closed (or crashes) mid-game the session is resumed or finalized on next start.
  */
@@ -25,19 +38,46 @@ function normalizeDir(dir) {
   return path.resolve(dir).toLowerCase().replace(/[\\/]+$/, '') + path.sep;
 }
 
+/** Program paths as compared with running processes: full, lower-case. */
+function normalizePrograms(list) {
+  return Array.isArray(list)
+    ? [...new Set(list.filter(p => typeof p === 'string' && p).map(p => path.resolve(p).toLowerCase()))]
+    : [];
+}
+
+/** Process ids to watch: [{ pid, path }] (path: lower-case once learned, else null). */
+function normalizePids(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map(p => (typeof p === 'number' ? { pid: p, path: null } : p))
+    .filter(p => p && Number.isInteger(p.pid) && p.pid > 0)
+    .map(p => ({ pid: p.pid, path: typeof p.path === 'string' && p.path ? p.path.toLowerCase() : null }))
+    .slice(0, 8);
+}
+
+/** What a launch started (launchGame's { launchWith, launched }), kept as plain JSON. */
+function cleanLaunch(launch) {
+  if (!launch || typeof launch !== 'object') return null;
+  try {
+    return JSON.parse(JSON.stringify(launch));
+  } catch {
+    return null;
+  }
+}
+
 // Get-Process can't read the path of a process running as administrator
 // (common for games: Windows' "Run as administrator" compatibility setting,
 // or a launcher that elevates), so those games would never be seen. Process
 // paths are read with QueryFullProcessImageName instead, which only needs
 // PROCESS_QUERY_LIMITED_INFORMATION and works on our own elevated processes.
 // The helper is compiled once and cached in the temp folder; bump the version
-// in the file name when the source changes.
+// in the file name when the source changes. Each line is "<pid><TAB><path>".
 const PROC_PATHS_CS = `
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
-public static class GlmProcPaths {
+public static class GlmProcList {
   [DllImport("kernel32.dll", SetLastError = true)]
   static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -52,13 +92,13 @@ public static class GlmProcPaths {
       try {
         var name = new StringBuilder(1024);
         uint size = (uint)name.Capacity;
-        if (QueryFullProcessImageName(h, 0, name, ref size)) sb.AppendLine(name.ToString());
+        if (QueryFullProcessImageName(h, 0, name, ref size)) sb.Append(p.Id).Append('\\t').AppendLine(name.ToString());
       } finally { CloseHandle(h); }
     }
     return sb.ToString();
   }
 }`;
-const PROC_PATHS_DLL = path.join(os.tmpdir(), 'game-library-manager-procpaths-v1.dll');
+const PROC_PATHS_DLL = path.join(os.tmpdir(), 'game-library-manager-procpaths-v2.dll');
 const PROC_PATHS_PS = `
 $ErrorActionPreference = 'Stop'
 try {
@@ -71,15 +111,15 @@ ${PROC_PATHS_CS}
     try { Move-Item -LiteralPath $tmp -Destination $dll -Force } catch { $dll = $tmp }
   }
   Add-Type -LiteralPath $dll
-  [GlmProcPaths]::List()
+  [GlmProcList]::List()
 } catch {
   # Fall back to what Get-Process can see (misses elevated processes).
-  (Get-Process).Path
+  Get-Process | Where-Object { $_.Path } | ForEach-Object { [string]$_.Id + [char]9 + $_.Path }
 }
 `;
 
-/** Full paths of all running processes we can see (lower-cased). */
-function listProcessPaths() {
+/** Running processes we can see: [{ pid, path }] (path lower-cased), or null when they can't be listed. */
+function listProcesses() {
   return new Promise((resolve) => {
     execFile('powershell.exe',
       ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(PROC_PATHS_PS, 'utf16le').toString('base64')],
@@ -90,9 +130,23 @@ function listProcessPaths() {
           resolve(null);
           return;
         }
-        resolve(stdout.split(/\r?\n/).map(s => s.trim().toLowerCase()).filter(Boolean));
+        const list = [];
+        for (const line of stdout.split(/\r?\n/)) {
+          const tab = line.indexOf('\t');
+          if (tab < 1) continue;
+          const pid = Number(line.slice(0, tab));
+          const p = line.slice(tab + 1).trim().toLowerCase();
+          if (Number.isInteger(pid) && p) list.push({ pid, path: p });
+        }
+        resolve(list);
       });
   });
+}
+
+/** Full paths of all running processes we can see (lower-cased). */
+async function listProcessPaths() {
+  const list = await listProcesses();
+  return list ? list.map(p => p.path) : null;
 }
 
 class PlaytimeTracker {
@@ -101,7 +155,8 @@ class PlaytimeTracker {
    * @param {(update: object) => void} onUpdate called with a game's stats whenever they change
    * @param {object} [timing] overrides for POLL_MS etc. (used by tests)
    * @param {(ended: object) => void} [onEnded] called once a tracked launch is over:
-   *   { id, outcome: 'played' | 'short' | 'not-started', session: { start, end, durationMs } | null, appWasClosed }.
+   *   { id, outcome: 'played' | 'short' | 'not-started', session: { start, end, durationMs } | null, appWasClosed, launch }.
+   *   launch: what track() was given as options.launch (null if none).
    *   'played' sessions were added to the play time; 'short' ones were too short to count.
    *   appWasClosed: the game was last seen in an earlier run of the app (it exited while the app was closed).
    */
@@ -112,7 +167,7 @@ class PlaytimeTracker {
     this.pollMs = timing.pollMs || POLL_MS;
     this.startTimeoutMs = timing.startTimeoutMs || START_TIMEOUT_MS;
     this.minSessionMs = timing.minSessionMs ?? MIN_SESSION_MS;
-    this.sessions = new Map(); // gameId -> { dir, launchedAt, start, lastSeen, misses, resumed }
+    this.sessions = new Map(); // gameId -> { dir, programs, pids, launch, launchedAt, start, lastSeen, misses, resumed }
     this.timer = null;
     this.polling = false;
 
@@ -121,7 +176,8 @@ class PlaytimeTracker {
     for (const [gameId, s] of Object.entries(saved)) {
       if (!s || typeof s.dir !== 'string' || typeof s.start !== 'number') continue;
       this.sessions.set(gameId, {
-        dir: s.dir, launchedAt: s.start, start: s.start, lastSeen: s.lastSeen || s.start, misses: MISSES_TO_END - 1,
+        dir: s.dir, programs: normalizePrograms(s.programs), pids: normalizePids(s.pids), launch: cleanLaunch(s.launch),
+        launchedAt: s.start, start: s.start, lastSeen: s.lastSeen || s.start, misses: MISSES_TO_END - 1,
         resumed: true, // cleared the first time the game is seen running in this run
       });
     }
@@ -140,12 +196,20 @@ class PlaytimeTracker {
     };
   }
 
-  /** Call after a successful launch. */
-  track(game) {
+  /**
+   * Call after a successful launch.
+   * options.programs: full paths of programs outside the game's folder that also
+   * count as the game running (a custom command's program).
+   * options.pids: ids of the processes the launch started (a custom command's),
+   * which count as the game running, and whose real paths are learned.
+   * options.launch: what was started, handed back in onEnded.
+   */
+  track(game, { programs = [], pids = [], launch = null } = {}) {
     const existing = this.sessions.get(game.id);
     if (existing && existing.start) return; // already being played; keep that session
     this.sessions.set(game.id, {
-      dir: normalizeDir(game.path), launchedAt: Date.now(), start: null, lastSeen: null, misses: 0, resumed: false,
+      dir: normalizeDir(game.path), programs: normalizePrograms(programs), pids: normalizePids(pids), launch: cleanLaunch(launch),
+      launchedAt: Date.now(), start: null, lastSeen: null, misses: 0, resumed: false,
     });
     this._schedule(Math.min(5000, this.pollMs)); // first check soon so "Playing" shows quickly
   }
@@ -164,7 +228,7 @@ class PlaytimeTracker {
   checkpoint() {
     const active = {};
     for (const [gameId, s] of this.sessions) {
-      if (s.start) active[gameId] = { dir: s.dir, start: s.start, lastSeen: s.lastSeen };
+      if (s.start) active[gameId] = { dir: s.dir, programs: s.programs, pids: s.pids, launch: s.launch, start: s.start, lastSeen: s.lastSeen };
     }
     this.store.set('playtimeActive', active);
   }
@@ -184,11 +248,13 @@ class PlaytimeTracker {
     if (this.polling) return;
     this.polling = true;
     try {
-      const paths = await listProcessPaths();
+      const processes = await listProcesses();
       const now = Date.now();
-      if (paths) {
+      if (processes) {
+        const byPid = new Map(processes.map(p => [p.pid, p.path]));
         for (const [gameId, s] of [...this.sessions]) {
-          const running = paths.some(p => p.startsWith(s.dir));
+          const startedRunning = this._learnPids(s, byPid);
+          const running = startedRunning || processes.some(p => p.path.startsWith(s.dir) || s.programs.includes(p.path));
           if (running) {
             const wasIdle = !s.start;
             if (wasIdle) s.start = now;
@@ -203,8 +269,8 @@ class PlaytimeTracker {
             console.log(`Play time: ${gameId} never started, not tracking`);
             // It may have run briefly before: then it did start, just not for long enough to count.
             this._ended(s.briefRun
-              ? { id: gameId, outcome: 'short', session: s.briefRun, appWasClosed: false }
-              : { id: gameId, outcome: 'not-started', session: null, appWasClosed: false });
+              ? { id: gameId, outcome: 'short', session: s.briefRun, appWasClosed: false, launch: s.launch }
+              : { id: gameId, outcome: 'not-started', session: null, appWasClosed: false, launch: s.launch });
             this.onUpdate({ id: gameId, ...this.stats(gameId) });
           }
         }
@@ -214,6 +280,29 @@ class PlaytimeTracker {
       this.polling = false;
       if (this.sessions.size > 0) this._schedule();
     }
+  }
+
+  /**
+   * Checks the processes a launch started: the first time one is seen, its real
+   * path is remembered (and added to the programs that count). An id whose
+   * process now has another path was reused by Windows and is dropped.
+   * Returns true when one of them is running.
+   */
+  _learnPids(s, byPid) {
+    let running = false;
+    s.pids = s.pids.filter((entry) => {
+      const current = byPid.get(entry.pid);
+      if (!current) return entry.path === null; // not seen yet (or gone before the first look): keep waiting
+      if (entry.path === null) {
+        entry.path = current;
+        if (!s.programs.includes(current)) s.programs.push(current);
+      } else if (entry.path !== current) {
+        return false;
+      }
+      running = true;
+      return true;
+    });
+    return running;
   }
 
   _finish(gameId, s) {
@@ -247,6 +336,7 @@ class PlaytimeTracker {
       outcome: duration >= this.minSessionMs ? 'played' : 'short',
       session: { start: s.start, end: s.lastSeen, durationMs: duration },
       appWasClosed: Boolean(s.resumed),
+      launch: s.launch,
     });
     this.onUpdate({ id: gameId, ...this.stats(gameId) });
   }
@@ -263,3 +353,4 @@ class PlaytimeTracker {
 module.exports = PlaytimeTracker;
 module.exports.normalizeDir = normalizeDir;
 module.exports.listProcessPaths = listProcessPaths;
+module.exports.listProcesses = listProcesses;

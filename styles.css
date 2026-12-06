@@ -2585,3 +2585,209 @@ body {
   white-space: nowrap;
   font-weight: 600;
 }
+
+/* ===================================
+   Custom launch command and launch arguments (game panel, Launch options)
+   =================================== */
+
+.exe-args-tag {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-family: Consolas, 'Cascadia Mono', monospace;
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Badges and buttons on a launch option keep to one line; the text shrinks instead. */
+.exe-item .exe-default-badge,
+.exe-item .exe-set-default {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.custom-command-item {
+  flex-wrap: wrap;
+  row-gap: 6px;
+  border-left: 3px solid var(--accent);
+}
+
+.custom-command-text {
+  /* The whole first line (after the play mark); the badge and Edit wrap below it, on the right. */
+  flex: 1 1 calc(100% - 24px);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.custom-command-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+
+.custom-command-text code {
+  max-width: 100%;
+  font-family: Consolas, 'Cascadia Mono', monospace;
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.custom-command-program {
+  min-width: 0;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.custom-command-tag,
+.launch-custom-tag {
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  background: rgba(255, 255, 255, 0.12);
+  color: inherit;
+}
+
+.custom-command-tag {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.exe-item .exe-set-default.always {
+  margin-left: 0;
+  opacity: 1;
+}
+
+.exe-item .exe-default-badge + .exe-set-default.always,
+.exe-item .exe-set-default + .exe-set-default.always {
+  margin-left: 6px;
+}
+
+.exe-add-custom {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px 12px;
+  border: 1px dashed var(--border-color);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.exe-add-custom:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.launch-command-form,
+.launch-args-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.launch-command-form {
+  padding: 12px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--accent);
+}
+
+.lcf-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.launch-command-form label,
+.launch-args-row label {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.lcf-optional {
+  color: var(--text-muted);
+}
+
+.lcf-row {
+  display: flex;
+  gap: 6px;
+}
+
+.lcf-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  font-family: Consolas, 'Cascadia Mono', monospace;
+  font-size: 12px;
+  outline: none;
+}
+
+.lcf-input:focus {
+  border-color: var(--accent);
+}
+
+.lcf-placeholders {
+  list-style: none;
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+
+.lcf-placeholders code,
+.lcf-preview {
+  font-family: Consolas, 'Cascadia Mono', monospace;
+  color: var(--text-secondary);
+}
+
+.lcf-preview {
+  display: block;
+  padding: 7px 10px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
+
+.lcf-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.action-btn.lcf-save {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.action-btn.lcf-save:hover {
+  filter: brightness(1.1);
+}
+
+.action-btn.lcf-remove {
+  margin-left: auto;
+  color: var(--accent-red);
+}

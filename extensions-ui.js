@@ -328,9 +328,16 @@ window.addEventListener('keydown', (e) => {
 
 /** A copy of a game for extensions, so they can't change the app's own objects by accident. */
 function glmGameView(game) {
-  return game
-    ? Object.freeze({ ...game, displayName: displayName(game), favorite: favorites.has(game.id), hidden: hiddenGames.has(game.id) })
-    : null;
+  if (!game) return null;
+  // Like ctx.games in the main process: the launchCommand summary, not the custom command or arguments.
+  const { customCommand, launchArgs, ...rest } = game;
+  return Object.freeze({
+    ...rest,
+    launchCommand: game.launchCommand ? Object.freeze({ ...game.launchCommand }) : null,
+    displayName: displayName(game),
+    favorite: favorites.has(game.id),
+    hidden: hiddenGames.has(game.id),
+  });
 }
 
 // Sort, filter and badge callbacks run for every game, often several times in

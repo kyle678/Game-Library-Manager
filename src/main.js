@@ -9,6 +9,7 @@ const { resolveGamesDir } = require('./game-scanner');
 const { STEAM_GENRES } = require('./steam-appinfo');
 const PlaytimeTracker = require('./playtime-tracker');
 const backup = require('./library-backup');
+const launchCommand = require('./launch-command');
 const saveLocator = require('./save-locator');
 const accent = require('./accent-icon');
 const { ExtensionHost } = require('./extensions/host');
@@ -252,9 +253,8 @@ async function scanAllFolders() {
     if (game.folderSize === null && saved) game.folderSize = saved.size;
   }
 
-  const launchTargets = store.get('launchTargets', {});
   for (const game of games) {
-    game.launchTarget = resolveLaunchTarget(game, launchTargets);
+    refreshLaunchInfo(game);
     game.playtime = playtime.stats(game.id);
   }
 
@@ -387,7 +387,7 @@ function forgetGame(id) {
       store.set(key, all);
     }
   };
-  for (const key of ['knownGames', 'playtime', 'gamesMetadata', 'launchTargets', 'saveFolders', 'folderSizes']) dropKey(key);
+  for (const key of ['knownGames', 'playtime', 'gamesMetadata', 'launchTargets', 'customCommands', 'launchArgs', 'saveFolders', 'folderSizes']) dropKey(key);
   const covers = store.get('customCovers', {});
   if (covers[id]) {
     fs.rmSync(path.join(coversDir(), covers[id]), { force: true });
@@ -461,12 +461,17 @@ async function computeMissingSizes(generation) {
 
 // Launch target meaning "start through Steam" rather than an executable path
 const STEAM_TARGET = 'steam';
+// Launch target meaning "the game's custom command" (store key 'customCommands')
+const CUSTOM_TARGET = 'custom';
 
-/**
- * What the main Launch button starts: the last target launched successfully,
- * if it is still valid, else Steam for Steam games, else the best-ranked exe.
- */
-function resolveLaunchTarget(game, launchTargets = store.get('launchTargets', {})) {
+// Store keys, by game id:
+// 'launchTargets':  the game's own exe or 'steam' last chosen (kept while a custom command is in use,
+//                   so choosing the exe or Steam again goes back to it)
+// 'customCommands': { program, args, startIn, active } — active: it is the Launch button's target
+// 'launchArgs':     { <exe path or 'steam'>: arguments text } for the game's own targets
+
+/** The game's own exe or Steam that the Launch button starts when no custom command is active. */
+function resolveOwnTarget(game, launchTargets = store.get('launchTargets', {})) {
   const saved = launchTargets[game.id];
   if (saved === STEAM_TARGET && game.appid) return STEAM_TARGET;
   if (saved && game.executables.includes(saved) && fs.existsSync(saved)) return saved;
@@ -474,11 +479,93 @@ function resolveLaunchTarget(game, launchTargets = store.get('launchTargets', {}
   return game.executables[0] || null;
 }
 
+function customCommandFor(gameId) {
+  const entry = store.get('customCommands', {})[gameId];
+  return entry && typeof entry === 'object' && typeof entry.program === 'string' ? entry : null;
+}
+
+/**
+ * What the main Launch button starts: the game's custom command when it's the
+ * chosen target, else the last own target launched successfully, if it is still
+ * valid, else Steam for Steam games, else the best-ranked exe.
+ */
+function resolveLaunchTarget(game, launchTargets = store.get('launchTargets', {})) {
+  const custom = customCommandFor(game.id);
+  if (custom && custom.active) return CUSTOM_TARGET;
+  return resolveOwnTarget(game, launchTargets);
+}
+
 function rememberLaunchTarget(game, target) {
-  const launchTargets = store.get('launchTargets', {});
-  launchTargets[game.id] = target;
-  store.set('launchTargets', launchTargets);
-  game.launchTarget = target;
+  const commands = store.get('customCommands', {});
+  if (target === CUSTOM_TARGET) {
+    if (!commands[game.id]) return;
+    commands[game.id] = { ...commands[game.id], active: true };
+  } else {
+    const launchTargets = store.get('launchTargets', {});
+    launchTargets[game.id] = target;
+    store.set('launchTargets', launchTargets);
+    // Choosing the game's own exe or Steam switches away from the custom command, which is kept.
+    if (commands[game.id] && commands[game.id].active) commands[game.id] = { ...commands[game.id], active: false };
+  }
+  store.set('customCommands', commands);
+  refreshLaunchInfo(game);
+}
+
+/** Arguments text saved for one of the game's own targets (an exe path or 'steam'). */
+function launchArgsFor(gameId, target) {
+  const all = store.get('launchArgs', {})[gameId];
+  const text = all && typeof all === 'object' ? all[target] : '';
+  return typeof text === 'string' ? text : '';
+}
+
+/** Values of the placeholders in a game's commands and arguments. */
+function placeholderVars(game) {
+  const meta = store.get('gamesMetadata', {})[game.id] || {};
+  const own = resolveOwnTarget(game);
+  return {
+    folder: game.path,
+    name: (typeof meta.customName === 'string' && meta.customName) || game.name || '',
+    exe: own && own !== STEAM_TARGET ? own : (game.executables[0] || ''),
+  };
+}
+
+/**
+ * Sets the launch fields on a scanned game object:
+ * launchTarget ('steam', 'custom' or an exe path), launchCommand (read-only
+ * summary, also seen by extensions: { kind: 'exe' | 'steam' | 'custom', program, custom, hasArguments }),
+ * customCommand ({ program, args, startIn, active } or null) and launchArgs
+ * ({ target: text }); the last two are for the window only.
+ */
+function refreshLaunchInfo(game) {
+  game.launchTarget = resolveLaunchTarget(game);
+  const custom = customCommandFor(game.id);
+  game.customCommand = custom
+    ? { program: custom.program, args: custom.args || '', startIn: custom.startIn || '', active: Boolean(custom.active) }
+    : null;
+  const args = store.get('launchArgs', {})[game.id];
+  game.launchArgs = args && typeof args === 'object' ? { ...args } : {};
+  const target = game.launchTarget;
+  if (!target) game.launchCommand = null;
+  else if (target === CUSTOM_TARGET) game.launchCommand = { kind: 'custom', program: custom.program, custom: true, hasArguments: Boolean(custom.args) };
+  else if (target === STEAM_TARGET) game.launchCommand = { kind: 'steam', program: null, custom: false, hasArguments: Boolean(launchArgsFor(game.id, target)) };
+  else game.launchCommand = { kind: 'exe', program: target, custom: false, hasArguments: Boolean(launchArgsFor(game.id, target)) };
+  return game;
+}
+
+/** The launch fields the window keeps for a game (see refreshLaunchInfo). */
+function launchInfo(game) {
+  return {
+    launchTarget: game.launchTarget,
+    launchCommand: game.launchCommand,
+    customCommand: game.customCommand,
+    launchArgs: game.launchArgs,
+  };
+}
+
+/** The custom command of a game, resolved for starting: { program, argv, cwd, commandLine }. Throws with a message. */
+function resolveCustomCommand(game, command = customCommandFor(game.id)) {
+  if (!command) throw new Error('This game has no custom command');
+  return launchCommand.resolveCommand(command, placeholderVars(game));
 }
 
 // -----------------------------------------------------------------
@@ -814,13 +901,23 @@ function getKnownGame(gameId) {
  * (Windows' RunAsInvoker compatibility layer, inherited by what it starts)
  * and never fall back to the shell's prompt. For launches nobody at this PC
  * can approve, such as a stream.
+ *
+ * args: argv for the program (never parsed by a shell: spawn runs with
+ * shell: false and quotes each argument). cwd: the folder it starts in
+ * (default: its own folder).
  */
-function startDetached(file, { noElevation = false } = {}) {
+function startDetached(file, { noElevation = false, args = [], cwd = null } = {}) {
+  const workDir = cwd || path.dirname(file);
   return new Promise((resolve) => {
     let child;
     const fallback = async (err) => {
       if (noElevation) {
         resolve({ success: false, error: `It needs administrator approval on this PC (${err.message})` });
+        return;
+      }
+      if (args.length > 0) {
+        // shell.openPath can't pass arguments: let ShellExecute (which shows the UAC prompt) start it with them.
+        resolve(await shellExecuteWithArgs(file, args, workDir, err));
         return;
       }
       const shellError = await shell.openPath(file);
@@ -829,12 +926,12 @@ function startDetached(file, { noElevation = false } = {}) {
     };
 
     try {
-      const options = { cwd: path.dirname(file), detached: true, stdio: 'ignore', windowsHide: false };
+      const options = { cwd: workDir, detached: true, stdio: 'ignore', windowsHide: false, shell: false };
       if (noElevation) {
         const layers = String(process.env.__COMPAT_LAYER || '').split(/\s+/).filter(l => l && l !== 'RunAsInvoker');
         options.env = { ...process.env, __COMPAT_LAYER: [...layers, 'RunAsInvoker'].join(' ') };
       }
-      child = spawn(file, [], options);
+      child = spawn(file, args, options);
     } catch (err) {
       fallback(err);
       return;
@@ -846,8 +943,39 @@ function startDetached(file, { noElevation = false } = {}) {
     });
     child.once('spawn', () => {
       child.unref();
-      resolve({ success: true });
+      resolve({ success: true, pid: child.pid });
     });
+  });
+}
+
+/**
+ * Starts a program that needs elevation with arguments, through ShellExecute
+ * (PowerShell's Start-Process), which shows the UAC prompt as shell.openPath
+ * does. The program, the command line (quoted per argument, as spawn would)
+ * and the folder reach PowerShell as environment variables, never as script
+ * text, and no cmd.exe is involved.
+ */
+function shellExecuteWithArgs(file, args, cwd, spawnError) {
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '$p = @{ FilePath = $env:GLM_RUN_FILE; WorkingDirectory = $env:GLM_RUN_CWD }',
+    'if ($env:GLM_RUN_ARGS) { $p.ArgumentList = $env:GLM_RUN_ARGS }',
+    'Start-Process @p',
+  ].join('\n');
+  const env = {
+    ...process.env,
+    GLM_RUN_FILE: file,
+    GLM_RUN_CWD: cwd,
+    GLM_RUN_ARGS: args.map(launchCommand.quoteArgument).join(' '),
+  };
+  return new Promise((resolve) => {
+    execFile('powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { env, windowsHide: true, timeout: 5 * 60 * 1000 },
+      (err, stdout, stderr) => {
+        if (!err) resolve({ success: true });
+        else resolve({ success: false, error: (String(stderr || '').trim().split(/\r?\n/)[0]) || spawnError.message });
+      });
   });
 }
 
@@ -885,50 +1013,84 @@ function runScan() {
   return scanPromise;
 }
 
-/** Let extensions prepare for a launch (e.g. write driver settings for the exe) before it starts. */
-async function beforeLaunch(game, target) {
+/**
+ * Let extensions prepare for a launch (e.g. write driver settings for the exe) before it starts.
+ * launch: { launchWith, launched } (see launchGame).
+ */
+async function beforeLaunch(game, launch) {
   if (!extensions) return;
   await extensionsStarted;
   const withEdits = gamesForExtensions().find(g => g.id === game.id) || game;
-  await extensions.runBeforeLaunch({ ...withEdits, launchWith: target });
+  await extensions.runBeforeLaunch({ ...withEdits, ...launch });
 }
 
 /**
- * Launches a scanned game: the given exe, 'steam', or (by default) whatever was
- * launched last time. Starts play time tracking on success.
+ * Launches a scanned game: the given exe, 'steam', 'custom' (its custom
+ * command), or (by default) the Launch button's target. Starts play time
+ * tracking on success.
  * remember: false starts it without making it the Launch button's target
  * (an extension's alternative launch, such as a mod loader).
+ *
+ * Extensions are told what was started: launchWith is the program's path (the
+ * exe, or a custom command's program) or 'steam', and launched is
+ * { kind: 'exe' | 'steam' | 'custom', program, args, cwd } (args: the argv
+ * after placeholders; program and cwd are null for Steam).
  */
 async function launchGame(game, exePath = null, { noElevation = false, remember = true } = {}) {
   const target = exePath || resolveLaunchTarget(game);
   if (!target) return { success: false, error: 'No executable found for this game' };
 
   let result;
-  if (target === STEAM_TARGET) {
-    // Steam games go through Steam so DRM, overlays and launch options work.
-    if (!game.appid) return { success: false, error: 'This game is not from Steam' };
-    await beforeLaunch(game, target);
-    result = await openSteamUrl(`steam://rungameid/${game.appid}`);
+  let launch;
+  try {
+    if (target === CUSTOM_TARGET) {
+      const command = resolveCustomCommand(game);
+      launch = { launchWith: command.program, launched: { kind: 'custom', program: command.program, args: command.argv, cwd: command.cwd } };
+    } else if (target === STEAM_TARGET) {
+      // Steam games go through Steam so DRM, overlays and launch options work.
+      if (!game.appid || !/^\d+$/.test(String(game.appid))) return { success: false, error: 'This game is not from Steam' };
+      const argv = launchCommand.expandArguments(launchArgsFor(game.id, STEAM_TARGET), placeholderVars(game));
+      launch = { launchWith: STEAM_TARGET, launched: { kind: 'steam', program: null, args: argv, cwd: null } };
+    } else {
+      if (!game.executables.includes(target)) {
+        return { success: false, error: 'Unknown executable' };
+      }
+      if (!fs.existsSync(target)) {
+        return { success: false, error: `Executable not found: ${target}` };
+      }
+      const argv = launchCommand.expandArguments(launchArgsFor(game.id, target), placeholderVars(game));
+      launch = { launchWith: target, launched: { kind: 'exe', program: target, args: argv, cwd: path.dirname(target) } };
+    }
+  } catch (err) {
+    return { success: false, error: err.message, ...launchInfo(game) };
+  }
+
+  await beforeLaunch(game, launch);
+  const { launched } = launch;
+  if (launched.kind === 'steam') {
+    // steam://run/<appid>//<args>/ passes arguments on to the game (Steam asks the user to allow them);
+    // without arguments the usual rungameid.
+    const url = launched.args.length > 0
+      ? `steam://run/${game.appid}//${encodeURIComponent(launched.args.map(launchCommand.quoteArgument).join(' '))}/`
+      : `steam://rungameid/${game.appid}`;
+    result = await openSteamUrl(url);
   } else {
-    if (!game.executables.includes(target)) {
-      return { success: false, error: 'Unknown executable' };
-    }
-    if (!fs.existsSync(target)) {
-      return { success: false, error: `Executable not found: ${target}` };
-    }
-    await beforeLaunch(game, target);
-    result = await startDetached(target, { noElevation });
+    result = await startDetached(launched.program, { noElevation, args: launched.args, cwd: launched.cwd });
   }
 
   if (result.success) {
     if (remember) rememberLaunchTarget(game, target);
-    playtime.track(game);
-    if (extensions) extensions.emit('game-launched', { ...game, launchedWith: target });
+    // A custom command's program usually lives outside the game's folder (an emulator): watch it too.
+    // (and the process it started, whose real path can differ: app aliases such as notepad.exe).
+    const custom = launched.kind === 'custom';
+    playtime.track(game, { programs: custom ? [launched.program] : [], pids: custom && result.pid ? [result.pid] : [], launch });
+    if (extensions) extensions.emit('game-launched', { ...gameForExtensions(game), launchedWith: launch.launchWith, launched });
   } else {
     // Before-launch handlers ran; let extensions undo what they set up.
-    afterExit({ id: game.id, outcome: 'launch-failed', session: null, appWasClosed: false }, target);
+    afterExit({ id: game.id, outcome: 'launch-failed', session: null, appWasClosed: false, launch });
   }
-  return { ...result, launchTarget: game.launchTarget };
+  const { pid, ...reply } = result;
+  return { ...reply, ...launchInfo(game) };
 }
 
 /**
@@ -1020,7 +1182,9 @@ function registerIPCHandlers() {
   ipcMain.handle('set-launch-target', async (event, gameId, target) => {
     const game = getGame(gameId);
     if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
-    if (target === STEAM_TARGET) {
+    if (target === CUSTOM_TARGET) {
+      if (!customCommandFor(game.id)) return { success: false, error: 'This game has no custom command' };
+    } else if (target === STEAM_TARGET) {
       if (!game.appid) return { success: false, error: 'This game is not from Steam' };
     } else if (!game.executables.includes(target)) {
       return { success: false, error: 'Unknown executable' };
@@ -1028,7 +1192,85 @@ function registerIPCHandlers() {
       return { success: false, error: `Executable not found: ${target}` };
     }
     rememberLaunchTarget(game, target);
-    return { success: true, launchTarget: game.launchTarget };
+    return { success: true, ...launchInfo(game) };
+  });
+
+  // Custom launch command: { program, args, startIn }. Checked here (an existing .exe by full
+  // path, arguments that parse, a "Start in" folder that exists), saved, and made the
+  // Launch button's target. Extensions have no way to set one.
+  ipcMain.handle('save-launch-command', async (event, gameId, input) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    let command;
+    try {
+      command = launchCommand.validateCommand(input);
+      resolveCustomCommand(game, command); // placeholders have values, "Start in" exists
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+    const commands = store.get('customCommands', {});
+    commands[game.id] = { ...command, active: true };
+    store.set('customCommands', commands);
+    refreshLaunchInfo(game);
+    return { success: true, ...launchInfo(game) };
+  });
+
+  // Delete the custom command; the Launch button goes back to the game's own exe or Steam.
+  ipcMain.handle('remove-launch-command', async (event, gameId) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    const commands = store.get('customCommands', {});
+    delete commands[game.id];
+    store.set('customCommands', commands);
+    refreshLaunchInfo(game);
+    return { success: true, ...launchInfo(game) };
+  });
+
+  // The command line a custom command would run, for the form's live preview. Starts nothing.
+  ipcMain.handle('preview-launch-command', async (event, gameId, input) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    try {
+      const resolved = resolveCustomCommand(game, launchCommand.validateCommand(input));
+      return { success: true, commandLine: resolved.commandLine, cwd: resolved.cwd, argv: resolved.argv };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  // Arguments for one of the game's own targets (an exe of the game, or 'steam').
+  ipcMain.handle('set-launch-args', async (event, gameId, target, args) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    if (target === STEAM_TARGET ? !game.appid : !game.executables.includes(target)) {
+      return { success: false, error: 'Unknown launch option' };
+    }
+    let text;
+    try {
+      text = launchCommand.validateArgumentsText(args);
+      launchCommand.expandArguments(text, placeholderVars(game));
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+    const all = store.get('launchArgs', {});
+    const forGame = all[game.id] && typeof all[game.id] === 'object' ? { ...all[game.id] } : {};
+    if (text) forGame[target] = text;
+    else delete forGame[target];
+    if (Object.keys(forGame).length > 0) all[game.id] = forGame;
+    else delete all[game.id];
+    store.set('launchArgs', all);
+    refreshLaunchInfo(game);
+    return { success: true, ...launchInfo(game) };
+  });
+
+  // File pickers for the custom command form: kind 'program' (.exe) or 'folder'. Returns { path } or { canceled }.
+  ipcMain.handle('browse-launch-path', async (event, kind, current) => {
+    const start = typeof current === 'string' && /^[A-Za-z]:\\/.test(current.trim()) ? current.trim() : undefined;
+    const result = await dialog.showOpenDialog(mainWindow, kind === 'folder'
+      ? { title: 'Start in folder', properties: ['openDirectory'], defaultPath: start }
+      : { title: 'Choose program', properties: ['openFile'], defaultPath: start, filters: [{ name: 'Programs', extensions: ['exe'] }] });
+    if (result.canceled || result.filePaths.length === 0) return { canceled: true };
+    return { path: result.filePaths[0] };
   });
 
   ipcMain.handle('open-game-folder', async (event, gameId) => {
@@ -1225,6 +1467,7 @@ function registerIPCHandlers() {
     }
 
     backup.applyBackup(store, data);
+    for (const game of gamesById.values()) refreshLaunchInfo(game);
     saveConfig({ ...loadConfig(), folders: data.folders });
     forgetRemovedLibraries(data.folders);
     // Running extensions whose data was replaced start again from the imported data.
@@ -1481,18 +1724,23 @@ let afterExitRunning = 0; // after-exit handlers still working (the tray waits f
 /**
  * A launch from the app is over (from the play time tracker, or a failed launch):
  * tell extensions with 'session-ended' (played sessions only) and their
- * onAfterExit handlers.
+ * onAfterExit handlers. ended.launch says what was started (see launchGame).
  */
-async function afterExit(ended, launchedWith = null) {
+async function afterExit(ended) {
   if (!extensions) return;
   afterExitRunning++;
   try {
     await extensionsStarted;
     const game = gamesForExtensions().find(g => g.id === ended.id);
     if (!game) return; // not in the current scan (e.g. removed while it ran)
+    // ended.launch: what launchGame started ({ launchWith, launched }); missing for a session
+    // saved by an older version, which only knew the Launch button's target.
+    const launch = ended.launch && typeof ended.launch === 'object' ? ended.launch : null;
+    const fallbackWith = game.launchCommand ? (game.launchCommand.program || game.launchTarget) : null;
     const info = {
       ...game,
-      launchedWith: launchedWith || game.launchTarget || null,
+      launchedWith: (launch && launch.launchWith) || fallbackWith || null,
+      launched: (launch && launch.launched) || null,
       outcome: ended.outcome,
       session: ended.session,
       appWasClosed: ended.appWasClosed,
@@ -1555,7 +1803,9 @@ function createDesktopShortcut(game) {
   const launchArg = `${LAUNCH_ARG}"${game.id}"`;
   // Running from source, electron.exe also needs the app folder.
   const args = app.isPackaged ? launchArg : `"${app.getAppPath()}" ${launchArg}`;
-  const exeForIcon = (game.launchTarget && game.launchTarget !== STEAM_TARGET && game.launchTarget)
+  // The game's own exe has its icon; a custom command's program (an emulator) would not be the game's.
+  const ownTarget = resolveOwnTarget(game);
+  const exeForIcon = (ownTarget && ownTarget !== STEAM_TARGET && ownTarget)
     || game.executables[0] || process.execPath;
 
   const ok = shell.writeShortcutLink(shortcutPath, 'create', {
@@ -1743,14 +1993,22 @@ function applyAccentIcon() {
 function gamesForExtensions({ includeUninstalled = false } = {}) {
   const metadata = store.get('gamesMetadata', {});
   const games = includeUninstalled ? [...gamesById.values(), ...missingById.values()] : [...gamesById.values()];
-  return games.map((game) => {
-    const meta = metadata[game.id] || {};
-    return {
-      ...game,
-      customName: typeof meta.customName === 'string' && meta.customName ? meta.customName : null,
-      customGenres: Array.isArray(meta.genres) ? meta.genres : null,
-    };
-  });
+  return games.map(game => gameForExtensions(game, metadata));
+}
+
+/**
+ * One game as extensions see it. They get the read-only launchCommand summary,
+ * not the custom command or launch arguments themselves (customCommand, launchArgs).
+ */
+function gameForExtensions(game, metadata = store.get('gamesMetadata', {})) {
+  const meta = metadata[game.id] || {};
+  const { customCommand, launchArgs, ...rest } = game;
+  return {
+    ...rest,
+    launchCommand: game.launchCommand ? { ...game.launchCommand } : null,
+    customName: typeof meta.customName === 'string' && meta.customName ? meta.customName : null,
+    customGenres: Array.isArray(meta.genres) ? meta.genres : null,
+  };
 }
 
 /** Ids of every extension found, for the library backup (which saves each one's storage). */

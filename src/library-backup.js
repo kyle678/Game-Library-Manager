@@ -1,11 +1,14 @@
 // Export and import of everything the user has set up in the library:
 // folders, favorites, recently played, hidden games, collections, play time,
 // edited names and genres, custom covers, chosen save folders, launch choices,
+// custom launch commands and launch arguments,
 // and each extension's saved data (its 'ext:<id>' store key). Which extensions
 // are turned on is not included. (Save file backups themselves are not included.)
 // Also what is remembered of every game ever scanned ('knownGames'), so
 // uninstalled games stay in the library after an import.
 // Caches that are cheap to rebuild (folder sizes) are left out.
+
+const launchCommand = require('./launch-command');
 
 const BACKUP_FORMAT = 'game-library-manager-backup';
 const BACKUP_VERSION = 1;
@@ -86,6 +89,38 @@ function cleanPlaytimeEntry(input) {
 
 function cleanLaunchTarget(input) {
   return typeof input === 'string' && input.length > 0 && input.length <= MAX_ID_LENGTH ? input : undefined;
+}
+
+/**
+ * A custom launch command from a backup, checked exactly as when the user saves
+ * one (launchCommand.validateCommand: an existing .exe by full path, arguments
+ * that parse, a well-formed "Start in"). One whose program isn't on this PC is
+ * dropped (and counted by readBackup). Returns undefined to drop.
+ */
+function cleanCustomCommand(input) {
+  if (!isPlainObject(input)) return undefined;
+  try {
+    return { ...launchCommand.validateCommand(input), active: input.active === true };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Launch arguments of a game's own targets: { <exe path or 'steam'>: text }. */
+function cleanLaunchArgs(input) {
+  if (!isPlainObject(input)) return undefined;
+  const clean = {};
+  for (const [target, text] of Object.entries(input).slice(0, 50)) {
+    if (UNSAFE_KEYS.has(target) || target.length > MAX_ID_LENGTH) continue;
+    if (target !== 'steam' && !/^[A-Za-z]:\\.+\.exe$/i.test(target)) continue;
+    try {
+      const args = launchCommand.validateArgumentsText(text);
+      if (args) clean[target] = args;
+    } catch {
+      // arguments that don't parse are left out
+    }
+  }
+  return Object.keys(clean).length > 0 ? clean : undefined;
 }
 
 // Backups made before AI genre detection became the 'ai-genres' extension have
@@ -215,6 +250,8 @@ function createBackup(store, folders, uiSettings, customCovers = {}, extensionId
       gamesMetadata: store.get('gamesMetadata', {}),
       playtime: store.get('playtime', {}),
       launchTargets: store.get('launchTargets', {}),
+      customCommands: store.get('customCommands', {}),
+      launchArgs: store.get('launchArgs', {}),
       knownGames: store.get('knownGames', {}),
       extensionData,
       customCovers,
@@ -258,6 +295,12 @@ function readBackup(parsed, { cleanCollections }) {
     gamesMetadata: cleanMap(d.gamesMetadata, cleanMetadataEntry),
     playtime: cleanMap(d.playtime, cleanPlaytimeEntry),
     launchTargets: cleanMap(d.launchTargets, cleanLaunchTarget),
+    customCommands: cleanMap(d.customCommands, cleanCustomCommand),
+    // Commands left out because they didn't pass the checks (usually: the program isn't on this PC).
+    skippedCommands: isPlainObject(d.customCommands)
+      ? Object.keys(d.customCommands).length - Object.keys(cleanMap(d.customCommands, cleanCustomCommand)).length
+      : 0,
+    launchArgs: cleanMap(d.launchArgs, cleanLaunchArgs),
     // null: a backup from before uninstalled games were kept; the current ones stay.
     knownGames: isPlainObject(d.knownGames) ? cleanMap(d.knownGames, cleanKnownGame) : null,
     extensionData,
@@ -277,6 +320,8 @@ function applyBackup(store, data) {
   store.set('gamesMetadata', data.gamesMetadata);
   store.set('playtime', data.playtime);
   store.set('launchTargets', data.launchTargets);
+  store.set('customCommands', data.customCommands);
+  store.set('launchArgs', data.launchArgs);
   if (data.knownGames) store.set('knownGames', data.knownGames);
   // Only extensions the backup has data for are replaced; others keep theirs.
   for (const [id, extData] of Object.entries(data.extensionData)) store.set(`ext:${id}`, extData);
@@ -297,6 +342,11 @@ function describeBackup(data) {
   ];
   const covers = Object.keys(data.customCovers).length;
   if (covers > 0) parts.push(`${covers} custom cover${covers === 1 ? '' : 's'}`);
+  const commands = Object.keys(data.customCommands).length;
+  if (commands > 0) parts.push(`${commands} custom launch command${commands === 1 ? '' : 's'}`);
+  if (data.skippedCommands > 0) {
+    parts.push(`${data.skippedCommands} custom launch command${data.skippedCommands === 1 ? '' : 's'} left out because the program isn't on this PC or isn't valid`);
+  }
   return parts.join(', ');
 }
 

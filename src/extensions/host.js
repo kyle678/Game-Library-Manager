@@ -509,6 +509,8 @@ class ExtensionHost {
          * anyway, one that really needs it may fail or exit.
          * options.exe: start this one of game.executables instead, without making
          * it the target of the app's Launch button (e.g. a mod loader).
+         * Without options.exe, a custom launch command that is the Launch button's
+         * target runs (game.launchCommand.custom); extensions can't set one.
          * Resolves to { success, error? }. Refused after the extension is turned off.
          */
         async launch(gameId, options = {}) {
@@ -929,7 +931,8 @@ class ExtensionHost {
 
   /**
    * Run every running extension's onBeforeLaunch handlers for `game` (which has
-   * `launchWith`: the exe path or 'steam') and wait for them, at most
+   * `launchWith`: the program's path or 'steam', and `launched`:
+   * { kind, program, args, cwd }) and wait for them, at most
    * BEFORE_LAUNCH_TIMEOUT_MS. Never throws.
    */
   async runBeforeLaunch(game) {
