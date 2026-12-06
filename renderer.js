@@ -92,7 +92,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!info.success) return; // the main process already showed the error
     addToRecentlyPlayed(info.id);
     const game = allGames.find(g => g.id === info.id);
-    if (game && info.launchTarget !== undefined) game.launchTarget = info.launchTarget;
+    if (game) applyLaunchInfo(game, info);
     const name = game ? displayName(game) : info.name;
     showNotification(info.by ? `Launching ${name} (started by ${info.by})...` : `Launching ${name} from its desktop shortcut...`, 'success');
   });
@@ -137,6 +137,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.getElementById('modalClose').addEventListener('click', closeModal);
   modalContent.addEventListener('click', handleModalAction);
+  modalContent.addEventListener('input', (e) => {
+    if (!e.target.closest('#launchCommandForm')) return;
+    const game = allGames.find(g => g.id === modalGameId);
+    if (game) updateLaunchCommandPreview(game, 200);
+  });
 
   document.getElementById('settingsBtn').addEventListener('click', () => openSettings());
   setupAccentSwatches();
@@ -166,6 +171,23 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   document.addEventListener('keydown', (e) => {
+    // In the custom command form, Esc closes the form and Enter saves; the panel stays open.
+    const inLaunchForm = e.target.closest && e.target.closest('#launchCommandForm');
+    if (inLaunchForm && (e.key === 'Escape' || e.key === 'Enter')) {
+      e.preventDefault();
+      const game = allGames.find(g => g.id === modalGameId);
+      if (game) {
+        if (e.key === 'Escape') closeLaunchCommandForm(game);
+        else saveLaunchCommand(game);
+      }
+      return;
+    }
+    if (e.key === 'Enter' && e.target.id === 'launchArgsInput') {
+      e.preventDefault();
+      const game = allGames.find(g => g.id === modalGameId);
+      if (game) saveLaunchArgs(game);
+      return;
+    }
     if (e.key === 'Escape') {
       closeModal();
       closeSettings();
@@ -1359,36 +1381,263 @@ function showPanelMoreMenu(game, button) {
   showPopupMenu({ items, anchor: button, label: `${displayName(game)}: more actions`, className: 'panel-more-menu' });
 }
 
+/** Last part of a Windows path. */
+function fileNameOf(p) {
+  return String(p || '').split(/[\\/]/).pop();
+}
+
+/** Short name of a launch target for buttons and messages. */
+function launchTargetName(game, target = game.launchTarget) {
+  if (target === 'steam') return 'Steam';
+  if (target === 'custom') return game.customCommand ? `${fileNameOf(game.customCommand.program)} (custom command)` : 'Custom command';
+  return fileNameOf(target);
+}
+
+/** Copies the launch fields the main process sends (launchTarget, customCommand, launchArgs, launchCommand) onto a game. */
+function applyLaunchInfo(game, info) {
+  if (!info) return;
+  for (const key of ['launchTarget', 'launchCommand', 'customCommand', 'launchArgs']) {
+    if (info[key] !== undefined) game[key] = info[key];
+  }
+}
+
+// Game whose custom command form is open in the panel (it stays open across re-renders).
+let launchFormGameId = null;
+
+const LAUNCH_PLACEHOLDERS = [
+  ['{folder}', "the game's folder"],
+  ['{name}', "the game's name"],
+  ['{exe}', "the game's own executable (last used, or its main one)"],
+];
+
 function launchOptionsSectionHTML(game) {
   const isSteam = game.source === 'steam';
   const defaultBadge = '<span class="exe-default-badge">Launch button</span>';
   // The default gets a badge; every other option a button that makes it the default without starting it.
-  const marker = (target, index) => game.launchTarget === target
+  const marker = (target, attrs) => game.launchTarget === target
     ? defaultBadge
-    : `<button type="button" class="exe-set-default" data-action="set-launch-target"${index === undefined ? ' data-steam="1"' : ` data-index="${index}"`}
+    : `<button type="button" class="exe-set-default" data-action="set-launch-target" ${attrs}
           title="Use this for the Launch button without starting the game">Set as Launch button</button>`;
+  const args = game.launchArgs || {};
+  const argsTag = (target) => args[target] ? `<code class="exe-args-tag" title="Launch arguments">${escapeHtml(args[target])}</code>` : '';
   const launchOptions = [
     ...(isSteam ? [`
         <div class="exe-item${game.launchTarget === 'steam' ? ' is-default' : ''}" data-action="launch-steam" title="Start through Steam">
           <span>▶</span>
           <span>Steam</span>
-          ${marker('steam')}
+          ${argsTag('steam')}
+          ${marker('steam', 'data-steam="1"')}
         </div>`] : []),
     ...game.executables.map((exe, i) => `
         <div class="exe-item${game.launchTarget === exe ? ' is-default' : ''}" data-action="launch-exe" data-index="${i}" title="${escapeHtml(exe)}">
           <span>▶</span>
           <span>${escapeHtml(exe.slice(game.path.length + 1) || exe)}</span>
-          ${marker(exe, i)}
+          ${argsTag(exe)}
+          ${marker(exe, `data-index="${i}"`)}
         </div>`),
   ];
-  if (launchOptions.length < 2) return '';
+  const custom = game.customCommand;
+  const customRow = custom ? `
+        <div class="exe-item custom-command-item${game.launchTarget === 'custom' ? ' is-default' : ''}" data-action="launch-custom"
+             title="${escapeHtml(`${custom.program}${custom.args ? ` ${custom.args}` : ''}`)}">
+          <span>▶</span>
+          <span class="custom-command-text">
+            <span class="custom-command-line"><span class="custom-command-tag">Custom</span>
+              <span class="custom-command-program">${escapeHtml(fileNameOf(custom.program))}</span></span>
+            ${custom.args ? `<code>${escapeHtml(custom.args)}</code>` : ''}</span>
+          ${marker('custom', 'data-custom="1"')}
+          <button type="button" class="exe-set-default always" data-action="edit-launch-command" title="Change the custom command">Edit…</button>
+        </div>`
+    : `
+        <button type="button" class="exe-add-custom" data-action="edit-launch-command"
+                title="Start this game with a program and arguments of your choice, such as an emulator">＋ Custom command…</button>`;
+
+  // Arguments for the game's own exe or Steam, when that's what the Launch button starts.
+  const ownTarget = game.launchTarget && game.launchTarget !== 'custom' ? game.launchTarget : null;
+  const argsRow = ownTarget ? `
+      <div class="launch-args-row">
+        <label for="launchArgsInput">Launch arguments for ${escapeHtml(launchTargetName(game, ownTarget))}</label>
+        <div class="lcf-row">
+          <input type="text" id="launchArgsInput" class="lcf-input" spellcheck="false" autocomplete="off"
+                 data-target-index="${ownTarget === 'steam' ? 'steam' : game.executables.indexOf(ownTarget)}"
+                 value="${escapeHtml(args[ownTarget] || '')}" placeholder="${ownTarget === 'steam' ? 'e.g. -windowed' : 'e.g. -dx11 -windowed'}">
+          <button type="button" class="action-btn secondary small" data-action="save-launch-args">Save</button>
+        </div>
+        ${ownTarget === 'steam' ? '<p class="setting-hint">Steam asks you to allow arguments each time a game is started with them, and adds them to the launch options set in Steam.</p>' : ''}
+      </div>` : '';
+
+  const count = launchOptions.length + (custom ? 1 : 0);
   return panelSectionHTML({
     key: 'launch-options',
     title: 'Launch options',
-    meta: `${launchOptions.length} options`,
+    meta: game.launchTarget === 'custom' ? 'Custom command' : `${count} option${count === 1 ? '' : 's'}`,
     bodyClass: 'game-detail-exe-list',
-    body: `<p class="exe-list-title">Click one to play it; it then becomes the Launch button. Or set the Launch button without playing.</p>${launchOptions.join('')}`,
+    body: `<p class="exe-list-title">Click one to play it; it then becomes the Launch button. Or set the Launch button without playing.</p>${launchOptions.join('')}${customRow}
+      ${launchFormGameId === game.id ? launchCommandFormHTML(game) : ''}
+      ${argsRow}`,
   });
+}
+
+function launchCommandFormHTML(game) {
+  const saved = Boolean(game.customCommand);
+  return `
+      <div class="launch-command-form" id="launchCommandForm">
+        <div class="lcf-title">${saved ? 'Edit custom command' : 'Custom command'}</div>
+        <label for="lcfProgram">Program</label>
+        <div class="lcf-row">
+          <input type="text" id="lcfProgram" class="lcf-input" spellcheck="false" autocomplete="off" placeholder="C:\\Emulators\\yuzu\\yuzu.exe">
+          <button type="button" class="action-btn secondary small" data-action="lcf-browse-program">Browse…</button>
+        </div>
+        <label for="lcfArgs">Arguments</label>
+        <input type="text" id="lcfArgs" class="lcf-input" spellcheck="false" autocomplete="off" placeholder="-f -g &quot;{folder}\\game.nsp&quot;">
+        <ul class="lcf-placeholders">
+          ${LAUNCH_PLACEHOLDERS.map(([key, text]) => `<li><code>${escapeHtml(key)}</code> ${escapeHtml(text)}</li>`).join('')}
+          <li>Put quotes around a path that has spaces, such as <code>"{folder}\\game.nsp"</code>.</li>
+        </ul>
+        <label for="lcfStartIn">Start in <span class="lcf-optional">(optional)</span></label>
+        <div class="lcf-row">
+          <input type="text" id="lcfStartIn" class="lcf-input" spellcheck="false" autocomplete="off" placeholder="The program's folder">
+          <button type="button" class="action-btn secondary small" data-action="lcf-browse-folder">Browse…</button>
+        </div>
+        <label>Command line</label>
+        <code class="lcf-preview" id="lcfPreview">—</code>
+        <p class="setting-hint" id="lcfStatus"></p>
+        <div class="lcf-actions">
+          <button type="button" class="action-btn small lcf-save" data-action="lcf-save">Save and use</button>
+          <button type="button" class="action-btn secondary small" data-action="lcf-cancel">Cancel</button>
+          ${saved ? '<button type="button" class="action-btn secondary small lcf-remove" data-action="lcf-remove">Remove</button>' : ''}
+        </div>
+      </div>`;
+}
+
+/** Fills the open custom command form with the saved command (or blanks) and shows its preview. */
+function initLaunchCommandForm(game, draft = null) {
+  const form = document.getElementById('launchCommandForm');
+  if (!form) return;
+  const custom = draft || game.customCommand || { program: '', args: '', startIn: '' };
+  form.querySelector('#lcfProgram').value = custom.program;
+  form.querySelector('#lcfArgs').value = custom.args;
+  form.querySelector('#lcfStartIn').value = custom.startIn;
+  const section = form.closest('details.panel-section');
+  if (section) section.open = true;
+  updateLaunchCommandPreview(game);
+}
+
+function launchCommandFormValues() {
+  return {
+    program: document.getElementById('lcfProgram').value,
+    args: document.getElementById('lcfArgs').value,
+    startIn: document.getElementById('lcfStartIn').value,
+  };
+}
+
+let launchPreviewTimer = null;
+let launchPreviewSeq = 0;
+
+/** Live preview of the command line, worked out (and checked) by the main process. */
+function updateLaunchCommandPreview(game, delay = 0) {
+  clearTimeout(launchPreviewTimer);
+  launchPreviewTimer = setTimeout(async () => {
+    const preview = document.getElementById('lcfPreview');
+    const status = document.getElementById('lcfStatus');
+    if (!preview || !status) return;
+    const values = launchCommandFormValues();
+    if (!values.program.trim()) {
+      preview.textContent = '—';
+      status.textContent = 'Choose the program to run, such as an emulator.';
+      status.className = 'setting-hint';
+      return;
+    }
+    const seq = ++launchPreviewSeq;
+    let result;
+    try {
+      result = await window.api.previewLaunchCommand(game.id, values);
+    } catch (err) {
+      result = { success: false, error: 'Could not check the command' };
+    }
+    if (seq !== launchPreviewSeq || !document.getElementById('lcfPreview')) return;
+    if (result.success) {
+      preview.textContent = result.commandLine;
+      status.textContent = `Starts in ${result.cwd}`;
+      status.className = 'setting-hint ok';
+    } else {
+      status.textContent = result.error;
+      status.className = 'setting-hint error';
+    }
+  }, delay);
+}
+
+function openLaunchCommandForm(game) {
+  launchFormGameId = game.id;
+  renderGameDetail(game);
+  loadModalHeader(game);
+  const program = document.getElementById('lcfProgram');
+  if (program) program.focus();
+}
+
+function closeLaunchCommandForm(game) {
+  launchFormGameId = null;
+  clearTimeout(launchPreviewTimer);
+  if (game && modalGameId === game.id) {
+    renderGameDetail(game);
+    loadModalHeader(game);
+  }
+}
+
+async function browseLaunchPath(game, kind) {
+  const input = document.getElementById(kind === 'folder' ? 'lcfStartIn' : 'lcfProgram');
+  if (!input) return;
+  const current = kind === 'folder' ? (input.value || document.getElementById('lcfProgram').value) : input.value;
+  const result = await window.api.browseLaunchPath(kind, current);
+  if (!result || !result.path || !document.body.contains(input)) return;
+  input.value = result.path;
+  updateLaunchCommandPreview(game);
+}
+
+async function saveLaunchCommand(game) {
+  const result = await window.api.saveLaunchCommand(game.id, launchCommandFormValues());
+  if (!result.success) {
+    const status = document.getElementById('lcfStatus');
+    if (status) {
+      status.textContent = result.error;
+      status.className = 'setting-hint error';
+    }
+    showNotification(result.error || 'Could not save the command', 'error');
+    return;
+  }
+  applyLaunchInfo(game, result);
+  closeLaunchCommandForm(game);
+  showNotification(`Launch button now runs the custom command (${fileNameOf(game.customCommand.program)})`, 'success');
+}
+
+async function removeLaunchCommand(game) {
+  const result = await window.api.removeLaunchCommand(game.id);
+  if (!result.success) {
+    showNotification(result.error || 'Could not remove the command', 'error');
+    return;
+  }
+  applyLaunchInfo(game, result);
+  closeLaunchCommandForm(game);
+  showNotification(`Custom command removed. Launch button starts ${launchTargetName(game)}`, 'info');
+}
+
+async function saveLaunchArgs(game) {
+  const input = document.getElementById('launchArgsInput');
+  if (!input) return;
+  const index = input.dataset.targetIndex;
+  const target = index === 'steam' ? 'steam' : game.executables[Number(index)];
+  const result = await window.api.setLaunchArgs(game.id, target, input.value);
+  if (!result.success) {
+    showNotification(result.error || 'Could not save the arguments', 'error');
+    return;
+  }
+  applyLaunchInfo(game, result);
+  if (modalGameId === game.id) {
+    renderGameDetail(game);
+    loadModalHeader(game);
+  }
+  const text = (game.launchArgs || {})[target];
+  showNotification(text ? `${launchTargetName(game, target)} starts with: ${text}` : `Arguments for ${launchTargetName(game, target)} cleared`, 'success');
 }
 
 function detailsSectionHTML(game, extraRows = '') {
@@ -1426,9 +1675,18 @@ function renderGameDetail(game) {
   const name = displayName(game);
   const isSteam = game.source === 'steam';
   const canLaunch = Boolean(game.launchTarget);
+  // What's typed in an open custom command form survives the panel being drawn again.
+  const formDraft = launchFormGameId === game.id && document.getElementById('launchCommandForm')
+    ? launchCommandFormValues() : null;
+  const custom = game.launchTarget === 'custom' && game.customCommand;
   const launchLabel = game.launchTarget === 'steam'
     ? 'Play via Steam'
-    : `Launch ${game.launchTarget ? escapeHtml(game.launchTarget.split(/[\\/]/).pop()) : 'Game'}`;
+    : custom
+      ? `Launch with ${escapeHtml(fileNameOf(custom.program))} <span class="launch-custom-tag">Custom</span>`
+      : `Launch ${game.launchTarget ? escapeHtml(fileNameOf(game.launchTarget)) : 'Game'}`;
+  const launchTitle = custom
+    ? `Custom command: ${custom.program}${custom.args ? ` ${custom.args}` : ''}`
+    : '';
 
   modalContent.innerHTML = `
     <div class="game-detail-header">
@@ -1441,7 +1699,7 @@ function renderGameDetail(game) {
 
     <div class="game-detail-body">
       <div class="game-detail-actions">
-        ${canLaunch ? `<button class="action-btn launch" data-action="launch">▶ ${launchLabel}</button>` : ''}
+        ${canLaunch ? `<button class="action-btn launch" data-action="launch"${launchTitle ? ` title="${escapeHtml(launchTitle)}"` : ''}>▶ ${launchLabel}</button>` : ''}
         ${(() => { const extra = extensionLaunchActionsHTML(game); return `<div class="ext-launch-actions" id="modalLaunchActions"${extra ? '' : ' hidden'}>${extra}</div>`; })()}
         <button class="action-btn secondary" data-action="favorite">${favoriteLabel(game)}</button>
         <button class="action-btn secondary" data-action="open-folder">↗ Open Folder</button>
@@ -1476,6 +1734,7 @@ function renderGameDetail(game) {
       </div>
     </div>
   `;
+  if (launchFormGameId === game.id) initLaunchCommandForm(game, formDraft);
 }
 
 /** Why a remembered game isn't installed, for its tile badge and panel. */
@@ -1601,8 +1860,33 @@ function handleModalAction(e) {
     case 'launch-steam':
       launchGame(game, 'steam');
       break;
+    case 'launch-custom':
+      launchGame(game, 'custom');
+      break;
     case 'set-launch-target':
-      setLaunchTarget(game, target.dataset.steam ? 'steam' : game.executables[Number(target.dataset.index)]);
+      setLaunchTarget(game, target.dataset.custom ? 'custom'
+        : target.dataset.steam ? 'steam' : game.executables[Number(target.dataset.index)]);
+      break;
+    case 'edit-launch-command':
+      openLaunchCommandForm(game);
+      break;
+    case 'lcf-browse-program':
+      browseLaunchPath(game, 'program');
+      break;
+    case 'lcf-browse-folder':
+      browseLaunchPath(game, 'folder');
+      break;
+    case 'lcf-save':
+      saveLaunchCommand(game);
+      break;
+    case 'lcf-cancel':
+      closeLaunchCommandForm(game);
+      break;
+    case 'lcf-remove':
+      removeLaunchCommand(game);
+      break;
+    case 'save-launch-args':
+      saveLaunchArgs(game);
       break;
     case 'open-folder':
       openGameFolder(game);
@@ -1696,6 +1980,7 @@ function handleModalAction(e) {
 function closeModal() {
   detailPanel.style.display = 'none';
   modalGameId = null;
+  launchFormGameId = null;
   markSelectedCard();
 }
 
@@ -1708,8 +1993,9 @@ async function launchGame(game, exePath = null) {
     const result = await window.api.launchGame(game.id, exePath);
     if (result.success) {
       showNotification(`Launching ${displayName(game)}...`, 'success');
-      if (result.launchTarget !== undefined && result.launchTarget !== game.launchTarget) {
-        game.launchTarget = result.launchTarget;
+      const before = game.launchTarget;
+      applyLaunchInfo(game, result);
+      if (game.launchTarget !== before) {
         // Show the new Launch button and default marker
         if (modalGameId === game.id) {
           renderGameDetail(game);
@@ -1734,13 +2020,12 @@ async function setLaunchTarget(game, target) {
       showNotification(result.error || 'Could not set the Launch button', 'error');
       return;
     }
-    game.launchTarget = result.launchTarget;
+    applyLaunchInfo(game, result);
     if (modalGameId === game.id) {
       renderGameDetail(game);
       loadModalHeader(game);
     }
-    const name = result.launchTarget === 'steam' ? 'Steam' : result.launchTarget.split(/[\\/]/).pop();
-    showNotification(`Launch button now starts ${name}`, 'success');
+    showNotification(`Launch button now starts ${launchTargetName(game)}`, 'success');
   } catch (err) {
     console.error('Set launch target error:', err);
     showNotification('Error setting the Launch button', 'error');

@@ -27,6 +27,12 @@ contextBridge.exposeInMainWorld('api', {
   scanGames: (force = false) => ipcRenderer.invoke('scan-games', force),
   launchGame: (gameId, exePath = null) => ipcRenderer.invoke('launch-game', gameId, exePath),
   setLaunchTarget: (gameId, target) => ipcRenderer.invoke('set-launch-target', gameId, target),
+  // Custom launch command { program, args, startIn } and launch arguments; checked in the main process.
+  saveLaunchCommand: (gameId, command) => ipcRenderer.invoke('save-launch-command', gameId, command),
+  removeLaunchCommand: (gameId) => ipcRenderer.invoke('remove-launch-command', gameId),
+  previewLaunchCommand: (gameId, command) => ipcRenderer.invoke('preview-launch-command', gameId, command),
+  setLaunchArgs: (gameId, target, args) => ipcRenderer.invoke('set-launch-args', gameId, target, args),
+  browseLaunchPath: (kind, current) => ipcRenderer.invoke('browse-launch-path', kind, current),
   openGameFolder: (gameId) => ipcRenderer.invoke('open-game-folder', gameId),
   loadCoverImage: (gameId, kind = 'cover') => ipcRenderer.invoke('load-cover-image', gameId, kind),
   loadExeIcon: (gameId) => ipcRenderer.invoke('load-exe-icon', gameId),

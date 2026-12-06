@@ -257,14 +257,15 @@ few MB at most) and put big data in files under `ctx.dataPath`.
 | `ctx.games.list(options?)` | Deep-frozen copies of the **installed** games from the last scan (empty before the first scan). *1.3.0:* with `{ includeUninstalled: true }`, also the [games that aren't installed](#games-that-arent-installed) any more. |
 | `ctx.games.get(id, options?)` | One installed game, or `null`. A game's `id` is its folder path. *1.3.0:* with `{ includeUninstalled: true }`, also a game that isn't installed. |
 | `ctx.games.playing()` | Frozen array of the ids of games started from the app (or a desktop shortcut) that are running right now. Empty when none are. Games started some other way aren't tracked. |
-| `ctx.games.launch(gameId, options?)` | *1.5.0.* Start an installed game the way its **Play** button does: the target it was last launched with, every extension's [before-launch handlers](#ctx-reference), play time, `'game-launched'` and, when it's over, the after-exit handlers. The window shows a toast "Launching *name* (started by *your extension's name*)…". *1.5.3:* `options.noElevation: true` starts it as the current user even when it asks for administrator rights (Windows' `RunAsInvoker` compatibility layer, which programs it starts inherit) and never shows Windows' admin prompt: for launches nobody at the PC can approve, such as a stream. A game that asks for admin only out of habit then runs; one that really needs it may fail. Resolves to `{ success: true }` or `{ success: false, error }`; never throws. Refused for games that aren't installed or aren't in the last scan, and after the extension is turned off. *1.5.6:* `options.exe` (one of `game.executables`) starts that program instead, as a one-off: the app's Launch button keeps its own target (for a mod loader, say). Only launch when the user asked for it (a click in your UI, a request from a PC they paired). |
+| `ctx.games.launch(gameId, options?)` | *1.5.0.* Start an installed game the way its **Play** button does: the target it was last launched with, every extension's [before-launch handlers](#ctx-reference), play time, `'game-launched'` and, when it's over, the after-exit handlers. The window shows a toast "Launching *name* (started by *your extension's name*)…". *1.5.3:* `options.noElevation: true` starts it as the current user even when it asks for administrator rights (Windows' `RunAsInvoker` compatibility layer, which programs it starts inherit) and never shows Windows' admin prompt: for launches nobody at the PC can approve, such as a stream. A game that asks for admin only out of habit then runs; one that really needs it may fail. Resolves to `{ success: true }` or `{ success: false, error }`; never throws. Refused for games that aren't installed or aren't in the last scan, and after the extension is turned off. *1.5.6:* `options.exe` (one of `game.executables`) starts that program instead, as a one-off: the app's Launch button keeps its own target (for a mod loader, say). *1.5.6:* when the Launch button's target is the game's [custom launch command](#launch-commands) (an emulator, say), a launch without `options.exe` runs that command; `options.exe` still starts the game's own exe. Extensions can't create or change custom commands or launch arguments. Only launch when the user asked for it (a click in your UI, a request from a PC they paired). |
 | `ctx.games.image(gameId, kind?)` | *1.5.0.* The image the app shows for a game, as a `data:` URL, or `null` when there's none: `kind` `'cover'` (default, the tile image) or `'hero'` (the panel banner). Same choice as the app: the user's cover, else an extension's suggestion, else the art the scan found. The exe icon isn't included. Works for remembered games that aren't installed too. |
 
 Game fields: `id`, `name` (as scanned), `folderName`, `path`, `source`
 (`'steam'` or `'folder'`), `appid` (Steam games, else `null`), `executables`
 (full paths, best first), `genres` (Steam's genres, may be empty), `folderSize`
 (bytes or `null`), `lastPlayed`, `library` / `libraryLabel` (the library folder
-it came from), `launchTarget` (exe path, `'steam'` or `null`), `playtime`
+it came from), `launchTarget` (exe path, `'steam'`, *1.5.6:* `'custom'`, or `null`),
+*1.5.6:* `launchCommand` (see [Launch commands](#launch-commands)), `playtime`
 (`{ totalMs, sessions, lastPlayed, … }`), cover fields (`foundCoverImage`: the art
 the scan found, Steam's or an image in the game folder, or `null`; `customCover`:
 `true` when the user chose a cover), and the user's own edits:
@@ -272,6 +273,35 @@ the scan found, Steam's or an image in the game folder, or `null`; `customCover`
 hasn't set genres by hand). Read only the fields you need; others may change.
 *1.3.0:* `installed` (`true`, or `false` for a game that isn't installed) and,
 for those, `missingReason` and `lastSeen` (see below).
+
+#### Launch commands
+
+*App version 1.5.6 and later.* The user can give a game a **custom launch
+command** in its panel (Launch options → Custom command…): any program with
+arguments, such as an emulator (`yuzu.exe -f -g "{folder}\game.nsp"`), and make
+it the Launch button's target. They can also give the game's own exes and Steam
+**launch arguments**. Extensions see a read-only summary, never the command or
+the arguments themselves, and can't set either:
+
+`launchCommand`: what the Launch button starts, or `null` when nothing can be
+launched (and for games that aren't installed):
+
+- `kind`: `'exe'` (one of the game's own executables), `'steam'`, or `'custom'`
+  (a custom command; `launchTarget` is then `'custom'`).
+- `program`: full path of the program that is started (the exe, or the custom
+  command's program, which is often outside the game's folder), or `null` for
+  Steam.
+- `custom`: `true` for a custom command.
+- `hasArguments`: `true` when arguments are added.
+
+What a launch actually started is in the [before-launch](#ctx-reference) and
+after-exit payloads and in `'game-launched'` (see below): `launchWith` /
+`launchedWith` is the started program's path (also for a custom command) or
+`'steam'`, and `launched` is `{ kind, program, args, cwd }`: `args` is the
+argument list after placeholders are filled in, and `program` / `cwd` are
+`null` for Steam. Play time also counts a custom command's program running
+outside the game's folder, so `ctx.games.playing()`, `'playing-changed'` and the
+after-exit outcomes work for emulator games too.
 
 #### Games that aren't installed
 
@@ -311,7 +341,7 @@ throws or rejects is logged and doesn't affect others.
 | Event | Payload | When |
 | --- | --- | --- |
 | `'games-scanned'` | Array of games (as `ctx.games.list()`) | After every scan: the first one at startup and every rescan. An extension turned on later should also read `ctx.games.list()` in `activate`. |
-| `'game-launched'` | The game, plus `launchedWith` (the exe path or `'steam'`) | After a game starts from the app or a desktop shortcut. This copy has no `customName` / `customGenres`. |
+| `'game-launched'` | The game, plus `launchedWith` (the exe path or `'steam'`; *1.5.6:* a custom command's program path) and *1.5.6:* `launched` (`{ kind, program, args, cwd }`, see [Launch commands](#launch-commands)) | After a game starts from the app or a desktop shortcut. *1.5.6:* this copy has `customName` / `customGenres` too. |
 | `'playing-changed'` | `{ playing }`: the ids now running, as `ctx.games.playing()` | When a tracked game starts running or exits (only when the set of ids changes). An extension turned on later should also read `ctx.games.playing()` in `activate`. |
 | `'session-ended'` | The game, plus the [after-exit fields](#after-a-game-closes) (`outcome` is always `'played'`) | After a play session long enough to count (30 seconds or more) was added to the game's play time. `game.playtime` already includes it. |
 | `'library-changed'` | `{ favorites, hidden, collections }`, as [`ctx.library`](#ctx-reference) returns them | After favorites, hidden games or collections change: in the app, or through `ctx.library` (yours included). |
@@ -360,7 +390,7 @@ async function overlayState(ctx) {
 
 | Member | Description |
 | --- | --- |
-| `ctx.onBeforeLaunch(handler)` | Run `handler(game)` just before a game is started from the app or a desktop shortcut, and returns an unsubscribe function. `game` is a frozen copy (with `customName` / `customGenres`) plus `launchWith`: the exe path, or `'steam'` when Steam starts it. The launch waits for the handler's promise. |
+| `ctx.onBeforeLaunch(handler)` | Run `handler(game)` just before a game is started from the app or a desktop shortcut, and returns an unsubscribe function. `game` is a frozen copy (with `customName` / `customGenres`) plus `launchWith`: the exe path, or `'steam'` when Steam starts it (*1.5.6:* for a custom command, its program's path), and *1.5.6:* `launched`: `{ kind: 'exe' \| 'steam' \| 'custom', program, args, cwd }`, what is about to be started (see [Launch commands](#launch-commands)). The launch waits for the handler's promise. |
 
 All extensions' handlers run at the same time and the launch waits at most **10
 seconds** for all of them together, then starts the game anyway. A handler that
@@ -379,7 +409,11 @@ once the game has started.
 `game` is a frozen copy (with `customName` / `customGenres`, and `playtime`
 already updated) plus:
 
-- `launchedWith`: the exe path or `'steam'`.
+- `launchedWith`: the exe path or `'steam'` (*1.5.6:* for a custom command,
+  its program's path).
+- *1.5.6:* `launched`: `{ kind, program, args, cwd }`, what was started (see
+  [Launch commands](#launch-commands)), or `null` for a session saved by an
+  older version of the app.
 - `outcome`:
   - `'played'`: the game ran and the session counted towards play time
     (`'session-ended'` was emitted too);
