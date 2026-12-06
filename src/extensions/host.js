@@ -635,8 +635,11 @@ class ExtensionHost {
         /** Answer window.api.ext.invoke(id, channel, ...args) from this extension's renderer script. */
         handle(channel, handler) {
           if (typeof channel !== 'string' || typeof handler !== 'function') throw new Error('handle(channel, handler)');
+          if (record.handlers.has(channel)) throw new Error(`Handler for "${channel}" already exists`);
           record.handlers.set(channel, handler);
-          track(() => record.handlers.delete(channel));
+          track(() => {
+            if (record.handlers.get(channel) === handler) record.handlers.delete(channel);
+          });
         },
         /** Send to this extension's window.api.ext.on(id, channel, cb) listeners. */
         send(channel, payload) {

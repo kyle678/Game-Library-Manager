@@ -3,6 +3,23 @@ const { contextBridge, ipcRenderer } = require('electron');
 // The accent colour, passed in by the main process so the page can use it before first paint.
 const accentArg = process.argv.find(a => a.startsWith('--accent='));
 
+// ctx.ipc.send messages from extensions: one 'ext-event' listener for the whole page,
+// dispatching to window.api.ext.on subscribers by extension id and channel.
+const extEventListeners = new Map(); // `${id}\u0000${channel}` -> Set of callbacks
+const extEventKey = (id, channel) => `${id}\u0000${channel}`;
+ipcRenderer.on('ext-event', (event, message) => {
+  if (!message) return;
+  const callbacks = extEventListeners.get(extEventKey(message.id, message.channel));
+  if (!callbacks) return;
+  for (const callback of [...callbacks]) {
+    try {
+      callback(message.payload);
+    } catch (err) {
+      console.error(`Extension "${message.id}" listener for "${message.channel}" failed:`, err);
+    }
+  }
+});
+
 contextBridge.exposeInMainWorld('api', {
   initialAccent: accentArg ? accentArg.slice('--accent='.length) : null,
   accentGet: () => ipcRenderer.invoke('accent-get'),
@@ -111,11 +128,18 @@ contextBridge.exposeInMainWorld('api', {
     invoke: (id, channel, ...args) => ipcRenderer.invoke('ext-invoke', id, channel, args),
     /** Listen for ctx.ipc.send(channel, payload) from the extension. Returns an unsubscribe function. */
     on: (id, channel, callback) => {
-      const listener = (event, message) => {
-        if (message && message.id === id && message.channel === channel) callback(message.payload);
+      const key = extEventKey(id, channel);
+      let callbacks = extEventListeners.get(key);
+      if (!callbacks) extEventListeners.set(key, callbacks = new Set());
+      // Wrapped so subscribing the same function twice gives two independent subscriptions.
+      const entry = (payload) => callback(payload);
+      callbacks.add(entry);
+      return () => {
+        const current = extEventListeners.get(key);
+        if (!current) return;
+        current.delete(entry);
+        if (current.size === 0) extEventListeners.delete(key);
       };
-      ipcRenderer.on('ext-event', listener);
-      return () => ipcRenderer.removeListener('ext-event', listener);
     },
   },
 });
