@@ -564,9 +564,8 @@ static class GlmStreamInput {
   // a custom launch command's program, such as an emulator. Exact files only,
   // never their folder (an emulators folder can hold other tools, and
   // C:\Windows\System32\notepad.exe must not make all of System32 the game).
-  // Processes an exact program starts are not followed: a parent process id
-  // can be reused by Windows, and what an emulator starts (a browser for a
-  // login, Explorer for "open folder") isn't the game.
+  // Programs the game starts are followed too (FollowLaunched): a launcher in
+  // the game's folder may start the real game from somewhere else.
   static volatile string[] gameExes = new string[0]; // normalized (see NormalizeExe); replaced, never changed in place
   static volatile int gameExesVersion;
   static readonly object gameExesLock = new object();
@@ -617,7 +616,7 @@ static class GlmStreamInput {
     if (!SafeGameExe(norm)) return false;
     lock (gameExesLock) {
       foreach (string e in gameExes) if (e == norm) return true;
-      if (gameExes.Length >= 8) return false;
+      if (gameExes.Length >= 16) return false;
       var next = new string[gameExes.Length + 1];
       gameExes.CopyTo(next, 0);
       next[gameExes.Length] = norm;
@@ -651,6 +650,112 @@ static class GlmStreamInput {
       p.Dispose();
     }
     return n;
+  }
+
+  // ---------- programs the game starts ----------
+  // A launcher in the game's folder may start the real game (or a runner that
+  // starts it) from another folder. A program started by one of the game's
+  // programs becomes the game too, by its exact file ("follow <path>"), and so
+  // do the programs that one starts. Only a program started after its parent
+  // (Windows reuses process ids), and never one that could show anything but
+  // the game: Windows' own programs, shells, browsers and Steam (SafeGameExe),
+  // and the store apps, chat, mail and office programs below ("follow-refused
+  // <path>", once each). A launcher that has already closed still counts as
+  // the parent for a short while (LAUNCHER_GONE_MS), so a hand-off where the
+  // launcher quits at once is followed.
+  [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr h, out long creation, out long exit, out long kernel, out long user);
+
+  static readonly HashSet<string> NEVER_FOLLOW = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+    // browsers and embedded browsers the game list doesn't have
+    "vivaldi.exe", "arc.exe", "librewolf.exe", "waterfox.exe", "yandex.exe", "thorium.exe", "chromium.exe",
+    "msedgewebview2.exe", "cefsharp.browsersubprocess.exe",
+    // store apps: their own library, store and account
+    "eadesktop.exe", "eabackgroundservice.exe", "origin.exe", "upc.exe", "ubisoftconnect.exe", "uplaywebcore.exe",
+    "battle.net.exe", "epicgameslauncher.exe", "epicwebhelper.exe", "galaxyclient.exe", "itch.exe",
+    "playnite.desktopapp.exe", "playnite.fullscreenapp.exe", "xboxpcapp.exe", "gamingservicesui.exe",
+    // chat, mail, office and editors
+    "discord.exe", "slack.exe", "teams.exe", "ms-teams.exe", "telegram.exe", "whatsapp.exe", "zoom.exe",
+    "outlook.exe", "olk.exe", "thunderbird.exe", "winword.exe", "excel.exe", "powerpnt.exe", "onenote.exe",
+    "code.exe", "notepad++.exe", "sublime_text.exe", "spotify.exe", "obs64.exe",
+  };
+  const long LAUNCHER_GONE_MS = 15000;
+  const int MAX_REMEMBERED_GAME_PIDS = 512;
+
+  /** Game process ids seen: their start time, and since when they're gone (0: running). */
+  static readonly Dictionary<int, long[]> seenGamePids = new Dictionary<int, long[]>();
+  static readonly HashSet<string> followRefused = new HashSet<string>();
+  static readonly Stopwatch followClock = Stopwatch.StartNew();
+
+  static long StartTime(int pid) {
+    IntPtr h = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+    if (h == IntPtr.Zero) return 0;
+    try {
+      long creation, exit, kernel, user;
+      return GetProcessTimes(h, out creation, out exit, out kernel, out user) ? creation : 0;
+    } finally { CloseHandle(h); }
+  }
+
+  static bool SafeToFollow(string norm) {
+    return SafeGameExe(norm) && !NEVER_FOLLOW.Contains(Path.GetFileName(norm));
+  }
+
+  static void FollowNote(string line) {
+    Console.WriteLine(line);
+    Console.Out.Flush();
+  }
+
+  /** Make the programs the game started the game too (see above). */
+  static void FollowLaunched() {
+    var parent = new Dictionary<int, int>();
+    IntPtr snap = CreateToolhelp32Snapshot(0x2, 0); // TH32CS_SNAPPROCESS
+    if (snap == new IntPtr(-1)) return;
+    try {
+      var e = new PROCESSENTRY32 { dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32)) };
+      for (bool ok = Process32First(snap, ref e); ok; ok = Process32Next(snap, ref e)) parent[(int)e.th32ProcessID] = (int)e.th32ParentProcessID;
+    } finally { CloseHandle(snap); }
+    int self = Process.GetCurrentProcess().Id;
+    long now = followClock.ElapsedMilliseconds;
+    var game = new HashSet<int>();
+    for (int pass = 0; pass < 4; pass++) { // a launcher, its runner, the game
+      game.Clear();
+      foreach (int pid in parent.Keys) {
+        if (pid == self || pid == 0 || !IsGamePid(pid)) continue;
+        game.Add(pid);
+        long[] seen;
+        if (!seenGamePids.TryGetValue(pid, out seen) || seen[1] != 0) seenGamePids[pid] = new long[] { StartTime(pid), 0 };
+      }
+      bool added = false;
+      foreach (var kv in parent) {
+        int pid = kv.Key, par = kv.Value;
+        if (pid == self || pid == 0 || game.Contains(pid)) continue;
+        long[] up;
+        if (!seenGamePids.TryGetValue(par, out up) || up[0] == 0) continue;
+        if (!game.Contains(par)) {
+          if (parent.ContainsKey(par)) continue;                        // that id is another program's now
+          if (up[1] != 0 && now - up[1] > LAUNCHER_GONE_MS) continue;   // gone too long ago
+        }
+        long start = StartTime(pid);
+        if (start == 0 || start < up[0]) continue; // started before it: not its child (a reused id)
+        string norm = NormalizeExe(ProcessPath(pid));
+        if (norm == null) continue;
+        if (!SafeToFollow(norm) || !AddGameExe(norm)) {
+          if (followRefused.Count < 256 && followRefused.Add(norm)) FollowNote("follow-refused " + norm);
+          continue;
+        }
+        FollowNote("follow " + norm);
+        added = true;
+      }
+      if (!added) break;
+    }
+    // Game ids no longer running: remember when they went, forget them later.
+    var forget = new List<int>();
+    foreach (var kv in seenGamePids) {
+      if (game.Contains(kv.Key)) continue;
+      if (kv.Value[1] == 0) kv.Value[1] = Math.Max(1, now);
+      else if (now - kv.Value[1] > LAUNCHER_GONE_MS) forget.Add(kv.Key);
+    }
+    foreach (int pid in forget) seenGamePids.Remove(pid);
+    if (seenGamePids.Count > MAX_REMEMBERED_GAME_PIDS) seenGamePids.Clear();
   }
 
   /** The game's main window: a visible, unowned top-level window of one of its programs. */
@@ -1132,6 +1237,8 @@ static class GlmStreamInput {
   const int START_RESTORES = 3, START_RESTORE_MS = 30000;
   const int MOVE_TRIES = 5;
 
+  const int FOLLOW_MS = 300; // how often programs the game started are looked for (FollowLaunched)
+
   static void WatchGame() {
     IntPtr lastWindow = new IntPtr(-1);
     bool lastFront = false, reported = false, focusedOnce = false, lastPrompt = false, lastAway = false;
@@ -1139,7 +1246,7 @@ static class GlmStreamInput {
     string lastRegion = null, candidateKey = null;
     List<RECT> shownRegion = new List<RECT>();
     var clock = Stopwatch.StartNew();
-    long candidateSince = 0, firstFrontAt = -1, lastUac = -100000, lastProcs = -100000, lastMoveTry = -100000;
+    long candidateSince = 0, firstFrontAt = -1, lastUac = -100000, lastProcs = -100000, lastMoveTry = -100000, lastFollow = -100000;
     bool trustReported = true;
     StartRegionHooks();
     while (true) {
@@ -1215,6 +1322,10 @@ static class GlmStreamInput {
           Console.WriteLine(prompt ? "uac 1" : "uac 0");
           Console.Out.Flush();
         }
+      }
+      if (now - lastFollow >= FOLLOW_MS) {
+        lastFollow = now;
+        FollowLaunched();
       }
       if (now - lastProcs >= 2000) {
         lastProcs = now;

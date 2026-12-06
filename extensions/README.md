@@ -316,10 +316,14 @@ lists the exact program paths that count.
 
 Game Streaming and Phone Streaming stream a custom-command game by exact program
 path: the program's own process (and the path it really runs from) is the game,
-never its folder and not the processes it starts. They refuse a command whose
+never its folder. They refuse a command whose
 program is in the Windows folder, a shell or console (`cmd.exe`, PowerShell,
 Windows Terminal...), Explorer, a browser or Steam, since that would show more
 than the game.
+
+*1.6.3:* a program that one of the game's programs starts is the game too
+(by its exact file), so a launcher that starts the real game from another
+folder streams. See **Programs the game starts** under Game Streaming.
 
 #### Games that aren't installed
 
@@ -1691,6 +1695,19 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
   the host. The helper is given the game's folder (`f <folder>`) and runs
   for every stream, input allowed or not; a thread watches the front window
   and the game's programs.
+  - **Programs the game starts** *(1.6.3)*: every 300 ms the helper looks for
+    programs started by one of the game's programs (a launcher that starts
+    the real game, or a runner, from another folder) and makes each one the
+    game too, by its exact file (`follow <path>`; the stream also gives it
+    to the game's sound and remembers it, so resuming and closing the game
+    work after the launcher has quit). Only a program started after its
+    parent (process ids are reused); a launcher that has just quit still
+    counts as the parent for 15 s. Never followed (`follow-refused <path>`,
+    logged): Windows' own programs, shells, Explorer, browsers and Steam (as
+    for custom commands), store apps (EA, Ubisoft Connect, Battle.net, Epic,
+    GOG Galaxy, the Xbox app...), embedded browsers (WebView2, CEF), and
+    chat, mail, office and editor programs. A launcher that quits within
+    300 ms of starting the game may not be seen.
   - Input reaches the host only while a window of a program from the game's
     folder is in front. Releases always get through, so nothing stays held.
     Keys that would leave the game are never sent: the Windows keys,

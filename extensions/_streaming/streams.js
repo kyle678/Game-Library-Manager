@@ -36,7 +36,7 @@
 const crypto = require('crypto');
 const path = require('path');
 const { BrowserWindow, desktopCapturer, screen } = require('electron');
-const { InputSink, CursorHider, GameAudio, safeGameFolder, gameIdentity, unsafeGameProgram } = require('./input');
+const { InputSink, CursorHider, GameAudio, safeGameFolder, gameIdentity, unsafeGameProgram, rememberFollowed } = require('./input');
 const { gameFullscreenKey, fullscreenKeyCodes } = require('./fullscreen-key');
 
 const PRELOAD = path.join(__dirname, 'window-preload.js');
@@ -370,6 +370,11 @@ class HostSession {
     if (this.ended) return;
     if (e.failed) {
       this.end(`The host couldn't follow the game window: ${e.failed}`);
+    } else if (typeof e.followed === 'string') {
+      // A program the game started (its launcher's game, from another folder): the game too.
+      this.ctx.log.info(`Stream of ${this.title}: ${e.followed} is the game too (started by it)`);
+      rememberFollowed(this.game.id, e.followed);
+      if (this.audio) this.audio.addGameProgram(e.followed);
     } else if (typeof e.fill === 'string') {
       if (e.fill === 'on') this.filled = true;
       else if (e.fill === 'off' || e.fill === 'changed' || e.fill === 'already') this.filled = false;

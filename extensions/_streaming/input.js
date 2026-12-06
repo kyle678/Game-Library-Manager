@@ -247,11 +247,12 @@ class InputSink {
    * @param {boolean} [opts.hidePointer] keep every Windows pointer blank for the whole stream, so the
    *        capture never draws one (Phone Streaming); this.pointerReady settles once they are
    * @param {(e: { front?: boolean, procs?: number, failed?: string, adminPrompt?: boolean, region?: 'full'|number[][],
-   *        away?: boolean, untrusted?: true, fill?: string }) => void} [opts.onGame]
+   *        away?: boolean, untrusted?: true, fill?: string, followed?: string }) => void} [opts.onGame]
    *        whether the game is in front, how many of its programs run, or that the helper failed;
    *        away: the game is in front but on another monitor than the streamed one (nothing of it is
    *        shown); untrusted: the streamed display can't be matched to a monitor (nothing is ever shown);
-   *        fill: the helper's answer to fill() (also one that came too late for it)
+   *        fill: the helper's answer to fill() (also one that came too late for it);
+   *        followed: a program the game started (a launcher's game) that is the game from now on
    */
   constructor(helperDir, rect, log, { onNotice = () => {}, gameDir = null, gamePrograms = [], onGame = () => {}, hidePointer = false, padAs = () => 'match' } = {}) {
     this.log = log;
@@ -288,6 +289,8 @@ class InputSink {
           else if (line === 'away 1' || line === 'away 0') this.onGame({ away: line === 'away 1' });
           else if (line === 'display-untrusted') this.onGame({ untrusted: true });
           else if (line.startsWith('fx-refused ')) this.log.info(`input helper: not treated as the game: ${line.slice(11)}`);
+          else if (line.startsWith('follow ')) this.onGame({ followed: line.slice(7) });
+          else if (line.startsWith('follow-refused ')) this.log.info(`input helper: started by the game, but not treated as the game: ${line.slice(15)}`);
           else if (/^fill [a-z-]+$/.test(line)) {
             const result = line.slice(5);
             this.onGame({ fill: result });
@@ -636,12 +639,27 @@ function unsafeGameProgram(program) {
  * (8.3 names and links resolved), and the path it was seen running from after
  * the app launched it (ctx.games.programs: Windows may run another file, as
  * for app aliases). Never the program's folder. Everything comes from the app
- * (ctx.games), nothing from the client.
+ * (ctx.games), nothing from the client. Also, for any game, the programs a
+ * stream of it saw its own programs start since this app started
+ * (rememberFollowed: a launcher that starts the real game from another folder),
+ * so a running game can be resumed and closed after its launcher has quit.
  * @returns {{ dir: string, programs: string[], refused: { program: string, why: string }[], custom: boolean,
  *   program: string|null }} program: the custom command's program as configured
  *   refused: programs left out as unsafe; for a stream, a refused configured
  *   program means the game can't be streamed (see streams.js)
  */
+/** gameId -> Set of exact programs the helper followed from the game's own (FollowLaunched in input-helper.cs). */
+const followedPrograms = new Map();
+const MAX_FOLLOWED = 8;
+
+/** A program the input helper saw the game start, and made the game too (see gameIdentity). */
+function rememberFollowed(gameId, program) {
+  if (typeof gameId !== 'string' || typeof program !== 'string' || unsafeGameProgram(program)) return;
+  let set = followedPrograms.get(gameId);
+  if (!set) followedPrograms.set(gameId, set = new Set());
+  if (set.size < MAX_FOLLOWED) set.add(path.win32.resolve(program).toLowerCase());
+}
+
 function gameIdentity(ctx, game) {
   const command = game && game.launchCommand;
   const custom = Boolean(command && command.custom && command.kind === 'custom');
@@ -663,6 +681,7 @@ function gameIdentity(ctx, game) {
     const learned = ctx && ctx.games && typeof ctx.games.programs === 'function' ? ctx.games.programs(game.id) : [];
     for (const program of learned || []) add(program);
   }
+  for (const program of (game && followedPrograms.get(game.id)) || []) add(program);
   return { dir: game.path, programs, refused, custom, program: custom ? command.program : null };
 }
 
@@ -684,5 +703,5 @@ async function closeGame(helperDir, game, graceSeconds = 20) {
 
 module.exports = {
   InputSink, CursorHider, GameAudio, parseRegion, toCommand, padKind, closeGame, idleMs, safeGameFolder,
-  unsafeGameProgram, gameIdentity, KEYS,
+  unsafeGameProgram, gameIdentity, rememberFollowed, KEYS,
 };
