@@ -151,6 +151,11 @@ Click here to bring it back.`);
           hostStats = msg;
           if (menuOpen) renderPictureNow();
           break;
+        case 'fullscreen':
+          windowFull = msg.on === true;
+          syncKeyboardLock();
+          renderMenu();
+          break;
         case 'notice':
           if (/controller|ViGEmBus/i.test(String(msg.text))) padNotice = String(msg.text);
           showHint(String(msg.text || ''));
@@ -303,9 +308,18 @@ Click here to bring it back.`);
   // ---------- keyboard and mouse ----------
   //
   // Click the picture to control the game: the mouse is locked to this window
-  // and keys go to the host. Ctrl+Alt+Shift+Z (or opening the menu) gives them
-  // back. Mouse moves go on the 'input' channel (may be lost), everything else
-  // on 'input-keys'.
+  // and keys go to the host, Esc included (games pause with it). Ctrl+Alt+Shift+Z
+  // (or opening the menu) gives them back. Mouse moves go on the 'input'
+  // channel (may be lost), everything else on 'input-keys'.
+  //
+  // Esc: Chromium lets go of a locked mouse on Escape before this page sees the
+  // key, unless the page is in full screen with navigator.keyboard.lock()
+  // covering Escape. So the page is always in full screen inside its window
+  // (main.js: the window isn't fullscreenable, so that fills the window and
+  // nothing else; the window's own full screen is main.js's setFullScreen) and
+  // keeps Escape locked. Esc then comes here as any key: to the host while
+  // playing, closes the menu while it's open. Holding Esc for about two
+  // seconds still makes Chromium leave full screen and let go of the mouse.
 
   const channels = {};
   let captured = false;
@@ -315,6 +329,13 @@ Click here to bring it back.`);
   const heldButtons = new Set(); // mouse buttons sent down
   let wheelY = 0;
   let wheelX = 0;
+  let windowFull = false; // the window is full screen (F11), not just the page inside it
+  // Ctrl+Alt+Shift: the modifier that completes it is held back until the
+  // next key, so the window's shortcuts (Ctrl+Alt+Shift+Z ...) never reach the
+  // game as Ctrl+Alt+Shift. The other two have been sent, and a shortcut lets
+  // go of them on the host at once.
+  const MODIFIERS = new Set(['ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight']);
+  let heldBackMod = null;
   const BUTTONS = { 0: 0, 1: 2, 2: 1, 3: 3, 4: 4 }; // DOM order -> left, right, middle, back, forward
 
   const canControl = () => Boolean(channels['input-keys'] && channels['input-keys'].readyState === 'open');
@@ -327,7 +348,7 @@ Click here to bring it back.`);
 
   function controlHint() {
     if (!canControl()) return 'Ctrl+Alt+Shift+O: menu · Double-click or F11: full screen · Close the window to stop';
-    if (captured) return `Ctrl+Alt+Shift+O: menu · Ctrl+Alt+Shift+Z: let go of the mouse and keyboard · F11: full screen`;
+    if (captured) return 'Ctrl+Alt+Shift+Z releases the mouse · Ctrl+Alt+Shift+O: menu';
     return `Click the picture to ${desktop ? 'take control' : 'play'} · Ctrl+Alt+Shift+O: menu · Double-click or F11: full screen`;
   }
 
@@ -335,6 +356,38 @@ Click here to bring it back.`);
     channels[channel.label] = channel;
     channel.onopen = () => showHint(controlHint());
     channel.onclose = () => { if (captured) release(); };
+  }
+
+  /**
+   * Keys Chromium leaves to this page: Escape always (see above), and while
+   * playing in a full-screen window every key (Alt+Tab, the Windows key...).
+   * A window that isn't full screen leaves those to Windows.
+   */
+  function syncKeyboardLock() {
+    if (!navigator.keyboard) return;
+    if (!document.fullscreenElement) {
+      navigator.keyboard.unlock();
+      if (!ended) bridge.send({ type: 'page-fullscreen' }); // main.js puts it back
+      return;
+    }
+    navigator.keyboard.lock(captured && windowFull ? undefined : ['Escape']).catch(() => {});
+  }
+
+  function flushHeldBackMod() {
+    if (!heldBackMod) return;
+    held.add(heldBackMod);
+    sendKey({ t: 'k', c: heldBackMod, d: 1 });
+    heldBackMod = null;
+  }
+
+  /** A window shortcut was pressed while playing: the modifiers held for it come up on the host. */
+  function dropModifiers() {
+    heldBackMod = null;
+    for (const code of [...held]) {
+      if (!MODIFIERS.has(code)) continue;
+      held.delete(code);
+      sendKey({ t: 'k', c: code, d: 0 });
+    }
   }
 
   function lockPointer() {
@@ -350,7 +403,7 @@ Click here to bring it back.`);
     if (captured || ended || menuOpen || !canControl()) return;
     captured = true;
     if (!absolute) lockPointer();
-    if (document.fullscreenElement && navigator.keyboard) navigator.keyboard.lock().catch(() => {});
+    syncKeyboardLock();
     document.body.classList.add('captured');
     menuBtn.hidden = true;
     showHint(controlHint());
@@ -361,6 +414,7 @@ Click here to bring it back.`);
     if (held.size || heldButtons.size) sendKey({ t: 'r' });
     held.clear();
     heldButtons.clear();
+    heldBackMod = null;
   }
 
   function release() {
@@ -369,8 +423,9 @@ Click here to bring it back.`);
     sendKey({ t: 'r' });
     held.clear();
     heldButtons.clear();
+    heldBackMod = null;
     if (document.pointerLockElement) document.exitPointerLock();
-    if (navigator.keyboard) navigator.keyboard.unlock();
+    syncKeyboardLock();
     document.body.classList.remove('captured');
     if (!ended && !menuOpen) showHint(controlHint());
     syncCursor();
@@ -392,16 +447,11 @@ Click here to bring it back.`);
   const toggleAbsolute = () => setAbsolute(!absolute);
 
   document.addEventListener('pointerlockchange', () => {
-    // Lost the lock (Esc held, Alt+Tab, another window): stop sending.
+    // Lost the lock (Alt+Tab, another window, Esc held down): stop sending.
     if (!document.pointerLockElement && captured && !absolute) release();
   });
   window.addEventListener('blur', () => { if (captured) release(); else releaseHeld(); });
-  document.addEventListener('fullscreenchange', () => {
-    renderMenu();
-    if (!navigator.keyboard) return;
-    if (document.fullscreenElement && captured) navigator.keyboard.lock().catch(() => {});
-    else navigator.keyboard.unlock();
-  });
+  document.addEventListener('fullscreenchange', syncKeyboardLock);
 
   /** Where the pointer is on the picture, 0-65535 each way (the video is letterboxed). */
   function pictureSpot(e) {
@@ -636,10 +686,9 @@ Click here to bring it back.`);
 
   // ---------- full screen ----------
 
-  function toggleFullscreen() {
-    if (document.fullscreenElement) document.exitFullscreen();
-    else document.documentElement.requestFullscreen().catch(() => {});
-  }
+  // The window's full screen, which main.js does (the page is already full
+  // screen inside the window, see "keyboard and mouse").
+  const toggleFullscreen = () => bridge.send({ type: 'fullscreen', on: !windowFull });
 
   video.addEventListener('dblclick', () => { if (!captured && !menuOpen) toggleFullscreen(); });
 
@@ -845,7 +894,7 @@ Click here to bring it back.`);
     $('volumeValue').textContent = audio.muted ? 'off' : String(Math.round(audio.volume * 100));
     setToggle('mute', audio.muted);
     setToggle('stats', !statsEl.hidden);
-    setToggle('fullscreen', Boolean(document.fullscreenElement));
+    setToggle('fullscreen', windowFull);
     menuEl.querySelector('[data-setting="mouse"]').closest('.menu-row').hidden = !desktop;
     $('mouseNote').textContent = !desktop
       ? `The mouse stays in this window and only reaches ${streamTitle || 'the game'}.`
@@ -861,6 +910,7 @@ Click here to bring it back.`);
     $('menuKeys').textContent = [
       'Ctrl+Alt+Shift+O  menu (or hold Back + Start)',
       'Ctrl+Alt+Shift+Z  let go of the mouse and keyboard',
+      'Esc  goes to the game while playing',
       `Ctrl+Alt+Shift+Q  quality · S stats · M mute${desktop ? ' · X mouse mode' : ''}`,
       'F11 or double-click  full screen',
     ].join('\n');
@@ -921,7 +971,10 @@ Click here to bring it back.`);
     const action = shortcut(e);
     if (action) {
       e.preventDefault();
-      if (!e.repeat) action();
+      if (!e.repeat) {
+        if (captured) dropModifiers();
+        action();
+      }
       return;
     }
     if (menuOpen) {
@@ -930,10 +983,16 @@ Click here to bring it back.`);
     }
     if (!captured) return;
     e.preventDefault();
+    if (MODIFIERS.has(e.code) && e.ctrlKey && e.altKey && e.shiftKey) {
+      if (!held.has(e.code) && !e.repeat) heldBackMod = e.code; // wait: a shortcut may follow
+      if (heldBackMod === e.code) return;
+    }
+    flushHeldBackMod();
     held.add(e.code);
     sendKey({ t: 'k', c: e.code, d: 1 }); // repeats too, as a real keyboard does
   });
   window.addEventListener('keyup', (e) => {
+    if (e.code === heldBackMod) flushHeldBackMod(); // no shortcut came: the game gets it after all
     if (!captured && !held.has(e.code)) return;
     e.preventDefault();
     if (held.delete(e.code)) sendKey({ t: 'k', c: e.code, d: 0 });
