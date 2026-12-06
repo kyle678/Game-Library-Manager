@@ -321,7 +321,7 @@ extension can't call or receive them.
 
 | Member | Description |
 | --- | --- |
-| `ctx.ipc.handle(channel, fn)` | Answer `glm.invoke(id, channel, ...args)` from the page. `fn(...args)` may return a value or a promise; the page gets the result (structured-clone: plain data only). If `fn` throws, the page's promise rejects. Registering the same channel again replaces the handler. |
+| `ctx.ipc.handle(channel, fn)` | Answer `glm.invoke(id, channel, ...args)` from the page. `fn(...args)` may return a value or a promise; the page gets the result (structured-clone: plain data only). If `fn` throws, the page's promise rejects. Registering a channel that already has a handler throws. |
 | `ctx.ipc.send(channel, payload)` | Deliver `payload` to `glm.on(id, channel, cb)` listeners in the page. Ignored after the extension is turned off. Not queued: a message sent while the window is loading or reloading is lost, so the page should also ask for current state with `glm.invoke` when its script starts. |
 
 Calling a channel with no handler, or an extension that isn't running, rejects
