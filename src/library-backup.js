@@ -1,7 +1,7 @@
 // Export and import of everything the user has set up in the library:
 // folders, favorites, recently played, hidden games, collections, play time,
 // edited names and genres, custom covers, chosen save folders, launch choices,
-// custom launch commands and launch arguments,
+// custom launch commands, launch arguments and full screen shortcuts,
 // and each extension's saved data (its 'ext:<id>' store key). Which extensions
 // are turned on is not included. (Save file backups themselves are not included.)
 // Also what is remembered of every game ever scanned ('knownGames'), so
@@ -9,6 +9,7 @@
 // Caches that are cheap to rebuild (folder sizes) are left out.
 
 const launchCommand = require('./launch-command');
+const fullscreenKey = require('./fullscreen-key');
 
 const BACKUP_FORMAT = 'game-library-manager-backup';
 const BACKUP_VERSION = 1;
@@ -121,6 +122,16 @@ function cleanLaunchArgs(input) {
     }
   }
   return Object.keys(clean).length > 0 ? clean : undefined;
+}
+
+/** A game's full screen shortcut ('' = none), checked as when the user saves one. */
+function cleanFullscreenKey(input) {
+  if (input === '') return '';
+  try {
+    return typeof input === 'string' ? fullscreenKey.parseFullscreenKey(input) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // Backups made before AI genre detection became the 'ai-genres' extension have
@@ -252,6 +263,7 @@ function createBackup(store, folders, uiSettings, customCovers = {}, extensionId
       launchTargets: store.get('launchTargets', {}),
       customCommands: store.get('customCommands', {}),
       launchArgs: store.get('launchArgs', {}),
+      fullscreenKeys: store.get('fullscreenKeys', {}),
       knownGames: store.get('knownGames', {}),
       extensionData,
       customCovers,
@@ -301,6 +313,7 @@ function readBackup(parsed, { cleanCollections }) {
       ? Object.keys(d.customCommands).length - Object.keys(cleanMap(d.customCommands, cleanCustomCommand)).length
       : 0,
     launchArgs: cleanMap(d.launchArgs, cleanLaunchArgs),
+    fullscreenKeys: cleanMap(d.fullscreenKeys, cleanFullscreenKey),
     // null: a backup from before uninstalled games were kept; the current ones stay.
     knownGames: isPlainObject(d.knownGames) ? cleanMap(d.knownGames, cleanKnownGame) : null,
     extensionData,
@@ -322,6 +335,7 @@ function applyBackup(store, data) {
   store.set('launchTargets', data.launchTargets);
   store.set('customCommands', data.customCommands);
   store.set('launchArgs', data.launchArgs);
+  store.set('fullscreenKeys', data.fullscreenKeys);
   if (data.knownGames) store.set('knownGames', data.knownGames);
   // Only extensions the backup has data for are replaced; others keep theirs.
   for (const [id, extData] of Object.entries(data.extensionData)) store.set(`ext:${id}`, extData);

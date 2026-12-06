@@ -190,6 +190,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (game) saveLaunchArgs(game);
       return;
     }
+    if (e.key === 'Enter' && e.target.id === 'fullscreenKeyInput') {
+      e.preventDefault();
+      const game = allGames.find(g => g.id === modalGameId);
+      if (game) saveFullscreenKey(game);
+      return;
+    }
     if (e.key === 'Escape') {
       closeModal();
       closeSettings();
@@ -1561,10 +1567,10 @@ function launchTargetName(game, target = game.launchTarget) {
   return fileNameOf(target);
 }
 
-/** Copies the launch fields the main process sends (launchTarget, customCommand, launchArgs, launchCommand) onto a game. */
+/** Copies the launch fields the main process sends (launchTarget, customCommand, launchArgs, launchCommand, fullscreenKey) onto a game. */
 function applyLaunchInfo(game, info) {
   if (!info) return;
-  for (const key of ['launchTarget', 'launchCommand', 'customCommand', 'launchArgs']) {
+  for (const key of ['launchTarget', 'launchCommand', 'customCommand', 'launchArgs', 'fullscreenKey']) {
     if (info[key] !== undefined) game[key] = info[key];
   }
 }
@@ -1634,6 +1640,20 @@ function launchOptionsSectionHTML(game) {
         ${ownTarget === 'steam' ? '<p class="setting-hint">Steam asks you to allow arguments each time a game is started with them, and adds them to the launch options set in Steam.</p>' : ''}
       </div>` : '';
 
+  // The full screen shortcut Game Streaming presses on this PC ("Toggle full screen").
+  const fk = game.fullscreenKey || { key: '', saved: null };
+  const fullscreenRow = game.launchTarget ? `
+      <div class="launch-args-row">
+        <label for="fullscreenKeyInput">Full screen shortcut</label>
+        <div class="lcf-row">
+          <input type="text" id="fullscreenKeyInput" class="lcf-input" spellcheck="false" autocomplete="off"
+                 value="${escapeHtml(fk.key || '')}" placeholder="None (e.g. F11 or Alt+Enter)">
+          <button type="button" class="action-btn secondary small" data-action="save-fullscreen-key">Save</button>
+          ${fk.saved !== null ? '<button type="button" class="action-btn secondary small" data-action="reset-fullscreen-key" title="F11 while a custom command is the Launch button, none otherwise">Default</button>' : ''}
+        </div>
+        <p class="setting-hint">What switches the game between a window and full screen. Game Streaming's Toggle full screen presses it on this PC${fk.key ? '' : '; with none, Fill the screen makes the game’s window cover the screen instead'}. Ctrl, Alt or Shift plus a key, or an F-key alone.</p>
+      </div>` : '';
+
   const count = launchOptions.length + (custom ? 1 : 0);
   return panelSectionHTML({
     key: 'launch-options',
@@ -1642,7 +1662,7 @@ function launchOptionsSectionHTML(game) {
     bodyClass: 'game-detail-exe-list',
     body: `<p class="exe-list-title">Click one to play it; it then becomes the Launch button. Or set the Launch button without playing.</p>${launchOptions.join('')}${customRow}
       ${launchFormGameId === game.id ? launchCommandFormHTML(game) : ''}
-      ${argsRow}`,
+      ${argsRow}${fullscreenRow}`,
   });
 }
 
@@ -1806,6 +1826,24 @@ async function saveLaunchArgs(game) {
   }
   const text = (game.launchArgs || {})[target];
   showNotification(text ? `${launchTargetName(game, target)} starts with: ${text}` : `Arguments for ${launchTargetName(game, target)} cleared`, 'success');
+}
+
+/** Save the full screen shortcut typed in the panel (empty: none), or go back to the default (reset). */
+async function saveFullscreenKey(game, reset = false) {
+  const input = document.getElementById('fullscreenKeyInput');
+  if (!input && !reset) return;
+  const result = await window.api.setFullscreenKey(game.id, reset ? null : input.value);
+  if (!result.success) {
+    showNotification(result.error || 'Could not save the shortcut', 'error');
+    return;
+  }
+  applyLaunchInfo(game, result);
+  if (modalGameId === game.id) {
+    renderGameDetail(game);
+    loadModalHeader(game);
+  }
+  const key = game.fullscreenKey && game.fullscreenKey.key;
+  showNotification(key ? `Full screen shortcut: ${key}` : 'No full screen shortcut: streams use Fill the screen', 'success');
 }
 
 function detailsSectionHTML(game, extraRows = '') {
@@ -2055,6 +2093,12 @@ function handleModalAction(e) {
       break;
     case 'save-launch-args':
       saveLaunchArgs(game);
+      break;
+    case 'save-fullscreen-key':
+      saveFullscreenKey(game);
+      break;
+    case 'reset-fullscreen-key':
+      saveFullscreenKey(game, true);
       break;
     case 'open-folder':
       openGameFolder(game);

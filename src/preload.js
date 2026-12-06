@@ -32,6 +32,8 @@ contextBridge.exposeInMainWorld('api', {
   removeLaunchCommand: (gameId) => ipcRenderer.invoke('remove-launch-command', gameId),
   previewLaunchCommand: (gameId, command) => ipcRenderer.invoke('preview-launch-command', gameId, command),
   setLaunchArgs: (gameId, target, args) => ipcRenderer.invoke('set-launch-args', gameId, target, args),
+  // The game's full screen shortcut ('F11', '' for none, null for the default); checked in the main process.
+  setFullscreenKey: (gameId, text) => ipcRenderer.invoke('set-fullscreen-key', gameId, text),
   browseLaunchPath: (kind, current) => ipcRenderer.invoke('browse-launch-path', kind, current),
   openGameFolder: (gameId) => ipcRenderer.invoke('open-game-folder', gameId),
   loadCoverImage: (gameId, kind = 'cover') => ipcRenderer.invoke('load-cover-image', gameId, kind),

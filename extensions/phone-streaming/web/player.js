@@ -22,6 +22,7 @@ window.PhonePlayer = (deps) => {
   let game = null;
   let overlayKey = null;  // the PC's stats overlay shortcut (set there), or null: no menu item
   let pcFilled = false;   // the game's window was made to fill the PC's screen (Fill the screen)
+  let pcFullKey = null;   // the game's full screen shortcut on the PC ('F11'): the menu presses it instead
   let active = false;     // a stream is open in this view
   let ended = true;       // the stream is over (the view may still show why)
   let pending = [];       // events that arrived before the start request answered
@@ -119,7 +120,11 @@ window.PhonePlayer = (deps) => {
         case 'candidate': if (pc && msg.candidate) await pc.addIceCandidate(msg.candidate); break;
         case 'stats': hostStats = msg; break;
         case 'notice': hint(String(msg.text || ''), 8000); break;
-        case 'fill': pcFilled = msg.on === true; renderMenu(); break;
+        case 'fill':
+          pcFilled = msg.on === true;
+          if (msg.key !== undefined) pcFullKey = typeof msg.key === 'string' && msg.key.length <= 40 ? msg.key : null;
+          renderMenu();
+          break;
         case 'paused':
           paused = msg.paused !== false;
           if (!paused) status(firstFrame ? '' : 'Waiting for the picture…');
@@ -154,6 +159,7 @@ window.PhonePlayer = (deps) => {
     pending = [];
     paused = false;
     pcFilled = false;
+    pcFullKey = null;
     firstFrame = false;
     hostStats = null;
     channels = {};
@@ -526,9 +532,9 @@ If the PC shows a message, it needs an answer there.`);
       list.push({ id: 'pc-overlay', text: `PC stats overlay (${overlayKey})`, note: 'Shows or hides it on the PC, as pressing the shortcut there does', action: pressOverlayKey });
     }
     if (sessionId && !ended) {
-      list.push(pcFilled
-        ? { id: 'pc-fill', text: 'Restore window', note: 'Puts the game’s window on the PC back as it was', action: toggleFill }
-        : { id: 'pc-fill', text: 'Fill the screen', note: 'For a game in a window on the PC (such as an emulator)', action: toggleFill });
+      if (pcFullKey && !pcFilled) list.push({ id: 'pc-fill', text: `Toggle full screen (${pcFullKey})`, note: `Presses ${pcFullKey} for the game on the PC, as pressing it there does`, action: toggleFill });
+      else if (pcFilled) list.push({ id: 'pc-fill', text: 'Restore window', note: 'Puts the game’s window on the PC back as it was', action: toggleFill });
+      else list.push({ id: 'pc-fill', text: 'Fill the screen', note: 'For a game in a window on the PC (such as an emulator)', action: toggleFill });
     }
     if (fullscreenSupported()) {
       list.push({ id: 'fullscreen', text: 'Full screen', value: isFullscreen() ? 'On' : 'Off', change: () => (isFullscreen() ? exitFullscreen() : enterFullscreen()) });
@@ -567,6 +573,7 @@ If the PC shows a message, it needs an answer there.`);
     deps.api('POST', '/api/stream/fill', { sessionId })
       .then((r) => {
         pcFilled = Boolean(r && r.filled);
+        if (r && r.key !== undefined) pcFullKey = typeof r.key === 'string' && r.key.length <= 40 ? r.key : null;
         if (r && r.text) hint(String(r.text), 5000);
         renderMenu();
       })

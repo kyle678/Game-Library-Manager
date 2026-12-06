@@ -346,6 +346,25 @@ class InputSink {
    * 'not-front' | 'none' | 'changed' | 'failed', or 'busy' while one is under way.
    */
   fill(on) {
+    return this._askWindow(`fill ${on ? 1 : 0}`);
+  }
+
+  /**
+   * "Toggle full screen": press the game's own full screen shortcut (codes:
+   * KeyboardEvent.code values, modifiers first; see fullscreen-key.js) on this
+   * PC, only while the game is in front, with the picture black until its
+   * window has changed (input-helper.cs FullscreenKey). Never from a client's
+   * event (send). Resolves to 'pressed' | 'not-front' | 'refused' | 'failed',
+   * or 'busy' while a window change is under way.
+   */
+  pressFullscreenKey(codes) {
+    const keys = Array.isArray(codes) ? codes.map(c => KEYS.get(c)) : [];
+    if (!keys.length || keys.length > 4 || keys.some(k => !k)) return Promise.resolve('refused');
+    return this._askWindow(`fskey ${keys.map(k => `${k[0]} ${k[1] ? 1 : 0}`).join(' ')}`);
+  }
+
+  /** A change of the game's window: one at a time, answered by a "fill <result>" line. */
+  _askWindow(line) {
     if (this.closed || !this.proc) return Promise.resolve('failed');
     if (this.fillWaiting) return Promise.resolve('busy');
     return new Promise((resolve) => {
@@ -354,9 +373,9 @@ class InputSink {
         if (this.fillWaiting === done) this.fillWaiting = null;
         resolve(result);
       };
-      const timer = setTimeout(() => done('failed'), 5000);
+      const timer = setTimeout(() => done('failed'), 6000);
       this.fillWaiting = done;
-      this._write([`fill ${on ? 1 : 0}`]);
+      this._write([line]);
     });
   }
 

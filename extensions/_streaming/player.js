@@ -24,6 +24,7 @@
   let streamTitle = '';
   let canStopGame = false;
   let hostFilled = false; // the game's window was made to fill the host's screen (Fill the screen)
+  let hostFullKey = null; // the game's full screen shortcut on the host ('F11'): the menu presses it instead
   // Picture settings for this stream (the menu can save them as the defaults).
   const picture = { quality: 'auto', fps: 60, priority: 'balanced' };
   const QUALITY_NAMES = { auto: 'Automatic', high: 'High (1080p)', medium: 'Medium (720p)', low: 'Low (540p)' };
@@ -79,32 +80,29 @@
     peekMenuButton();
   });
 
-  // Hide this PC's pointer over a game while this window is in front, also
-  // before it's clicked (a click anywhere on the picture starts playing). The
-  // pointer comes back when it leaves the picture, the window loses focus, the
-  // picture is hidden, the menu is open or the stream ends. A shared desktop
-  // keeps it until it's clicked.
+  // Hide this PC's pointer over a game only while playing (the mouse is
+  // locked then, and the picture shows the host's pointer). Once control is
+  // given back (Ctrl+Alt+Shift+Z, the menu, Alt+Tab ...) this PC's own pointer
+  // shows again at once, also over the picture: hiding it there would leave
+  // only the host's pointer in the picture, standing still (and, for a game in
+  // a small window, inside that window), which looks like a mouse that's stuck,
+  // with no way to tell it's free (a full-screen window is all picture).
   //
   // Two ways at once: cursor: none on the page, and (because some PCs keep
   // showing the pointer anyway) main.js swaps Windows' pointers for blank ones
-  // while the page asks for it (input.js CursorHider), only over the picture
-  // or while playing, so the title bar and other windows keep a pointer.
-  let overPicture = false;
+  // while the page asks for it (input.js CursorHider).
   let osCursorHidden = false;
   function syncCursor() {
-    const hide = !desktop && !ended && !paused && !menuOpen && firstFrameShown && document.hasFocus();
+    const hide = captured && !absolute && !desktop && !ended && !paused && !menuOpen && firstFrameShown && document.hasFocus();
     document.body.classList.toggle('hide-cursor', hide);
-    const osHide = hide && (captured || overPicture);
+    const osHide = hide;
     if (osHide !== osCursorHidden) {
       osCursorHidden = osHide;
       bridge.send({ type: 'cursor', hide: osHide });
     }
   }
   window.addEventListener('focus', syncCursor);
-  window.addEventListener('blur', () => { overPicture = false; syncCursor(); });
-  video.addEventListener('mousemove', () => { if (!overPicture) { overPicture = true; syncCursor(); } });
-  video.addEventListener('mouseleave', () => { overPicture = false; syncCursor(); });
-  document.documentElement.addEventListener('mouseleave', () => { overPicture = false; syncCursor(); });
+  window.addEventListener('blur', syncCursor);
 
   bridge.on(async (msg) => {
     if (!msg || ended) return;
@@ -154,6 +152,7 @@ Click here to bring it back.`);
           break;
         case 'fill':
           hostFilled = msg.on === true;
+          if (msg.key !== undefined) hostFullKey = typeof msg.key === 'string' && msg.key.length <= 40 ? msg.key : null;
           renderMenu();
           break;
         case 'fullscreen':
@@ -325,6 +324,14 @@ Click here to bring it back.`);
   // keeps Escape locked. Esc then comes here as any key: to the host while
   // playing, closes the menu while it's open. Holding Esc for about two
   // seconds still makes Chromium leave full screen and let go of the mouse.
+  //
+  // Always a way out while playing: Ctrl+Alt+Shift+Z (in every state, the
+  // menu open too), Ctrl+Alt+Shift+O (the menu), and the keys Windows uses to
+  // switch away (Alt+Tab, the Windows key, Ctrl+Esc): in a full-screen window
+  // the page catches those, and the host never gets them anyway (the helper
+  // drops them), so here they let go of the mouse and keyboard, and pressing
+  // them again then reaches Windows. Each Esc that goes to the game shows the
+  // way out again, since Esc no longer frees the mouse.
 
   const channels = {};
   let captured = false;
@@ -351,9 +358,10 @@ Click here to bring it back.`);
   }
   const sendKey = event => sendOn('input-keys', event);
 
+  const RELEASE_HINT = 'Ctrl+Alt+Shift+Z (or Alt+Tab) releases the mouse';
   function controlHint() {
     if (!canControl()) return 'Ctrl+Alt+Shift+O: menu · Double-click or F11: full screen · Close the window to stop';
-    if (captured) return 'Ctrl+Alt+Shift+Z releases the mouse · Ctrl+Alt+Shift+O: menu';
+    if (captured) return `${RELEASE_HINT} · Ctrl+Alt+Shift+O: menu`;
     return `Click the picture to ${desktop ? 'take control' : 'play'} · Ctrl+Alt+Shift+O: menu · Double-click or F11: full screen`;
   }
 
@@ -423,7 +431,11 @@ Click here to bring it back.`);
   }
 
   function release() {
-    if (!captured) return;
+    if (!captured) {
+      // Not playing, but the mouse is still held (it shouldn't be): let it go all the same.
+      if (document.pointerLockElement) document.exitPointerLock();
+      return;
+    }
     captured = false;
     sendKey({ t: 'r' });
     held.clear();
@@ -911,11 +923,14 @@ Click here to bring it back.`);
     $('stopGame').hidden = !canStopGame || ended;
     // A game only: its window on the host made borderless and as big as the screen, or back.
     $('fillBtn').hidden = desktop || ended;
-    $('fillBtn').textContent = hostFilled ? 'Restore window' : 'Fill the screen';
+    const useKey = hostFullKey && !hostFilled;
+    $('fillBtn').textContent = useKey ? `Toggle full screen (${hostFullKey})` : hostFilled ? 'Restore window' : 'Fill the screen';
     $('fillNote').hidden = desktop || ended;
-    $('fillNote').textContent = hostFilled
-      ? `${streamTitle || 'The game'} fills ${hostName}'s screen. Restore window puts it back (so does ending the stream).`
-      : `For a game in a window on ${hostName} (such as an emulator): makes it fill the screen there.`;
+    $('fillNote').textContent = useKey
+      ? `Presses ${hostFullKey} for ${streamTitle || 'the game'} on ${hostName}, as pressing it there does.`
+      : hostFilled
+        ? `${streamTitle || 'The game'} fills ${hostName}'s screen. Restore window puts it back (so does ending the stream).`
+        : `For a game in a window on ${hostName} (such as an emulator): makes it fill the screen there.`;
     menuEl.querySelector('[data-act="disconnect"]').textContent = ended ? 'Close this window' : 'Disconnect';
     $('endNote').textContent = ended ? '' : canStopGame
       ? `Disconnect leaves ${streamTitle || 'the game'} running on ${hostName}; Stop the game closes it there.`
@@ -949,6 +964,7 @@ Click here to bring it back.`);
   /** This window's own shortcuts: never sent to the host. */
   function shortcut(e) {
     if (e.code === 'F11') return toggleFullscreen;
+    if (captured && leavesWindow(e)) return release;
     if (!(e.ctrlKey && e.altKey && e.shiftKey)) return null;
     switch (e.code) {
       case 'KeyO': return toggleMenu;
@@ -959,6 +975,14 @@ Click here to bring it back.`);
       case 'KeyQ': return nextQuality;
       default: return null;
     }
+  }
+
+  /** Alt+Tab, Alt+Esc, the Windows keys, Ctrl+Esc: Windows' ways to switch away (see "keyboard and mouse"). */
+  function leavesWindow(e) {
+    if (e.code === 'MetaLeft' || e.code === 'MetaRight' || e.code === 'OSLeft' || e.code === 'OSRight') return true;
+    if (e.code === 'Tab' && e.altKey) return true;
+    if (e.code === 'Escape' && (e.altKey || (e.ctrlKey && !(e.altKey && e.shiftKey)))) return true;
+    return false;
   }
 
   /** Keys while the menu is open: they move around it, none go to the host. */
@@ -1003,6 +1027,8 @@ Click here to bring it back.`);
     flushHeldBackMod();
     held.add(e.code);
     sendKey({ t: 'k', c: e.code, d: 1 }); // repeats too, as a real keyboard does
+    // Esc went to the game, not to this window: say how to get the mouse back.
+    if (e.code === 'Escape' && !e.repeat) showHint(`Esc went to the game · ${RELEASE_HINT}`);
   });
   window.addEventListener('keyup', (e) => {
     if (e.code === heldBackMod) flushHeldBackMod(); // no shortcut came: the game gets it after all

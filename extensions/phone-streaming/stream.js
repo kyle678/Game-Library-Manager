@@ -17,8 +17,9 @@
  *   POST /api/stream/stop    { sessionId, closeGame }
  *   POST /api/stream/overlay-key { sessionId }  press the stats overlay shortcut set
  *                            in Settings (overlay-key.js): the phone never names keys
- *   POST /api/stream/fill    { sessionId } -> { filled, text }  "Fill the screen" / "Restore
- *                            window" (HostSession.toggleFill): the phone never names a window
+ *   POST /api/stream/fill    { sessionId } -> { filled, text, key }  "Toggle full screen (<key>)"
+ *                            (the game's own shortcut, set in the app), else "Fill the screen" /
+ *                            "Restore window" (HostSession.toggleFill): the phone never names a window or a key
  * Events to the page: 'signal' { sessionId, msg }, 'stream-ended' { sessionId, reason }.
  *
  * One stream at a time. A game whose stream ended without being stopped (the
@@ -182,9 +183,11 @@ function createStreaming(o) {
   }
 
   /**
-   * The phone's "Fill the screen" / "Restore window": the game's own window on
-   * this PC made borderless and the size of the streamed display, or put back
-   * (HostSession.toggleFill picks the window; the phone sends nothing else).
+   * The phone's "Toggle full screen" (the game's full screen shortcut, set in
+   * the app, pressed on this PC) or "Fill the screen" / "Restore window": the
+   * game's own window on this PC made borderless and the size of the streamed
+   * display, or put back (HostSession.toggleFill picks the key or the window;
+   * the phone sends nothing else).
    * Gated as pressOverlayKey: the paired phone that owns the connected stream,
    * with the game in front on the streamed display.
    */

@@ -10,6 +10,7 @@ const { STEAM_GENRES } = require('./steam-appinfo');
 const PlaytimeTracker = require('./playtime-tracker');
 const backup = require('./library-backup');
 const launchCommand = require('./launch-command');
+const fullscreenKey = require('./fullscreen-key');
 const saveLocator = require('./save-locator');
 const accent = require('./accent-icon');
 const { ExtensionHost } = require('./extensions/host');
@@ -395,7 +396,7 @@ function forgetGame(id) {
       store.set(key, all);
     }
   };
-  for (const key of ['knownGames', 'playtime', 'gamesMetadata', 'launchTargets', 'customCommands', 'launchArgs', 'saveFolders', 'folderSizes']) dropKey(key);
+  for (const key of ['knownGames', 'playtime', 'gamesMetadata', 'launchTargets', 'customCommands', 'launchArgs', 'fullscreenKeys', 'saveFolders', 'folderSizes']) dropKey(key);
   const covers = store.get('customCovers', {});
   if (covers[id]) {
     fs.rmSync(path.join(coversDir(), covers[id]), { force: true });
@@ -477,6 +478,8 @@ const CUSTOM_TARGET = 'custom';
 //                   so choosing the exe or Steam again goes back to it)
 // 'customCommands': { program, args, startIn, active } — active: it is the Launch button's target
 // 'launchArgs':     { <exe path or 'steam'>: arguments text } for the game's own targets
+// 'fullscreenKeys': the game's full screen shortcut ('F11', 'Alt+Enter') or '' for none; no entry: the
+//                   default, F11 while the Launch button runs a custom command (see fullscreen-key.js)
 
 /** The game's own exe or Steam that the Launch button starts when no custom command is active. */
 function resolveOwnTarget(game, launchTargets = store.get('launchTargets', {})) {
@@ -540,9 +543,11 @@ function placeholderVars(game) {
 /**
  * Sets the launch fields on a scanned game object:
  * launchTarget ('steam', 'custom' or an exe path), launchCommand (read-only
- * summary, also seen by extensions: { kind: 'exe' | 'steam' | 'custom', program, custom, hasArguments }),
- * customCommand ({ program, args, startIn, active } or null) and launchArgs
- * ({ target: text }); the last two are for the window only.
+ * summary, also seen by extensions: { kind: 'exe' | 'steam' | 'custom', program, custom, hasArguments,
+ * fullscreenKey }, fullscreenKey being the game's full screen shortcut or null),
+ * customCommand ({ program, args, startIn, active } or null), launchArgs
+ * ({ target: text }) and fullscreenKey ({ key, saved }: the shortcut in use, '' for
+ * none, and what's saved, null for the default); the last three are for the window only.
  */
 function refreshLaunchInfo(game) {
   game.launchTarget = resolveLaunchTarget(game);
@@ -557,6 +562,10 @@ function refreshLaunchInfo(game) {
   else if (target === CUSTOM_TARGET) game.launchCommand = { kind: 'custom', program: custom.program, custom: true, hasArguments: Boolean(custom.args) };
   else if (target === STEAM_TARGET) game.launchCommand = { kind: 'steam', program: null, custom: false, hasArguments: Boolean(launchArgsFor(game.id, target)) };
   else game.launchCommand = { kind: 'exe', program: target, custom: false, hasArguments: Boolean(launchArgsFor(game.id, target)) };
+  const savedKey = store.get('fullscreenKeys', {})[game.id];
+  const key = fullscreenKey.effectiveFullscreenKey(savedKey, target === CUSTOM_TARGET);
+  game.fullscreenKey = { key, saved: typeof savedKey === 'string' ? savedKey : null };
+  if (game.launchCommand) game.launchCommand.fullscreenKey = key || null;
   return game;
 }
 
@@ -567,6 +576,7 @@ function launchInfo(game) {
     launchCommand: game.launchCommand,
     customCommand: game.customCommand,
     launchArgs: game.launchArgs,
+    fullscreenKey: game.fullscreenKey,
   };
 }
 
@@ -1267,6 +1277,28 @@ function registerIPCHandlers() {
     if (Object.keys(forGame).length > 0) all[game.id] = forGame;
     else delete all[game.id];
     store.set('launchArgs', all);
+    refreshLaunchInfo(game);
+    return { success: true, ...launchInfo(game) };
+  });
+
+  // The game's full screen shortcut (Game Streaming presses it on this PC): text such as 'F11' or
+  // 'Alt+Enter', '' for none, null for the default (F11 while a custom command is the Launch button).
+  ipcMain.handle('set-fullscreen-key', async (event, gameId, text) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    let value;
+    try {
+      if (text === null) value = undefined;
+      else if (typeof text !== 'string') throw new Error('Type a shortcut such as F11 or Alt+Enter');
+      else if (text.trim() === '' || /^none$/i.test(text.trim())) value = '';
+      else value = fullscreenKey.parseFullscreenKey(text);
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+    const all = store.get('fullscreenKeys', {});
+    if (value === undefined) delete all[game.id];
+    else all[game.id] = value;
+    store.set('fullscreenKeys', all);
     refreshLaunchInfo(game);
     return { success: true, ...launchInfo(game) };
   });
@@ -2010,7 +2042,7 @@ function gamesForExtensions({ includeUninstalled = false } = {}) {
  */
 function gameForExtensions(game, metadata = store.get('gamesMetadata', {})) {
   const meta = metadata[game.id] || {};
-  const { customCommand, launchArgs, ...rest } = game;
+  const { customCommand, launchArgs, fullscreenKey: fullscreenKeySetting, ...rest } = game;
   return {
     ...rest,
     launchCommand: game.launchCommand ? { ...game.launchCommand } : null,

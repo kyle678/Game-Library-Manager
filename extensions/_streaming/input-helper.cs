@@ -51,6 +51,12 @@
 //                                     and the size of the streamed monitor, or put it back as it
 //                                     was (also done as the helper exits); prints "fill <on | off |
 //                                     already | not-front | none | changed | failed>" (see Fill)
+//   fskey <scancode> <extended 0|1> ...
+//                                     with "f": press the game's full screen shortcut (up to
+//                                     three of Ctrl, Alt, Shift and then one key), only while
+//                                     the game is in front, with the picture black until its
+//                                     window has changed; prints "fill <pressed | not-front |
+//                                     refused | failed>" (see FullscreenKey)
 // Writes "ready" once started, and "pad-error <text>" if controllers can't be
 // made (ViGEmBus missing).
 //
@@ -410,26 +416,54 @@ static class GlmStreamInput {
   }
 
   static RECT clipRect;
+  static readonly object clipLock = new object(); // the input thread and WatchGame both clip
 
+  static bool SameRect(RECT a, RECT b) {
+    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+  }
+
+  /**
+   * Clip the pointer to AllowedRect. Our own clip always follows the game's
+   * window as it is now (it may have grown or shrunk since, e.g. the game left
+   * or entered full screen): never a stale rectangle. A game's own clip inside
+   * the allowed rectangle is left alone.
+   */
   static void KeepOnDisplay() {
     if (!haveDisplay) return;
-    RECT want = AllowedRect(), now;
-    if (!GetClipCursor(out now)) return;
-    bool inside = now.left >= want.left && now.top >= want.top && now.right <= want.right && now.bottom <= want.bottom;
-    if (inside) return;
-    ClipCursor(ref want);
-    clipRect = want;
-    clipped = true;
+    lock (clipLock) {
+      RECT want = AllowedRect(), now;
+      if (!GetClipCursor(out now)) return;
+      bool ours = clipped && SameRect(now, clipRect);
+      if (ours && SameRect(now, want)) return;
+      bool inside = now.left >= want.left && now.top >= want.top && now.right <= want.right && now.bottom <= want.bottom;
+      if (inside && !ours) return; // the game's own, tighter clip
+      ClipCursor(ref want);
+      clipRect = want;
+      clipped = true;
+    }
   }
 
   /** Let the pointer go again, unless someone else has clipped it since. */
   static void LetGo() {
-    if (!clipped) return;
-    clipped = false;
-    RECT want = clipRect, now;
-    if (GetClipCursor(out now) && now.left == want.left && now.top == want.top && now.right == want.right && now.bottom == want.bottom) {
-      ClipCursorNone(IntPtr.Zero);
+    lock (clipLock) {
+      if (!clipped) return;
+      clipped = false;
+      RECT want = clipRect, now;
+      if (GetClipCursor(out now) && SameRect(now, want)) ClipCursorNone(IntPtr.Zero);
     }
+  }
+
+  /**
+   * From WatchGame, after each look at the windows: while our clip is on, it
+   * follows the game's window at once (not only at the next mouse move), and
+   * it's let go as soon as input isn't allowed (the game isn't in front, it's
+   * on another monitor, the stream is paused), so this PC's pointer is never
+   * kept inside a window that isn't the game's, or inside an old rectangle.
+   */
+  static void FollowClip() {
+    if (!clipped) return;
+    if (!InputAllowed()) { LetGo(); return; }
+    KeepOnDisplay();
   }
 
   static void Send(INPUT input) {
@@ -757,6 +791,19 @@ static class GlmStreamInput {
     return r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom;
   }
 
+  /**
+   * Already full screen: not maximized, no title bar, and as drawn (r:
+   * VisibleBounds, without the invisible resize border) it covers the monitor.
+   * GetWindowRect isn't enough: a maximized window reaches past each edge of
+   * the work area by its resize border, so with the taskbar hidden (auto-hide,
+   * or on another monitor) a maximized window with its title bar "covered" it.
+   */
+  static bool InFullScreen(IntPtr h, int style, RECT r, RECT mon) {
+    if (IsZoomed(h)) return false;
+    if ((style & 0x00C00000) == 0x00C00000) return false; // WS_CAPTION: a title bar
+    return CoversMonitor(r, mon);
+  }
+
   /** Prints "fill on" | "fill off" | "fill already" | "fill not-front" | "fill none" | "fill changed" | "fill failed". */
   static void Fill(bool on) {
     string result;
@@ -775,9 +822,9 @@ static class GlmStreamInput {
     if (GetWindow(h, 4) != IntPtr.Zero) return "none"; // GW_OWNER: a dialog of the game, not its main window
     if (MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != dispMonitor) return "not-front";
     RECT mon, work, r;
-    if (!MonitorRect(dispMonitor, out mon, out work) || !GetWindowRect(h, out r)) return "failed";
-    if (CoversMonitor(r, mon)) return "already"; // exclusive or borderless full screen: left alone
+    if (!MonitorRect(dispMonitor, out mon, out work) || !VisibleBounds(h, out r)) return "failed";
     int style = GetWindowLong(h, GWL_STYLE), ex = GetWindowLong(h, GWL_EXSTYLE);
+    if (InFullScreen(h, style, r, mon)) return "already"; // exclusive or borderless full screen: left alone
     var wp = new WINDOWPLACEMENT { length = Marshal.SizeOf(typeof(WINDOWPLACEMENT)) };
     if (!GetWindowPlacement(h, ref wp)) return "failed";
     int pid;
@@ -831,6 +878,88 @@ static class GlmStreamInput {
     } finally {
       if (hold) ReleasePicture();
     }
+  }
+
+  // ---------- "Toggle full screen": the game's own shortcut ----------
+  // "fskey <scan> <ext> ...": the game's full screen shortcut (the app's
+  // per-game setting, which only the host sends), pressed as a real keyboard
+  // would, only while the game is in front on the streamed display (as every
+  // key here), and never one that leaves or closes the game. The picture is
+  // black from just before the key until the game's window has changed and
+  // stopped changing (then SETTLE_MS in WatchGame, as for Fill).
+  const int FSKEY_HOLD_MS = 60, FSKEY_CHANGE_MS = 1500, FSKEY_QUIET_MS = 250, FSKEY_MAX_MS = 4000;
+
+  /** Prints "fill pressed" | "fill not-front" | "fill refused" | "fill failed". */
+  static void FullscreenKey(string[] p) {
+    string result;
+    lock (focusLock) result = PressFullscreenKey(p);
+    Console.WriteLine("fill " + result);
+    Console.Out.Flush();
+  }
+
+  static string PressFullscreenKey(string[] p) {
+    if (gameDir == null) return "not-front";
+    int n = (p.Length - 1) / 2;
+    if (n < 1 || n > 4 || p.Length != 1 + 2 * n) return "refused";
+    var scans = new int[n];
+    var exts = new bool[n];
+    bool ctrl = false, alt = false;
+    for (int i = 0; i < n; i++) {
+      scans[i] = Int(p, 1 + 2 * i, 1, 0xFF);
+      exts[i] = Int(p, 2 + 2 * i, 0, 1) == 1;
+      bool mod = !exts[i] && (scans[i] == 0x1D || scans[i] == 0x38 || scans[i] == 0x2A);
+      if (i < n - 1 && !mod) return "refused"; // only Ctrl, Alt, Shift before the key
+      if (i == n - 1 && (mod || (exts[i] && (scans[i] == 0x5B || scans[i] == 0x5C || scans[i] == 0x5D)))) return "refused"; // a modifier or a Windows key as the key
+      if (mod && scans[i] == 0x1D) ctrl = true;
+      if (mod && scans[i] == 0x38) alt = true;
+    }
+    int key = scans[n - 1];
+    bool keyExt = exts[n - 1];
+    if (!keyExt && (key == 0x0F || key == 0x01) && (alt || ctrl)) return "refused"; // Alt+Tab, Alt+Esc, Ctrl+Esc
+    if (!keyExt && alt && (key == 0x3E || key == 0x39)) return "refused";           // Alt+F4, Alt+Space
+    if (keyExt && key == 0x53 && ctrl && alt) return "refused";                      // Ctrl+Alt+Del
+    if (!gameFront || gameAway || !dispTrusted) return "not-front";
+    IntPtr h = FrontGameWindow();
+    if (h == IntPtr.Zero || IsIconic(h)) return "not-front";
+    ReleaseAll(); // keys the client still holds would change the shortcut (Shift+F11 ...)
+    if (!HoldPicture()) return "failed";
+    try {
+      if (!InputAllowed() || FrontGameWindow() != h) return "not-front";
+      string last = WindowKey(h), first = last; // before the key: the game may answer it at once
+      for (int i = 0; i < n; i++) Key(scans[i], exts[i], true);
+      Thread.Sleep(FSKEY_HOLD_MS);
+      for (int i = n - 1; i >= 0; i--) Key(scans[i], exts[i], false);
+      // Wait for the window to change (it may also hide and show again, or be
+      // replaced by another of the game's windows), then to stay put.
+      var clock = Stopwatch.StartNew();
+      long quietSince = -1;
+      while (clock.ElapsedMilliseconds < FSKEY_MAX_MS) {
+        Thread.Sleep(20);
+        string now = WindowKey(FrontGameWindow());
+        if (now != last) { last = now; quietSince = clock.ElapsedMilliseconds; continue; }
+        if (last == first && clock.ElapsedMilliseconds >= FSKEY_CHANGE_MS) break; // no change (the game ignored it)
+        if (quietSince >= 0 && clock.ElapsedMilliseconds - quietSince >= FSKEY_QUIET_MS) break;
+      }
+      // The game left the front while changing (some hide their window to change it): bring it back.
+      if (FrontGameWindow() == IntPtr.Zero) {
+        IntPtr g = GameWindow();
+        if (g != IntPtr.Zero) {
+          lastFocusTry = DateTime.MinValue;
+          FocusGame();
+        }
+      }
+      return "pressed";
+    } finally {
+      ReleasePicture();
+      regionWake.Set();
+    }
+  }
+
+  /** What the front game window looks like now, as text to compare. */
+  static string WindowKey(IntPtr h) {
+    RECT r;
+    if (h == IntPtr.Zero || !VisibleBounds(h, out r)) return "none";
+    return h.ToInt64() + ":" + r.left + "," + r.top + "," + r.right + "," + r.bottom + ":" + GetWindowLong(h, GWL_STYLE) + ":" + (IsWindowVisible(h) ? 1 : 0);
   }
 
   // ---------- what of the screen is the game ----------
@@ -1050,6 +1179,7 @@ static class GlmStreamInput {
         Console.Out.Flush();
       }
       if (hold) holdShown.Set(); // "rects 0" is out
+      FollowClip(); // our pointer clip follows the game's window, or is let go
 
       // In front on another monitor: no input or picture meanwhile, and move it
       // to the streamed one (a few tries: one in exclusive full screen may not move).
@@ -1201,6 +1331,7 @@ static class GlmStreamInput {
       case "r": ReleaseAll(); NeutralPads(); LetGo(); break;
       case "front": if (gameDir != null && (!gameFront || gameAway)) FocusGame(); break;
       case "fill": Fill(Int(p, 1, 0, 1) == 1); break;
+      case "fskey": FullscreenKey(p); break;
       case "g":
         // The Guide button opens the Xbox Game Bar, outside the game: never sent.
         if (InputAllowed()) {

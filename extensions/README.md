@@ -294,6 +294,15 @@ launched (and for games that aren't installed):
   Steam.
 - `custom`: `true` for a custom command.
 - `hasArguments`: `true` when arguments are added.
+- `fullscreenKey` (*1.5.6*): the game's **full screen shortcut**, the key
+  combination that switches it between a window and full screen, such as
+  `'F11'` or `'Alt+Enter'`, or `null` for none. The user sets it in the panel
+  (Launch options → Full screen shortcut); the default is `'F11'` while the
+  Launch button runs a custom command, `null` otherwise. Always one to three of
+  `Ctrl`, `Alt`, `Shift` (in that order) plus a key, or an F-key alone; never
+  the Windows keys, Alt+Tab, Alt+F4, Alt+Esc, Ctrl+Esc and the like. Read-only:
+  Game Streaming and Phone Streaming press it on the host for the stream menu's
+  **Toggle full screen** (`_streaming/fullscreen-key.js` checks it again).
 
 What a launch actually started is in the [before-launch](#ctx-reference) and
 after-exit payloads and in `'game-launched'` (see below): `launchWith` /
@@ -1465,12 +1474,21 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
     *Picture* (quality, frame rate, what Automatic aims for, what the host
     sends now, **Save as my defaults**), *Sound* (volume, mute), *Controls*
     (locked or free mouse on a shared desktop, the controllers found and whether the host can use
-    them), *View* (stats overlay, full screen, and for a game **Fill the
-    screen** / **Restore window**: `'stream-fill'` (sessionId), no other
-    arguments; the host makes the game's own main window in front
-    borderless and the size of the streamed display, or puts it back, and
-    puts it back when the stream ends; see `HostSession.toggleFill` and
-    input-helper.cs `Fill`; a window already in full screen is left alone)
+    them), *View* (stats overlay, full screen, and for a game **Toggle full
+    screen (F11)** or **Fill the screen** / **Restore window**: `'stream-fill'`
+    (sessionId), no other arguments -> `{ filled, text, key }`. When the game
+    has a full screen shortcut (`launchCommand.fullscreenKey`, read on the
+    host, never sent by the client) the host presses it through the helper
+    (`fskey`, input-helper.cs `FullscreenKey`), only while the game is in
+    front on the streamed display, with the picture black until the game's
+    window has changed and settled, so the game changes its own window as
+    pressing the key at the host would. Without one, the host makes the
+    game's own main window in front borderless and the size of the streamed
+    display, or puts it back, and puts it back when the stream ends (see
+    `HostSession.toggleFill` and input-helper.cs `Fill`); a window already in
+    full screen (no title bar, not maximized, covering the monitor as drawn)
+    is left alone. The host pushes `{ type: 'fill', on, key }` as the stream
+    connects and after each change, so the menu shows the right item)
     and **Disconnect** (the game
     keeps running) or **Stop the game** (press twice; Game Streaming only:
     `'stream-stop'` with `{ closeGame: true }`, the host ends the stream
@@ -1506,8 +1524,12 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
     settings apply once; moves are read from `pointerrawupdate`, as the mouse
     reports them, rather than once per drawn frame) and keys go to the host; in full screen
     `navigator.keyboard.lock()` also catches keys such as Alt+Tab and the
-    Windows key. Ctrl+Alt+Shift+Z gives control back (a hint at the top says
-    so each time control starts); the Ctrl+Alt+Shift that completes a window
+    Windows key. Ctrl+Alt+Shift+Z gives control back in every state (a hint
+    at the top says so each time control starts, and again each time Esc goes
+    to the game); so do Alt+Tab, the Windows key and Ctrl+Esc, which the
+    page catches in a full-screen window and the host would drop anyway, so
+    there's always a way out (pressing them again then reaches Windows); the
+    Ctrl+Alt+Shift that completes a window
     shortcut is held back, so the shortcut never reaches the host. Esc goes to
     the host: Chromium drops a pointer lock on any Escape key event (before the
     page or `before-input-event` sees it) unless the page is in full screen
@@ -1520,14 +1542,17 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
     (Ctrl+Alt+Shift+X, the host's pointer goes where this one is on the
     picture), and the host refuses free-mouse moves for a game. Leaving the window, losing the
     pointer lock or the stream ending lets go of every key and button.
-  - The client's own pointer is hidden over a game while the stream window
-    is in front: `cursor: none` on the page, and because some PCs keep
-    showing it anyway, `CursorHider` (`input.js`) also runs the helper's
-    `cursor` mode, which swaps Windows' standard pointers for blank ones
-    while the pointer is over the picture or the game has control. Leaving
-    the picture, the window losing focus, the menu, the stream ending or the
-    window closing puts the user's pointers back (the helper also does on
-    exit, and on its next start if it was killed).
+  - The client's own pointer is hidden over a game only while the game has
+    control (the mouse is locked then): `cursor: none` on the page, and
+    because some PCs keep showing it anyway, `CursorHider` (`input.js`) also
+    runs the helper's `cursor` mode, which swaps Windows' standard pointers
+    for blank ones. Giving control back (Ctrl+Alt+Shift+Z, the menu,
+    Alt+Tab), the window losing focus, the stream ending or the window
+    closing puts the user's pointers back at once, also over the picture (the
+    helper also does on exit, and on its next start if it was killed).
+    Hiding it over the picture after control was given back left only the
+    host's pointer in the picture, standing still inside the game's window,
+    which looked like a mouse that was stuck.
   - No stand-in arrow from the host: when a game hides the pointer, the
     screen capture (WebRTC's cursor monitor) draws Windows' standard arrow
     in its place, pictured at the moment the pointer hides, so the client saw
@@ -1543,7 +1568,11 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
     another monitor the viewer can't see. For a game it's kept inside the
     game's window, and a click only goes through when the window under the
     pointer belongs to the game, so the taskbar, desktop and other programs
-    can't be reached. A game's own tighter clip is left alone. Letting go of control (Ctrl+Alt+Shift+Z, leaving the window, a
+    can't be reached. A game's own tighter clip is left alone. The helper's
+    own clip follows the game's window as it is now, at once when it changes
+    (the game entering or leaving full screen), not only at the next mouse
+    move, and is let go as soon as the game isn't in front or is on another
+    monitor. Letting go of control (Ctrl+Alt+Shift+Z, leaving the window, a
     lost connection) or the stream ending frees the pointer.
   - The host opens two WebRTC data channels: `input` (unordered, no
     retransmits) for mouse moves, `input-keys` (reliable, ordered) for keys,
@@ -1818,11 +1847,14 @@ landscape, screen kept on, the stream menu, the controller in the library).*
   Cross and closed with Circle or Options (`web/padnav.js`). The PC gets a
   resting controller while it's open, and buttons still held when it closes
   stay out of the game until let go.
-- **Fill the screen**: the stream menu's **Fill the screen** / **Restore
-  window** sends `POST /api/stream/fill { sessionId }` -> `{ filled, text }`,
+- **Toggle full screen / Fill the screen**: the stream menu's **Toggle full
+  screen (F11)** (when the game has a full screen shortcut, see
+  [Launch commands](#launch-commands)) or **Fill the screen** / **Restore
+  window** sends `POST /api/stream/fill { sessionId }` -> `{ filled, text, key }`,
   gated as the overlay shortcut below (the connected phone's stream, the
-  game in front on the streamed display). The PC picks the window: the
-  game's own main window only (Game Streaming's `HostSession.toggleFill`).
+  game in front on the streamed display). The PC picks the key or the
+  window: the game's own shortcut and main window only (Game Streaming's
+  `HostSession.toggleFill`); the phone never names either.
 - **PC stats overlay** (0.3.3): a **Stats overlay shortcut** setting
   (Settings, default Alt+K, empty for none; `overlay-key.js`) for the user's
   own stats overlay on the PC (the NVIDIA App's, RivaTuner's, …). The stream
