@@ -32,8 +32,9 @@ let state = {
   error: '',
   lastChecked: null,
 };
-let release = null;   // { version, installer, manifest } of the newest release found
+let release = null;   // { version, installers, manifest } of the newest release found
 let installerPath = null;
+let installerSha512 = null; // the release's checksum for installerPath, checked again before it runs
 let busy = null;      // the check or download running now
 
 // -----------------------------------------------------------------
@@ -137,7 +138,21 @@ function isNewer(latest, current) {
 function expectedSha512(manifestText, name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const m = new RegExp(`url:\\s*${escaped}\\s+sha512:\\s*(\\S+)`).exec(manifestText);
-  return m ? m[1] : null;
+  // A sha512 is 64 bytes: 88 base64 characters ending in "==". Anything else isn't one.
+  return m && /^[A-Za-z0-9+/]{86}==$/.test(m[1]) ? m[1] : null;
+}
+
+/**
+ * The installer to download and its checksum: the first installer asset that
+ * latest.yml lists a sha512 for. Null when there's none, and then nothing is
+ * downloaded, because an installer that can't be checked never runs.
+ */
+function pickInstaller(installers, manifestText) {
+  for (const installer of installers || []) {
+    const sha512 = expectedSha512(String(manifestText || ''), installer.name);
+    if (sha512) return { installer, sha512 };
+  }
+  return null;
 }
 
 function updatesDir() {
@@ -173,15 +188,15 @@ async function check({ download = true } = {}) {
       if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
       const data = await res.json();
       const latest = String(data.tag_name || '').replace(/^v/, '');
-      const installer = (data.assets || []).find(a => INSTALLER_RE.test(a.name));
+      const installers = (data.assets || []).filter(a => INSTALLER_RE.test(a.name));
       const manifest = (data.assets || []).find(a => a.name === 'latest.yml');
       const lastChecked = new Date().toISOString();
-      if (!isNewer(latest, state.current) || !installer) {
+      if (!isNewer(latest, state.current) || !installers.length) {
         release = null;
         setState({ status: 'current', latest, notes: '', url: data.html_url || '', lastChecked });
         return publicState();
       }
-      release = { version: latest, installer, manifest };
+      release = { version: latest, installers, manifest };
       setState({ status: 'available', latest, notes: String(data.body || ''), url: data.html_url || '', lastChecked, progress: 0 });
       if (download) await downloadLatest(token);
       return publicState();
@@ -195,22 +210,27 @@ async function check({ download = true } = {}) {
   return busy;
 }
 
+const NO_CHECKSUM = 'This release has no checksum for its installer, so it wasn\'t downloaded.';
+
 async function downloadLatest(token) {
-  const { installer, manifest } = release;
-  let expected = null;
-  if (manifest) {
-    const res = await assetResponse(token, manifest);
-    expected = expectedSha512(await res.text(), installer.name);
-  }
+  installerPath = null;
+  installerSha512 = null;
+  // The checksum comes first: without one nothing is downloaded, reused or run.
+  if (!release.manifest) throw new Error(NO_CHECKSUM);
+  const manifestText = await (await assetResponse(token, release.manifest)).text();
+  const picked = pickInstaller(release.installers, manifestText);
+  if (!picked) throw new Error(NO_CHECKSUM);
+  const { installer, sha512: expected } = picked;
 
   const dir = updatesDir();
   await fs.promises.mkdir(dir, { recursive: true });
   const target = path.join(dir, path.basename(installer.name));
 
-  // Already downloaded on an earlier start.
+  // Already downloaded on an earlier start. Reused only if it still matches.
   if (fs.existsSync(target) && (await fs.promises.stat(target)).size === installer.size &&
-      (!expected || await sha512Of(target) === expected)) {
+      await sha512Of(target) === expected) {
     installerPath = target;
+    installerSha512 = expected;
     setState({ status: 'ready', progress: 1 });
     return;
   }
@@ -246,25 +266,36 @@ async function downloadLatest(token) {
     throw err;
   }
 
-  if (total && received !== total) {
+  if ((total && received !== total) || (installer.size && received !== installer.size)) {
     await fs.promises.rm(partial, { force: true });
     throw new Error('The download was cut short. Try again.');
   }
-  if (expected && hash.digest('base64') !== expected) {
+  if (hash.digest('base64') !== expected) {
     await fs.promises.rm(partial, { force: true });
     throw new Error('The downloaded installer didn\'t match the release, so it was deleted.');
   }
   await fs.promises.rename(partial, target);
   installerPath = target;
+  installerSha512 = expected;
   setState({ status: 'ready', progress: 1 });
 }
 
-function install() {
-  if (state.status !== 'ready' || !installerPath || !fs.existsSync(installerPath)) {
+async function install() {
+  if (state.status !== 'ready' || !installerPath || !installerSha512 || !fs.existsSync(installerPath)) {
     throw new Error('No update has been downloaded');
   }
   if (!app.isPackaged) throw new Error('Updates install only in the installed app, not when run from source');
   if (!canQuit()) throw new Error('A game is being tracked. Update once it has closed.');
+  // The installer waits in a folder anything running as the user can write to,
+  // so check it again right before it runs.
+  if (await sha512Of(installerPath) !== installerSha512) {
+    await fs.promises.rm(installerPath, { force: true }).catch(() => {});
+    installerPath = null;
+    installerSha512 = null;
+    const error = 'The downloaded installer changed since it was checked, so it was deleted. Check for updates again.';
+    setState({ status: 'error', error, progress: 0 });
+    throw new Error(error);
+  }
   // Silent install into the current folder, then start the app again.
   const child = spawn(installerPath, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' });
   child.unref();
@@ -302,4 +333,4 @@ function setup(options) {
   }
 }
 
-module.exports = { setup, isNewer, expectedSha512 };
+module.exports = { setup, isNewer, expectedSha512, pickInstaller };
