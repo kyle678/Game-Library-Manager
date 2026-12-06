@@ -553,7 +553,10 @@
               <span class="gs-row-name"><span class="gs-dot"></span>${escapeHtml(g.name)}</span>
               <span class="gs-row-meta">Running on ${escapeHtml(view.hostName)} now</span>
             </span>
-            <button type="button" class="primary-btn" data-gs-act="resume" data-id="${escapeHtml(g.id)}">▶ Resume</button>
+            <span class="gs-row-actions">
+              <button type="button" class="action-btn secondary small" data-gs-act="settings" data-id="${escapeHtml(g.id)}" title="Settings for ${escapeHtml(g.name)} on ${escapeHtml(view.hostName)}, without starting it">⚙ Settings</button>
+              <button type="button" class="primary-btn" data-gs-act="resume" data-id="${escapeHtml(g.id)}">▶ Resume</button>
+            </span>
           </div>`).join('')}` : '';
     }
 
@@ -592,8 +595,10 @@
         <p class="setting-hint">${facts.map(escapeHtml).join('<br>')}</p>
         ${game.playing
           ? `<button type="button" class="primary-btn gs-stream-btn" data-gs-act="stream">▶ Resume</button>
+        <button type="button" class="action-btn secondary small gs-settings-btn" data-gs-act="settings" data-id="${escapeHtml(game.id)}" title="See and change its settings without starting it">⚙ Settings</button>
         <p class="setting-hint">Running on ${escapeHtml(view.hostName)} now: shows it here in its own window without starting it again.</p>`
           : `<button type="button" class="primary-btn gs-stream-btn" data-gs-act="stream"${game.launchable ? '' : ' disabled title="No program to start was found for this game"'}>▶ Stream</button>
+        <button type="button" class="action-btn secondary small gs-settings-btn" data-gs-act="settings" data-id="${escapeHtml(game.id)}" title="See and change its settings without starting it">⚙ Settings</button>
         <p class="setting-hint">Starts it on ${escapeHtml(view.hostName)} and shows it here in its own window.</p>`}`;
       if (!covers.has(coverKey(game.id))) queueCover(game.id);
     }
@@ -686,12 +691,17 @@
     function prelaunchSections() {
       const groups = view.groups || [];
       const stream = groups.find(g => g.group === STREAM_GROUP);
-      const sections = [];
-      if (stream) {
-        const parts = [{ ...stream, label: `On ${view.hostName}` }];
-        if (view.client) parts.push({ group: CLIENT_GROUP, label: 'On this PC', fields: view.client.fields, values: view.client.values });
-        sections.push({ key: STREAM_GROUP, title: 'Stream Settings', sub: '', parts, error: stream.error || null });
-      }
+      // Stream Settings always comes first: this PC's own choices need nothing from the host;
+      // the host's part (input, controller type, full screen key) needs its Stream Settings extension.
+      const host = escapeHtml(view.hostName);
+      const hostPart = stream ? { ...stream, label: `On ${view.hostName}` }
+        : { group: null, label: `On ${view.hostName}`, fields: [], hint: view.older
+          ? `${host} has an older version of Game Library Manager, so its controller and input options can't be set from here. Update the app there.`
+          : view.error ? `Couldn't load ${host}'s options.`
+            : `Turn on Stream Settings on ${host} (Settings → Extensions) for controller and input options.` };
+      const parts = [hostPart];
+      if (view.client) parts.push({ group: CLIENT_GROUP, label: 'On this PC', fields: view.client.fields, values: view.client.values });
+      const sections = [{ key: STREAM_GROUP, title: 'Stream Settings', sub: '', parts, error: stream && stream.error ? stream.error : null }];
       for (const g of groups) {
         if (g === stream) continue;
         sections.push({ key: g.group, title: g.title, sub: g.extensionName && g.extensionName !== g.title ? g.extensionName : '', parts: [g], error: g.error || null });
@@ -726,7 +736,7 @@
     }
 
     function partHtml(part) {
-      return `${part.label ? `<div class="gs-pre-part">${escapeHtml(part.label)}</div>` : ''}${(part.fields || []).map(f => fieldRowHtml(part, f)).join('')}`;
+      return `${part.label ? `<div class="gs-pre-part">${escapeHtml(part.label)}</div>` : ''}${part.hint ? `<p class="setting-hint gs-pre-hint">${part.hint}</p>` : ''}${(part.fields || []).map(f => fieldRowHtml(part, f)).join('')}`;
     }
 
     function renderPrelaunch() {
@@ -736,7 +746,7 @@
       const sections = loading ? [] : prelaunchSections();
       root.innerHTML = `
         <div class="gs-lib-head">
-          <button type="button" class="action-btn secondary small" data-gs-act="pre-back">← ${escapeHtml(view.hostName)}</button>
+          <button type="button" class="action-btn secondary small" data-gs-act="pre-back">← Library</button>
           <h2>${escapeHtml(game.name)}</h2>
         </div>
         <div class="gs-pre">
@@ -749,9 +759,7 @@
           </div>
           <div class="gs-pre-sections">
             ${view.error ? `<p class="setting-hint error">Could not load the game's settings: ${escapeHtml(view.error)}</p>` : ''}
-            ${view.older ? `<p class="setting-hint">${escapeHtml(view.hostName)} has an older version of Game Library Manager: its settings can't be changed from here.</p>` : ''}
-            ${!loading && !sections.length && !view.error && !view.older ? `<p class="setting-hint">No settings to change for this game. Extensions on ${escapeHtml(view.hostName)} (such as Stream Settings, NVIDIA or Performance Mode) add them here when they're on.</p>` : ''}
-            ${sections.length ? '<p class="setting-hint">Changes are saved right away.</p>' : ''}
+            ${!loading ? '<p class="setting-hint">Changes are saved right away.</p>' : ''}
             ${sections.map(s => `
               <details class="gs-pre-section" data-section="${escapeHtml(s.key)}"${openSections.has(s.key) ? ' open' : ''}>
                 <summary><span class="gs-pre-title">${escapeHtml(s.title)}</span>${s.sub ? `<span class="gs-pre-sub">${escapeHtml(s.sub)}</span>` : ''}</summary>
@@ -821,7 +829,7 @@
 
     function playFromPrelaunch() {
       const { hostId, game } = view;
-      const streamSettings = Boolean(view.groups && view.groups.some(g => g.group === STREAM_GROUP));
+      const streamSettings = true; // this PC's Stream Settings for the game apply with or without the host's part
       view = view.back;
       render();
       watch(hostId, game.id, { streamSettings });
@@ -889,6 +897,7 @@
       else if (act === 'retry') openLibrary(view.hostId);
       else if (act === 'wake') wake();
       else if (act === 'stream') openPrelaunch(view.selected);
+      else if (act === 'settings') openPrelaunch(btn.dataset.id);
       else if (act === 'resume') openPrelaunch(btn.dataset.id);
       else if (act === 'pre-back') { view = view.back; render(); }
       else if (act === 'play') playFromPrelaunch();

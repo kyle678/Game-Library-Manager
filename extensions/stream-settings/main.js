@@ -16,7 +16,7 @@
  *   storage): the picture quality, frame rate cap and priority, and whether the stream window
  *   opens in full screen. Those are about the screen and connection the stream is watched on: a
  *   laptop and a phone streaming the same game want different ones. The clients show them in
- *   this same "Stream Settings" section when this extension is on here.
+ *   this same "Stream Settings" section (theirs show even when this extension is off here).
  *
  * Other extensions read a game's host choices with
  * ctx.extensions.call('stream-settings', 'host-prefs', gameId)

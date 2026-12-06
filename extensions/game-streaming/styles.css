@@ -442,3 +442,19 @@
 .gs-pre-bool:has(.gs-pre-status.error) {
   flex-wrap: wrap;
 }
+
+.gs-row-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  align-items: center;
+}
+
+.gs-settings-btn {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.gs-pre-hint {
+  margin: 4px 0 6px;
+}

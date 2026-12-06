@@ -194,8 +194,17 @@
     note.textContent = game.launchable ? '' : 'The app on the PC doesn\'t know how to start this game yet.';
     $('playBtn').disabled = !game.launchable && !game.playing;
     $('playBtn').textContent = game.playing ? 'Resume' : 'Play';
+    $('settingsBtn').hidden = false;
+    pre = null;
+    renderSettings();
     $('sheet').hidden = false;
-    loadSettings(game);
+  }
+
+  /** ⚙ Settings in the game's sheet: its settings, without starting it (Play stays below). */
+  function openSettings() {
+    if (!current) return;
+    $('settingsBtn').hidden = true;
+    loadSettings(current);
   }
 
   // ---------- settings before Play ----------
@@ -219,7 +228,6 @@
   ];
   const openSections = new Set([STREAM_GROUP]);
   let pre = null; // { gameId, groups, error }
-  const streamSettingsOn = new Set(); // games whose PC has Stream Settings on (their phone choices apply)
 
   function phoneGamePrefs(gameId) {
     let all = {};
@@ -245,34 +253,36 @@
   async function loadSettings(game) {
     pre = { gameId: game.id, groups: null, error: null, status: new Map() };
     renderSettings();
-    $('playBtn').disabled = true;
     const at = pre;
     try {
       const data = await api('GET', `/api/game-settings?id=${encodeURIComponent(game.id)}`);
       at.groups = data && Array.isArray(data.groups) ? data.groups : [];
     } catch (err) {
       at.groups = [];
-      at.error = err.status === 404 && /Not found/.test(err.message)
-        ? 'The app on the PC is an older version: its settings can\'t be changed from here.'
-        : err.message;
+      if (err.status === 404 && /Not found/.test(err.message)) at.older = true;
+      else at.error = err.message;
     }
     if (pre !== at) return;
-    if (at.groups.some(g => g.group === STREAM_GROUP)) streamSettingsOn.add(game.id);
-    else streamSettingsOn.delete(game.id);
-    $('playBtn').disabled = !game.launchable && !game.playing;
     renderSettings();
   }
 
   function sections() {
     const groups = pre.groups || [];
     const stream = groups.find(g => g.group === STREAM_GROUP);
-    const out = [];
-    if (stream) {
-      out.push({ key: STREAM_GROUP, title: 'Stream Settings', sub: '', error: stream.error, parts: [
-        { ...stream, label: 'On the PC' },
-        { group: PHONE_GROUP, label: 'On this phone', fields: PHONE_FIELDS, values: phoneGamePrefs(pre.gameId) },
-      ] });
-    }
+    // Stream Settings always first: this phone's own choices need nothing from the PC; the PC's
+    // part (controller type, full screen key) needs its Stream Settings extension.
+    const pcPart = stream ? { ...stream, label: 'On the PC' } : {
+      group: null,
+      label: 'On the PC',
+      fields: [],
+      hint: pre.older ? `${hostName} has an older version of Game Library Manager, so its controller options can't be set from here. Update the app there.`
+        : pre.error ? `Couldn't load ${hostName}'s options.`
+          : `Turn on Stream Settings on ${hostName} (Settings → Extensions) for controller options.`,
+    };
+    const out = [{ key: STREAM_GROUP, title: 'Stream Settings', sub: '', error: stream ? stream.error : null, parts: [
+      pcPart,
+      { group: PHONE_GROUP, label: 'On this phone', fields: PHONE_FIELDS, values: phoneGamePrefs(pre.gameId) },
+    ] }];
     for (const g of groups) {
       if (g !== stream) out.push({ key: g.group, title: g.title, sub: g.extensionName !== g.title ? g.extensionName : '', error: g.error, parts: [g] });
     }
@@ -341,7 +351,7 @@
       box.append(el('p', 'muted', 'Loading its settings…'));
       return;
     }
-    if (pre.error) box.append(el('p', 'error', pre.error));
+    if (pre.error) box.append(el('p', 'error', `Couldn't load the game's settings: ${pre.error}`));
     for (const s of sections()) {
       const details = el('details', 'pre-section');
       details.open = openSections.has(s.key);
@@ -354,6 +364,7 @@
       if (s.error) body.append(el('p', 'error', s.error));
       for (const part of s.parts) {
         if (part.label) body.append(el('div', 'pre-part', part.label));
+        if (part.hint) body.append(el('p', 'muted pre-hint', part.hint));
         for (const f of part.fields || []) body.append(fieldRow(part, f));
       }
       details.append(body);
@@ -420,7 +431,7 @@
     let p = {};
     try { p = JSON.parse(localStorage.getItem('glm-phone-picture') || '{}') || {}; } catch { p = {}; }
     const out = { quality: p.quality || 'auto', fps: p.fps || 60, priority: p.priority || 'balanced' };
-    if (game && streamSettingsOn.has(game.id)) {
+    if (game) { // this phone's Stream Settings for the game, with or without the PC's part
       const g = phoneGamePrefs(game.id);
       for (const k of ['quality', 'fps', 'priority']) if (g[k] !== 'default') out[k] = g[k];
     }
@@ -666,6 +677,7 @@
   $('sort').value = localStorage.getItem('glm-phone-sort') || 'recent';
   $('menuBtn').addEventListener('click', openMenu);
   $('playBtn').addEventListener('click', play);
+  $('settingsBtn').addEventListener('click', openSettings);
   $('refreshBtn').addEventListener('click', () => { closeSheets(); loadLibrary().catch(err => toast(err.message)); });
   $('unpairBtn').addEventListener('click', unpair);
   for (const el of document.querySelectorAll('[data-close]')) el.addEventListener('click', closeSheets);

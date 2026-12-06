@@ -1413,7 +1413,9 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
   and Play works as before. Stream Settings' own choices for how this PC shows
   the stream (quality, frame rate cap, what Automatic aims for, opening the
   window in full screen) are kept here, per host and game (`streamPrefs`), and
-  used only while the host has Stream Settings on.
+  are always shown and used; the host's part needs Stream Settings on there
+  (the section says so otherwise). **⚙ Settings** next to Stream / Resume (and
+  in "Playing on <host>") opens the same panel without starting anything.
 - `secure-channel.js`: the connection between the two PCs, with no extra
   packages. Length-prefixed frames over TCP: two plain hello frames with
   X25519 keys made for this connection only, then AES-256-GCM in both
@@ -1876,14 +1878,15 @@ landscape, screen kept on, the stream menu, the controller in the library).*
   `X-GLM-Phone: 1` (which needs a CORS preflight the server never allows) and,
   when the browser sends one, a matching `Origin`. Pages get a strict CSP
   (`'self'` only), `nosniff`, `no-referrer` and `frame-ancestors 'none'`.
-- **Settings before Play** *(0.4.0)*: the game's sheet lists its settings on
-  the PC (`GET /api/game-settings?id=` → `{ groups }`, one request; see
+- **Settings before Play** *(0.4.0)*: **⚙ Settings** next to Play in the
+  game's sheet lists its settings on the PC (`GET /api/game-settings?id=` → `{ groups }`, one request; see
   `ctx.gameSettings`), Stream Settings first, each collapsible, saved at once
   (`POST /api/game-settings { gameId, group, values }` → `{ values, error? }`,
   checked on the PC as `ctx.gameSettings.set` does, only for the paired phone,
   20 changes in 10 seconds at most per phone). Stream Settings' picture choices
   (quality, frame rate cap, what Automatic aims for) are the phone's own, kept
-  in its browser per game and used while the PC has Stream Settings on. Its
+  in its browser per game, always shown and used (the PC's part needs Stream
+  Settings on there; the section says so otherwise). Its
   controller type for the game replaces **Controller appears on the PC as** for
   that game's streams.
 - **API** (`main.js` routes, `server.js` serving): `GET /api/me`,
