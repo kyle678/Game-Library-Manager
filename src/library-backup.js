@@ -201,7 +201,7 @@ function cleanKnownGame(input) {
   }
   clean.source = input.source === 'steam' ? 'steam' : 'folder';
   if ((typeof input.appid === 'string' || typeof input.appid === 'number') && /^\d{1,12}$/.test(String(input.appid))) clean.appid = String(input.appid);
-  for (const key of ['folderSize', 'lastPlayed', 'lastSeen']) {
+  for (const key of ['folderSize', 'lastPlayed', 'lastSeen', 'firstSeen']) {
     if (nonNegative(input[key]) > 0) clean[key] = input[key];
   }
   const genres = cleanGenres(input.genres);

@@ -295,7 +295,11 @@ async function scanAllFolders() {
 const KNOWN_GAME_FIELDS = ['name', 'folderName', 'source', 'appid', 'library', 'libraryLabel', 'folderSize',
   'genres', 'lastPlayed', 'coverImage', 'heroImage', 'launchTarget'];
 
-/** What is remembered of a scanned game. lastSeen: when a scan last found it installed. */
+/**
+ * What is remembered of a scanned game. lastSeen: when a scan last found it
+ * installed. firstSeen: when a scan first found it (1.5.6; games remembered
+ * before then have none, and their date added is unknown).
+ */
 function gameSnapshot(game, previous) {
   const snapshot = {};
   for (const key of KNOWN_GAME_FIELDS) {
@@ -304,6 +308,8 @@ function gameSnapshot(game, previous) {
   // Keep the last size measured: a folder game's size is filled in after the scan.
   if (snapshot.folderSize === undefined && previous && previous.folderSize) snapshot.folderSize = previous.folderSize;
   snapshot.lastSeen = Date.now();
+  if (!previous) snapshot.firstSeen = snapshot.lastSeen;
+  else if (previous.firstSeen) snapshot.firstSeen = previous.firstSeen;
   return snapshot;
 }
 
@@ -331,6 +337,7 @@ function missingGame(id, snapshot, reason) {
     installed: false,
     missingReason: reason,
     lastSeen: snapshot.lastSeen || null,
+    firstSeen: snapshot.firstSeen || null,
   };
 }
 
@@ -344,6 +351,7 @@ function rememberGames(games, folders, unreachable) {
   for (const game of games) {
     installed.add(game.id.toLowerCase());
     known[game.id] = gameSnapshot(game, known[game.id]);
+    game.firstSeen = known[game.id].firstSeen || null;
   }
   if (games.length > 0) store.set('knownGames', known);
 

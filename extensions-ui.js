@@ -575,15 +575,25 @@ window.glm = Object.freeze({
   },
 
   /**
-   * Add a sort option to the sort menu and Settings → Sort Order. compare(a, b)
+   * Add a sort field to the sort menu and Settings → Default Sort. compare(a, b)
    * returns a number like Array.prototype.sort's; ties are sorted by name.
-   * @param {{ id: string, label: string, compare: (a: object, b: object) => number }} option
+   * The user can reverse it (compare negated). defaultDirection ('asc' or
+   * 'desc', default 'asc') says which way compare's own order runs: shown as
+   * the ↑/↓ arrow.
+   * @param {{ id: string, label: string, compare: (a: object, b: object) => number, defaultDirection?: 'asc' | 'desc' }} option
    * @returns {() => void} unregister
    */
-  registerSortOption({ id, label, compare } = {}) {
+  registerSortOption({ id, label, compare, defaultDirection = 'asc' } = {}) {
     const owner = glmOwner('Sort option', id);
     glmFunction(compare, 'compare');
-    return sortOptions.add({ id, owner, label: glmText(label, 40, 'label'), compare: (a, b) => compare(glmViewFor(a), glmViewFor(b)) });
+    if (defaultDirection !== 'asc' && defaultDirection !== 'desc') throw new Error('defaultDirection must be "asc" or "desc"');
+    return sortOptions.add({
+      id,
+      owner,
+      label: glmText(label, 40, 'label'),
+      defaultDirection,
+      compare: (a, b) => compare(glmViewFor(a), glmViewFor(b)),
+    });
   },
 
   /**

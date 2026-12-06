@@ -61,7 +61,10 @@
         <div class="toolbar-ext" id="toolbarExtensions"></div>
         <button class="view-btn active" data-layout="grid" title="Grid View">▦</button>
         <button class="view-btn" data-layout="list" title="List View">☰</button>
-        <button class="sort-btn" id="sortBtn" title="Change sort order">⇅ <span id="sortLabel">Name (A-Z)</span></button>
+        <div class="sort-group">
+          <button class="sort-btn" id="sortBtn" title="Change sort order" aria-haspopup="menu">⇅ <span id="sortLabel">Name A–Z</span></button>
+          <button class="sort-dir-btn" id="sortDirBtn" type="button" title="A to Z — click to reverse (Z to A)" aria-label="Sort direction: A to Z. Reverse to Z to A">↑</button>
+        </div>
       </div>
     </header>
 
@@ -147,7 +150,10 @@
               <div class="setting-group">
                 <label for="sortOrder">Default Sort</label>
                 <!-- Filled from the sort options (the app's and extensions') when Settings opens -->
-                <select id="sortOrder"></select>
+                <div class="sort-setting">
+                  <select id="sortOrder"></select>
+                  <select id="sortDirection" aria-label="Sort direction"></select>
+                </div>
               </div>
             </div>
             <p class="setting-hint">Saved as soon as you change them.</p>
