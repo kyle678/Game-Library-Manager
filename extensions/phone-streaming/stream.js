@@ -15,6 +15,8 @@
  *   POST /api/stream/signal  { sessionId, msgs: [answer | candidate, …] }
  *   POST /api/stream/quality { sessionId, mode, fps, priority }
  *   POST /api/stream/stop    { sessionId, closeGame }
+ *   POST /api/stream/overlay-key { sessionId }  press the stats overlay shortcut set
+ *                            in Settings (overlay-key.js): the phone never names keys
  * Events to the page: 'signal' { sessionId, msg }, 'stream-ended' { sessionId, reason }.
  *
  * One stream at a time. A game whose stream ended without being stopped (the
@@ -24,10 +26,13 @@
 const { HostSession } = require('../_streaming/streams');
 const { closeGame, idleMs } = require('../_streaming/input');
 const { HttpError } = require('./server');
+const { parseOverlayKey } = require('./overlay-key');
 
 const UNWATCHED_CLOSE_MS = 10 * 60 * 1000;
 const CLOSE_GRACE_S = 20;
 const QUALITY_MODES = new Set(['auto', 'high', 'medium', 'low']);
+const OVERLAY_KEY_HOLD_MS = 80;   // long enough for games and overlays that poll the keyboard
+const OVERLAY_KEY_GAP_MS = 400;   // presses closer together than this are dropped
 
 /**
  * Browsers may name their own address in ICE candidates with a random
@@ -64,6 +69,7 @@ function createStreaming(o) {
   const { ctx } = o;
   let session = null;        // the HostSession
   let sessionConn = null;    // the page it streams to
+  let lastOverlayKey = 0;
   const unwatched = new Map(); // gameId -> { timer, since, title }
 
   const hiddenIds = () => new Set(ctx.library.hidden());
@@ -130,7 +136,7 @@ function createStreaming(o) {
     }
     if (s.ended) throw new HttpError(500, 'The stream ended before it started');
     ctx.notify(`Phone Streaming: streaming ${s.title} to ${conn.name}`, 'info');
-    return { sessionId: s.id, title: s.title };
+    return { sessionId: s.id, title: s.title, overlayKey: o.settings().overlayKey || null };
   }
 
   function signal(device, body) {
@@ -144,6 +150,32 @@ function createStreaming(o) {
     if (!owns(device, body.sessionId)) return { ok: false };
     session.setQuality(String(body.mode), { fps: body.fps, priority: body.priority });
     return { ok: true };
+  }
+
+  /**
+   * The phone's "PC stats overlay" menu item: press the combination set at this
+   * PC, through the stream's input helper, which types only while the game is
+   * in front on the streamed display (and never Alt+Tab, the Windows keys, …).
+   * Only for the paired phone that owns the connected stream. The phone's
+   * keyboard and mouse events stay dropped ('pad' input): this is the only key
+   * it can cause, and it can't choose it.
+   */
+  function pressOverlayKey(device, body) {
+    if (!owns(device, body.sessionId)) throw new HttpError(409, 'This stream has ended');
+    const s = session;
+    const label = o.settings().overlayKey;
+    if (!label) throw new HttpError(409, `No stats overlay shortcut is set on ${o.settings().name}`);
+    if (s.state !== 'connected' || !s.input) throw new HttpError(409, 'The stream is still connecting');
+    if (!s.front || s.away) throw new HttpError(409, `${s.title} isn't in front on the PC, so no keys are pressed`);
+    const now = Date.now();
+    if (now - lastOverlayKey < OVERLAY_KEY_GAP_MS) return { ok: true, shortcut: label };
+    lastOverlayKey = now;
+    const { codes } = parseOverlayKey(label);
+    const input = s.input;
+    for (const c of codes) input.send({ t: 'k', c, d: 1 });
+    // Let go in reverse order. If the stream ends first, the helper lets go of everything as it exits.
+    setTimeout(() => { for (const c of [...codes].reverse()) input.send({ t: 'k', c, d: 0 }); }, OVERLAY_KEY_HOLD_MS);
+    return { ok: true, shortcut: label };
   }
 
   function stop(device, body) {
@@ -210,6 +242,7 @@ function createStreaming(o) {
       'POST /api/stream/signal': (req, { device, body }) => signal(device, body),
       'POST /api/stream/quality': (req, { device, body }) => quality(device, body),
       'POST /api/stream/stop': (req, { device, body }) => stop(device, body),
+      'POST /api/stream/overlay-key': (req, { device, body }) => pressOverlayKey(device, body),
     },
     state: () => ({
       streaming: session ? {

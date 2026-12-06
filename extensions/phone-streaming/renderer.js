@@ -80,6 +80,13 @@
         <span>Close a streamed game when no one has watched it for 10 minutes</span>
       </label>
       <p class="setting-hint">Counts from when the phone loses the connection or goes to sleep without stopping. A game is never closed while someone uses this PC's own keyboard or mouse.</p>
+      <div class="ps-fields">
+        <label class="ps-field">
+          <span>Stats overlay shortcut</span>
+          <input type="text" id="psOverlayKey" maxlength="40" spellcheck="false" placeholder="None">
+        </label>
+      </div>
+      <p class="setting-hint">The phone's stream menu can press this on this PC to show or hide your stats overlay (the one you'd open here with this shortcut, such as the NVIDIA App's or RivaTuner's). Ctrl, Alt and/or Shift plus a key, e.g. Alt+K. It's pressed only while the game is in front. Leave it empty to hide the menu item.</p>
       <div id="psStreaming"></div>
       <div id="psAddress"></div>
       <div id="psPairing" class="ps-pairing"></div>
@@ -88,6 +95,11 @@
     el.querySelector('#psName').addEventListener('change', e => save({ name: e.target.value }));
     el.querySelector('#psPort').addEventListener('change', e => save({ port: Number(e.target.value) }));
     el.querySelector('#psCloseUnwatched').addEventListener('change', e => save({ closeUnwatched: e.target.checked }));
+    el.querySelector('#psOverlayKey').addEventListener('change', async (e) => {
+      await save({ overlayKey: e.target.value });
+      // Shows how it was saved ("alt + k" -> "Alt+K"), or what's still saved after an error.
+      if (current) e.target.value = current.settings.overlayKey || '';
+    });
     el.addEventListener('click', onClick);
     el.addEventListener('change', (e) => {
       if (e.target.id === 'psUrl') {
@@ -152,6 +164,7 @@
     setValue(el.querySelector('#psName'), settings.name);
     setValue(el.querySelector('#psPort'), String(settings.port));
     el.querySelector('#psCloseUnwatched').checked = settings.closeUnwatched !== false;
+    setValue(el.querySelector('#psOverlayKey'), settings.overlayKey || '');
 
     const s = current.streaming;
     el.querySelector('#psStreaming').innerHTML = (s ? `

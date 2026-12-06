@@ -20,6 +20,7 @@ window.PhonePlayer = (deps) => {
   let pc = null;
   let sessionId = null;
   let game = null;
+  let overlayKey = null;  // the PC's stats overlay shortcut (set there), or null: no menu item
   let active = false;     // a stream is open in this view
   let ended = true;       // the stream is over (the view may still show why)
   let pending = [];       // events that arrived before the start request answered
@@ -186,6 +187,7 @@ If the PC shows a message, it needs an answer there.`);
       }
       clearTimeout(slow);
       sessionId = result.sessionId;
+      overlayKey = typeof result.overlayKey === 'string' && result.overlayKey ? result.overlayKey : null;
       status('Connecting…');
       for (const [type, payload] of pending.splice(0)) await onEvent(type, payload);
       flushSignals();
@@ -494,6 +496,9 @@ If the PC shows a message, it needs an answer there.`);
     }
     list.push({ id: 'mute', text: 'Sound', value: audio.muted ? 'Off' : 'On', change: () => { audio.muted = !audio.muted; savePrefs({ muted: audio.muted }); } });
     list.push({ id: 'stats', text: 'Stats', value: statsEl.hidden ? 'Hidden' : 'Shown', change: toggleStats });
+    if (overlayKey && sessionId && !ended) {
+      list.push({ id: 'pc-overlay', text: `PC stats overlay (${overlayKey})`, note: 'Shows or hides it on the PC, as pressing the shortcut there does', action: pressOverlayKey });
+    }
     if (fullscreenSupported()) {
       list.push({ id: 'fullscreen', text: 'Full screen', value: isFullscreen() ? 'On' : 'Off', change: () => (isFullscreen() ? exitFullscreen() : enterFullscreen()) });
     }
@@ -515,6 +520,14 @@ If the PC shows a message, it needs an answer there.`);
     }
     list.push({ id: 'close', text: 'Back to the game', primary: true, action: closeMenu });
     return list;
+  }
+
+  /** Asks the PC to press its stats overlay shortcut (the PC decides which keys). */
+  function pressOverlayKey() {
+    if (!sessionId) return;
+    deps.api('POST', '/api/stream/overlay-key', { sessionId })
+      .then(() => hint(`Pressed ${overlayKey} on the PC`, 2500))
+      .catch(err => hint(`Could not press ${overlayKey}: ${err.message}`));
   }
 
   function renderMenu() {

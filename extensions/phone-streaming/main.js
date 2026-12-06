@@ -5,7 +5,9 @@
  * to the phone. Off until turned on in Settings.
  *
  * Saved in storage:
- *   settings: { enabled, port, name, closeUnwatched }
+ *   settings: { enabled, port, name, closeUnwatched, overlayKey }
+ *             overlayKey: the combination the phone's menu can have this PC
+ *             press for its stats overlay (overlay-key.js), '' for none
  *   devices:  [{ id, name, tokenHash, pairedAt, lastSeen, lastAddress }]   paired phones
  * In ctx.dataPath:
  *   tls.json  the self-signed certificate; its private key sealed with
@@ -23,6 +25,7 @@ const { createCertificate, needsRenewal } = require('./cert');
 const { startServer, sendDataUrl, HttpError, LATER } = require('./server');
 const { qrSvg } = require('./qr');
 const { createStreaming } = require('./stream');
+const { parseOverlayKey, cleanOverlayKey } = require('./overlay-key');
 
 const DEFAULT_PORT = 47730;
 const PIN_TTL_MS = 2 * 60 * 1000;
@@ -67,6 +70,7 @@ function settings() {
     port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_PORT,
     name: typeof s.name === 'string' && s.name.trim() ? s.name.trim().slice(0, 64) : defaultName(),
     closeUnwatched: s.closeUnwatched !== false,
+    overlayKey: cleanOverlayKey(s.overlayKey),
   };
 }
 
@@ -560,6 +564,9 @@ async function setSettings(patch) {
   if (typeof patch.closeUnwatched === 'boolean') {
     next.closeUnwatched = patch.closeUnwatched;
     if (!patch.closeUnwatched && streaming) streaming.cancelUnwatched();
+  }
+  if (typeof patch.overlayKey === 'string') {
+    next.overlayKey = patch.overlayKey.trim() ? parseOverlayKey(patch.overlayKey).label : ''; // throws with what's wrong
   }
   ctx.storage.set('settings', next);
   if (!next.enabled) stopServing();

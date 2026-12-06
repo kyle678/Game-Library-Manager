@@ -1704,7 +1704,7 @@ landscape, screen kept on, the stream menu, the controller in the library).*
   input), with a small channel object in place of the paired PC link: its
   messages go to the page's event queue, and the page answers with
   `POST /api/stream/start { cid, gameId, quality, fps, priority }` →
-  `{ sessionId, title }`, `POST /api/stream/signal { sessionId, msgs }` (ICE
+  `{ sessionId, title, overlayKey }`, `POST /api/stream/signal { sessionId, msgs }` (ICE
   candidates batched), `POST /api/stream/quality` and
   `POST /api/stream/stop { sessionId, closeGame }`. Events: `signal`,
   `stream-ended`. One stream at a time (another phone is refused); the page
@@ -1744,6 +1744,21 @@ landscape, screen kept on, the stream menu, the controller in the library).*
   Cross and closed with Circle or Options (`web/padnav.js`). The PC gets a
   resting controller while it's open, and buttons still held when it closes
   stay out of the game until let go.
+- **PC stats overlay** (0.3.3): a **Stats overlay shortcut** setting
+  (Settings, default Alt+K, empty for none; `overlay-key.js`) for the user's
+  own stats overlay on the PC (the NVIDIA App's, RivaTuner's, …). The stream
+  menu then has **PC stats overlay (Alt+K)**, which sends
+  `POST /api/stream/overlay-key { sessionId }`: the PC presses that
+  combination through the stream's input helper, so only while the game is
+  in front on the streamed display, and only for the phone whose stream is
+  connected. The phone never names keys: its keyboard events stay dropped,
+  and the combination comes from the PC's setting (Ctrl, Alt and/or Shift
+  plus one key from `_streaming/input.js` KEYS; Alt+Tab, Alt+F4, Alt+Esc,
+  Ctrl+Esc and the Windows keys are refused). The overlay shows in the
+  stream when it's drawn into the game's own picture, or in a click-through
+  window over it, since the games-only mask hides the game only under
+  windows that take clicks. An overlay in an ordinary window stays blacked
+  out, and one that takes focus pauses the picture, as any other window would.
 - **Full screen, landscape, screen kept on** (0.3.0): the Play tap asks for
   full screen and then locks landscape (Android Chrome); the Screen Wake Lock
   is held while a stream is open and taken again when the page comes back.
