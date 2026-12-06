@@ -114,10 +114,12 @@
     const by = $('sort').value;
     const name = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
     const copy = list.slice();
-    if (by === 'name') return copy.sort(name);
-    if (by === 'playtime') return copy.sort((a, b) => (b.playtimeMs - a.playtimeMs) || name(a, b));
+    // Games running on the PC now come first, whatever the order (Resume).
+    const first = (a, b) => (b.playing === true) - (a.playing === true);
+    if (by === 'name') return copy.sort((a, b) => first(a, b) || name(a, b));
+    if (by === 'playtime') return copy.sort((a, b) => first(a, b) || (b.playtimeMs - a.playtimeMs) || name(a, b));
     const t = g => (g.lastPlayed ? new Date(g.lastPlayed).getTime() || 0 : 0);
-    return copy.sort((a, b) => (b.playing - a.playing) || (t(b) - t(a)) || name(a, b));
+    return copy.sort((a, b) => first(a, b) || (t(b) - t(a)) || name(a, b));
   }
 
   function coverUrl(game, kind = 'cover') {
@@ -153,7 +155,7 @@
       if (game.playing) {
         const badge = document.createElement('span');
         badge.className = 'badge';
-        badge.textContent = 'Running';
+        badge.textContent = 'Playing';
         tile.append(badge);
       }
       tile.addEventListener('click', () => openGame(game.id));
@@ -178,7 +180,7 @@
     current = game;
     $('sheetTitle').textContent = game.name;
     const meta = [formatPlaytime(game.playtimeMs)];
-    if (game.playing) meta.unshift('Running on the PC');
+    if (game.playing) meta.unshift(`Running on ${hostName} now: Resume streams it without starting it again`);
     $('sheetMeta').textContent = meta.join(' · ');
     const hero = $('sheetHero');
     hero.textContent = '';
@@ -188,9 +190,10 @@
     img.addEventListener('error', () => { img.src = coverUrl(game); }, { once: true });
     hero.append(img);
     const note = $('sheetNote');
-    note.hidden = game.launchable;
+    note.hidden = game.launchable || game.playing;
     note.textContent = game.launchable ? '' : 'The app on the PC doesn\'t know how to start this game yet.';
-    $('playBtn').disabled = !game.launchable;
+    $('playBtn').disabled = !game.launchable && !game.playing;
+    $('playBtn').textContent = game.playing ? 'Resume' : 'Play';
     $('sheet').hidden = false;
   }
 
@@ -220,6 +223,8 @@
   const player = window.PhonePlayer({
     api,
     cid: connectionId,
+    // A new connection to the PC (the old one ended): its id comes from the event loop.
+    reconnect: async () => { startEvents(); return connectionId(); },
     prefs: streamPrefs,
     savePicture: (p) => localStorage.setItem('glm-phone-picture', JSON.stringify({ quality: p.quality, fps: p.fps, priority: p.priority })),
     onExit: () => {

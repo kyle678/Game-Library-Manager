@@ -16,9 +16,11 @@
  *                            'stream-quality' (sessionId, mode, { fps, priority }): mode auto | high | medium | low,
  *                              fps 30 | 60 | 120 (a cap), priority latency | balanced | quality (for auto)
  *                            'stream-stop' (sessionId, { closeGame }) closeGame: also close the game (Game Streaming)
- *                            'stream-fill' (sessionId) -> { filled, text, key }: "Toggle full screen (<key>)"
- *                              when the game has a full screen shortcut, else "Fill the screen" / "Restore window"
- *                              (a game only; see HostSession.toggleFill)
+ *                            'stream-fill' (sessionId, { mode }) -> { filled, text, key }: mode 'key' presses the
+ *                              game's full screen shortcut on the host (F11 when none is set), mode 'fill' is
+ *                              "Fill the screen" / "Restore window"; no mode (older clients): the shortcut when the
+ *                              game has one, else fill (a game only; see HostSession.toggleFill)
+ *                            'ping' -> true: the link still answers (link.js checks before reusing it)
  *   host -> client pushes:   'signal' { sessionId, msg }, 'stream-ended' { sessionId, reason }
  * Signal messages: offer / answer / candidate (WebRTC), and stats / state from the host;
  * fill { on, key } (a game: whether its window was made to fill the screen, and its full
@@ -35,7 +37,7 @@ const crypto = require('crypto');
 const path = require('path');
 const { BrowserWindow, desktopCapturer, screen } = require('electron');
 const { InputSink, CursorHider, GameAudio, safeGameFolder, gameIdentity, unsafeGameProgram } = require('./input');
-const { gameFullscreenKey } = require('./fullscreen-key');
+const { gameFullscreenKey, fullscreenKeyCodes } = require('./fullscreen-key');
 
 const PRELOAD = path.join(__dirname, 'window-preload.js');
 const CONNECT_TIMEOUT_MS = 30000;
@@ -69,6 +71,13 @@ const FULLSCREEN_KEY_TEXT = {
   busy: () => 'Still changing the window…',
   failed: (t, k) => `The host couldn't press ${k} for ${t}`,
 };
+// "Send F11 to the game": what the key mode presses for a game with no full screen shortcut set.
+// Fixed here, never named by a client; pressed only into the game in front (as the shortcut).
+const DEFAULT_FULLSCREEN_KEY = 'F11';
+const FILL_MODES = new Set(['key', 'fill']);
+// Game streams running now, of every service (Game Streaming and Phone Streaming share this
+// module): a new stream of a game replaces one of the same game whose connection is lost.
+const liveSessions = new Set();
 const PAD_EVENTS = new Set(['g', 'gx', 'r', 'front', 'tap']); // what a controller-only client may send (and taps)
 const cleanMode = mode => (QUALITY_MODES.has(mode) ? mode : 'auto');
 const cleanPriority = p => (PRIORITIES.has(p) ? p : 'balanced');
@@ -195,6 +204,15 @@ class HostSession {
       const why = unsafeGameProgram(command.program);
       if (why) throw new Error(`${this.title} can't be streamed: its launch command starts ${command.program}, which can't be told apart from the rest of this PC (${why}). Use a program that only runs the game, such as the emulator itself.`);
     }
+    // A stream of this game whose client is gone (another device, or the other
+    // service) is replaced: its picture and input go to this one.
+    for (const other of [...liveSessions]) {
+      if (other !== this && other.game && other.game.id === this.game.id && other.state === 'disconnected') {
+        other.end('Replaced by a new stream of the game', { local: true });
+      }
+    }
+    if (this.ended) return;
+    liveSessions.add(this);
     const running = this.ctx.games.playing().includes(this.game.id);
     if (!running) {
       // Nobody at this PC can answer an admin prompt: start the game as the
@@ -407,39 +425,45 @@ class HostSession {
   }
 
   /**
-   * The client's "Toggle full screen" / "Fill the screen" (Game Streaming and
-   * Phone Streaming). When the game has a full screen shortcut (the app's
-   * per-game setting, game.launchCommand.fullscreenKey, read here and never
-   * taken from the client), it's pressed on this PC so the game changes its own
-   * window, as pressing it at this PC would (input-helper.cs FullscreenKey).
-   * Otherwise a toggle: the game's own main window made borderless and the
-   * size of the streamed display, or put back as it was ("Restore window"; the
-   * helper also puts it back when the stream ends). The client names nothing:
-   * only the game's window in front is ever changed, and only on a connected
-   * game stream with the game in front on the streamed display (as Phone
-   * Streaming's overlay key). The picture is black while the window changes.
-   * Throws when it can't be asked now.
+   * The client's "Full screen on host (<key>)" / "Send F11 to the game" (mode
+   * 'key') and "Fill the screen" / "Restore window" (mode 'fill'), from Game
+   * Streaming and Phone Streaming.
+   * 'key': the game's full screen shortcut (the app's per-game setting,
+   * game.launchCommand.fullscreenKey, read here and never taken from the
+   * client), or F11 when none is set, pressed on this PC so the game changes its
+   * own window, as pressing it at this PC would (input-helper.cs FullscreenKey,
+   * which checks the keys again and presses them only into the game in front).
+   * 'fill': a toggle: the game's own main window made borderless and the size of
+   * the streamed display, or put back as it was (the helper also puts it back
+   * when the stream ends).
+   * No mode (older clients): the shortcut when the game has one (after putting
+   * back a window filled before it was set), else fill.
+   * The client names nothing but the mode: only the game's window in front is
+   * ever changed, and only on a connected game stream with the game in front on
+   * the streamed display (as Phone Streaming's overlay key). The picture is
+   * black while the window changes. Throws when it can't be asked now.
+   * @param {'key'|'fill'} [mode]
    * @returns {Promise<{ filled: boolean, text: string, key: string|null }>}
    */
-  async toggleFill() {
+  async toggleFill(mode) {
     if (this.kind !== 'game') throw new Error('Only a game stream can fill the screen');
     if (this.state !== 'connected' || !this.input) throw new Error('The stream is still connecting');
     // The game's own full screen shortcut, as the app has it now (never from the client).
-    const key = gameFullscreenKey(this.ctx, this.game.id);
+    const configured = gameFullscreenKey(this.ctx, this.game.id);
+    let how = FILL_MODES.has(mode) ? mode : null;
+    if (!how) how = configured && !this.filled ? 'key' : 'fill';
+    const key = how === 'key' ? configured || fullscreenKeyCodes(DEFAULT_FULLSCREEN_KEY) : null;
     if (!this.front || this.away) {
       throw new Error(key ? FULLSCREEN_KEY_TEXT['not-front'](this.title) : FILL_TEXT['not-front'](this.title));
     }
-    if (this.filling) return { filled: this.filled, text: FILL_TEXT.busy(this.title), key: key ? key.label : null };
+    const label = configured ? configured.label : null;
+    if (this.filling) return { filled: this.filled, text: FILL_TEXT.busy(this.title), key: label };
     this.filling = true;
     let result;
     let text;
     let what = 'fill the screen';
     try {
-      if (key && this.filled) {
-        // Filled before the shortcut was set: put the window back first, as it was.
-        result = await this.input.fill(false);
-        text = (FILL_TEXT[result] || FILL_TEXT.failed)(this.title);
-      } else if (key) {
+      if (key) {
         what = `full screen shortcut ${key.label}`;
         result = await this.input.pressFullscreenKey(key.codes);
         text = (FULLSCREEN_KEY_TEXT[result] || FULLSCREEN_KEY_TEXT.failed)(this.title, key.label);
@@ -451,11 +475,11 @@ class HostSession {
       this.filling = false;
     }
     this.ctx.log.info(`Stream of ${this.title}: ${what}: ${result}`);
-    this._tellFill(key);
-    return { filled: this.filled, text, key: key ? key.label : null };
+    this._tellFill(configured);
+    return { filled: this.filled, text, key: label };
   }
 
-  /** Tell the client what its menu offers: the game's full screen shortcut (or Fill the screen) and whether it's filled. */
+  /** Tell the client what its menu offers: the game's full screen shortcut (null: none set) and whether it's filled. */
   _tellFill(key = gameFullscreenKey(this.ctx, this.game.id)) {
     this._toClient({ type: 'fill', on: this.filled, key: key ? key.label : null });
   }
@@ -485,6 +509,7 @@ class HostSession {
   end(reason = 'Stopped', { local = false } = {}) {
     if (this.ended) return;
     this.ended = true;
+    liveSessions.delete(this);
     for (const t of this.timers) clearTimeout(t);
     clearTimeout(this.disconnectTimer);
     clearTimeout(this.goneTimer);
@@ -533,6 +558,15 @@ class StreamWindow {
     this.pending = []; // signals from the host that arrived before the window was ready
     this.ready = false;
     this.ended = false; // the stream is over; the window only shows why
+    this.pcState = null; // the player's WebRTC connection state
+  }
+
+  /**
+   * Over, or its connection to the host's picture is lost: the library's
+   * Stream / Resume button starts it again instead of showing this window.
+   */
+  get restartable() {
+    return this.ended || this.pcState === 'failed' || this.pcState === 'disconnected' || this.pcState === 'closed';
   }
 
   async open() {
@@ -640,7 +674,9 @@ class StreamWindow {
     } else if (msg.type === 'stop') {
       this._stop(msg.closeGame === true && this.canStopGame);
     } else if (msg.type === 'fill') {
-      this._fill();
+      this._fill(msg.mode === 'key' || msg.mode === 'fill' ? msg.mode : undefined);
+    } else if (msg.type === 'pc-state') {
+      this._onPcState(String(msg.state));
     } else if (msg.type === 'disconnect') {
       this.close();
     } else if (msg.type === 'fullscreen') {
@@ -674,10 +710,27 @@ class StreamWindow {
       .catch(err => this._toPlayer({ type: 'notice', text: `Could not stop the game: ${err.message}` }));
   }
 
-  /** The menu's Fill the screen / Restore window: the host decides what, and says how it went. */
-  _fill() {
+  /**
+   * The picture's connection failed: the stream is over (the host ends its side
+   * too; told here in case the link to it still works).
+   */
+  _onPcState(state) {
+    this.pcState = state;
+    if (state !== 'failed' || this.ended) return;
+    if (this.sessionId && this.channel && !this.channel.closed) this.channel.request('stream-stop', this.sessionId).catch(() => {});
+    this.sessionId = null;
+    this.ended = true;
+    this._toPlayer({ type: 'ended', reason: `The connection to ${this.hostName} failed. Stream the game again from the library to reconnect.` });
+  }
+
+  /**
+   * The menu's "Full screen on host" / "Send F11 to the game" (mode 'key') and
+   * "Fill the screen" / "Restore window" (mode 'fill'): the host picks the keys
+   * and the window, and says how it went.
+   */
+  _fill(mode) {
     if (this.kind !== 'game' || !this.sessionId || !this.channel) return;
-    this.channel.request('stream-fill', this.sessionId)
+    this.channel.request('stream-fill', this.sessionId, { mode })
       .then((r) => {
         if (!r || typeof r !== 'object') return;
         this._toPlayer({ type: 'fill', on: r.filled === true, key: typeof r.key === 'string' ? r.key : null });

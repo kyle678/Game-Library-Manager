@@ -527,12 +527,34 @@
       }
       root.innerHTML = `${header}
         ${view.notice ? `<p class="setting-hint">${escapeHtml(view.notice)}</p>` : ''}
+        <div class="gs-playing"></div>
         <div class="gs-lib">
           <div class="gs-grid" role="list"></div>
           <aside class="gs-detail"></aside>
         </div>`;
+      renderPlaying();
       renderGrid();
       renderDetail();
+    }
+
+    /**
+     * "Playing on <host>": games the host's app launched that are running there
+     * now (the host lists only those). Resume streams one without starting it again.
+     */
+    function renderPlaying() {
+      const box = root.querySelector('.gs-playing');
+      if (!box) return;
+      const playing = view.games.filter(g => g.playing);
+      box.innerHTML = playing.length ? `
+        <div class="gs-subheading">Playing on ${escapeHtml(view.hostName)}</div>
+        ${playing.map(g => `
+          <div class="gs-row gs-streaming">
+            <span class="gs-row-main">
+              <span class="gs-row-name"><span class="gs-dot"></span>${escapeHtml(g.name)}</span>
+              <span class="gs-row-meta">Running on ${escapeHtml(view.hostName)} now</span>
+            </span>
+            <button type="button" class="primary-btn" data-gs-act="resume" data-id="${escapeHtml(g.id)}">▶ Resume</button>
+          </div>`).join('')}` : '';
     }
 
     function renderGrid() {
@@ -542,6 +564,7 @@
       grid.innerHTML = games.length ? games.map(g => `
         <button type="button" class="gs-tile${view.selected === g.id ? ' selected' : ''}" role="listitem" data-game="${escapeHtml(g.id)}" title="${escapeHtml(g.name)}">
           ${coverHtml(g, 'gs-tile-cover')}
+          ${g.playing ? '<span class="gs-tile-badge">Playing</span>' : ''}
           <span class="gs-tile-name">${escapeHtml(g.name)}</span>
         </button>`).join('')
         : `<p class="setting-hint">${view.games.length ? 'No games match.' : `${escapeHtml(view.hostName)} has no games to show.`}</p>`;
@@ -567,8 +590,11 @@
         <h3>${game.favorite ? '<span title="Favorite">★</span> ' : ''}${escapeHtml(game.name)}</h3>
         ${game.genres.length ? `<p class="gs-genres">${game.genres.map(escapeHtml).join(' · ')}</p>` : ''}
         <p class="setting-hint">${facts.map(escapeHtml).join('<br>')}</p>
-        <button type="button" class="primary-btn gs-stream-btn" data-gs-act="stream"${game.launchable ? '' : ' disabled title="No program to start was found for this game"'}>▶ Stream</button>
-        <p class="setting-hint">Starts it on ${escapeHtml(view.hostName)} and shows it here in its own window. Keyboard, mouse and controller don't reach the game yet.</p>`;
+        ${game.playing
+          ? `<button type="button" class="primary-btn gs-stream-btn" data-gs-act="stream">▶ Resume</button>
+        <p class="setting-hint">Running on ${escapeHtml(view.hostName)} now: shows it here in its own window without starting it again.</p>`
+          : `<button type="button" class="primary-btn gs-stream-btn" data-gs-act="stream"${game.launchable ? '' : ' disabled title="No program to start was found for this game"'}>▶ Stream</button>
+        <p class="setting-hint">Starts it on ${escapeHtml(view.hostName)} and shows it here in its own window.</p>`}`;
       if (!covers.has(coverKey(game.id))) queueCover(game.id);
     }
 
@@ -681,6 +707,7 @@
       else if (act === 'retry') openLibrary(view.hostId);
       else if (act === 'wake') wake();
       else if (act === 'stream') watch(view.hostId, view.selected);
+      else if (act === 'resume') watch(view.hostId, btn.dataset.id);
     });
     root.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -698,6 +725,7 @@
         call('library', hostId).then((lib) => {
           if (view.hostId !== hostId) return;
           view.games = (lib.games || []).slice().sort((a, b) => a.name.localeCompare(b.name));
+          renderPlaying();
           renderGrid();
           renderDetail();
         }).catch(() => {});

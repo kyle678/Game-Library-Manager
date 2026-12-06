@@ -24,7 +24,7 @@
   let streamTitle = '';
   let canStopGame = false;
   let hostFilled = false; // the game's window was made to fill the host's screen (Fill the screen)
-  let hostFullKey = null; // the game's full screen shortcut on the host ('F11'): the menu presses it instead
+  let hostFullKey = null; // the game's full screen shortcut on the host ('F11'), null: none set (the menu sends F11)
   // Picture settings for this stream (the menu can save them as the defaults).
   const picture = { quality: 'auto', fps: 60, priority: 'balanced' };
   const QUALITY_NAMES = { auto: 'Automatic', high: 'High (1080p)', medium: 'Medium (720p)', low: 'Low (540p)' };
@@ -61,6 +61,7 @@
     };
     pc.onconnectionstatechange = () => {
       const state = pc.connectionState;
+      bridge.send({ type: 'pc-state', state }); // main.js: a failed connection ends the stream (Stream again reconnects)
       if (state === 'connecting') status('Connecting…');
       else if (state === 'connected' && !firstFrameShown) status('Waiting for the picture…');
       else if (state === 'disconnected') status('Connection interrupted, waiting…');
@@ -360,9 +361,9 @@ Click here to bring it back.`);
 
   const RELEASE_HINT = 'Ctrl+Alt+Shift+Z (or Alt+Tab) releases the mouse';
   function controlHint() {
-    if (!canControl()) return 'Ctrl+Alt+Shift+O: menu · Double-click or F11: full screen · Close the window to stop';
+    if (!canControl()) return 'Ctrl+Alt+Shift+O: menu · Double-click or F11: full screen window · Close the window to stop';
     if (captured) return `${RELEASE_HINT} · Ctrl+Alt+Shift+O: menu`;
-    return `Click the picture to ${desktop ? 'take control' : 'play'} · Ctrl+Alt+Shift+O: menu · Double-click or F11: full screen`;
+    return `Click the picture to ${desktop ? 'take control' : 'play'} · Ctrl+Alt+Shift+O: menu · Double-click or F11: full screen window`;
   }
 
   function attachChannel(channel) {
@@ -706,6 +707,9 @@ Click here to bring it back.`);
   // The window's full screen, which main.js does (the page is already full
   // screen inside the window, see "keyboard and mouse").
   const toggleFullscreen = () => bridge.send({ type: 'fullscreen', on: !windowFull });
+  // The game's own full screen on the host: the host presses its shortcut (F11 when none is set)
+  // into the game. F11 here stays this window's full screen.
+  const hostFullscreen = () => { if (!desktop && !ended) bridge.send({ type: 'fill', mode: 'key' }); };
 
   video.addEventListener('dblclick', () => { if (!captured && !menuOpen) toggleFullscreen(); });
 
@@ -839,7 +843,8 @@ Click here to bring it back.`);
       case 'fullscreen': toggleFullscreen(); break;
       case 'disconnect': bridge.send({ type: 'disconnect' }); break;
       case 'stop': stopGame(); break;
-      case 'fill': bridge.send({ type: 'fill' }); break; // the host answers with 'fill' and a notice
+      case 'host-key': hostFullscreen(); break;
+      case 'fill': bridge.send({ type: 'fill', mode: 'fill' }); break; // the host answers with 'fill' and a notice
       default: break;
     }
   }
@@ -921,16 +926,23 @@ Click here to bring it back.`);
         : 'Locked: the mouse stays in this window.';
     renderPads();
     $('stopGame').hidden = !canStopGame || ended;
-    // A game only: its window on the host made borderless and as big as the screen, or back.
-    $('fillBtn').hidden = desktop || ended;
-    const useKey = hostFullKey && !hostFilled;
-    $('fillBtn').textContent = useKey ? `Toggle full screen (${hostFullKey})` : hostFilled ? 'Restore window' : 'Fill the screen';
+    // A game only: its full screen shortcut pressed on the host (F11 when none is set), and its
+    // window there made borderless and as big as the screen, or back.
+    const game = streamTitle || 'the game';
+    $('hostKeyBtn').hidden = desktop || ended;
+    $('hostKeyBtn').textContent = hostFullKey ? `Full screen on ${hostName} (${hostFullKey})` : 'Send F11 to the game';
+    $('fillBtn').hidden = desktop || ended || (Boolean(hostFullKey) && !hostFilled);
+    $('fillBtn').textContent = hostFilled ? 'Restore window' : 'Fill the screen';
     $('fillNote').hidden = desktop || ended;
-    $('fillNote').textContent = useKey
-      ? `Presses ${hostFullKey} for ${streamTitle || 'the game'} on ${hostName}, as pressing it there does.`
-      : hostFilled
-        ? `${streamTitle || 'The game'} fills ${hostName}'s screen. Restore window puts it back (so does ending the stream).`
-        : `For a game in a window on ${hostName} (such as an emulator): makes it fill the screen there.`;
+    $('fillNote').textContent = [
+      hostFullKey
+        ? `Presses ${hostFullKey} for ${game} on ${hostName}, as pressing it there does (Ctrl+Alt+Shift+F).`
+        : `Presses F11 for ${game} on ${hostName}, for games that use it for full screen (Ctrl+Alt+Shift+F).`,
+      hostFilled
+        ? `${game.charAt(0).toUpperCase()}${game.slice(1)} fills ${hostName}'s screen. Restore window puts it back (so does ending the stream).`
+        : hostFullKey ? '' : `Fill the screen: for a game in a window on ${hostName} (such as an emulator), makes it fill the screen there.`,
+      'Full screen window: this window only (F11).',
+    ].filter(Boolean).join('\n');
     menuEl.querySelector('[data-act="disconnect"]').textContent = ended ? 'Close this window' : 'Disconnect';
     $('endNote').textContent = ended ? '' : canStopGame
       ? `Disconnect leaves ${streamTitle || 'the game'} running on ${hostName}; Stop the game closes it there.`
@@ -940,7 +952,8 @@ Click here to bring it back.`);
       'Ctrl+Alt+Shift+Z  let go of the mouse and keyboard',
       'Esc  goes to the game while playing',
       `Ctrl+Alt+Shift+Q  quality · S stats · M mute${desktop ? ' · X mouse mode' : ''}`,
-      'F11 or double-click  full screen',
+      'F11 or double-click  full screen window',
+      ...(desktop ? [] : [`Ctrl+Alt+Shift+F  full screen on ${hostName || 'the host'} (the game's ${hostFullKey || 'F11'})`]),
     ].join('\n');
   }
 
@@ -968,6 +981,7 @@ Click here to bring it back.`);
     if (!(e.ctrlKey && e.altKey && e.shiftKey)) return null;
     switch (e.code) {
       case 'KeyO': return toggleMenu;
+      case 'KeyF': return desktop ? null : hostFullscreen;
       case 'KeyZ': return release;
       case 'KeyX': return toggleAbsolute;
       case 'KeyS': return toggleStats;

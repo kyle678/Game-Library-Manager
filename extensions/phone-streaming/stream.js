@@ -17,9 +17,10 @@
  *   POST /api/stream/stop    { sessionId, closeGame }
  *   POST /api/stream/overlay-key { sessionId }  press the stats overlay shortcut set
  *                            in Settings (overlay-key.js): the phone never names keys
- *   POST /api/stream/fill    { sessionId } -> { filled, text, key }  "Toggle full screen (<key>)"
- *                            (the game's own shortcut, set in the app), else "Fill the screen" /
- *                            "Restore window" (HostSession.toggleFill): the phone never names a window or a key
+ *   POST /api/stream/fill    { sessionId, mode } -> { filled, text, key }  mode 'key': "Full screen on
+ *                            the PC (<key>)" (the game's own shortcut, set in the app) or "Send F11 to
+ *                            the game"; mode 'fill': "Fill the screen" / "Restore window"
+ *                            (HostSession.toggleFill): the phone never names a window or a key
  * Events to the page: 'signal' { sessionId, msg }, 'stream-ended' { sessionId, reason }.
  *
  * One stream at a time. A game whose stream ended without being stopped (the
@@ -86,7 +87,8 @@ function createStreaming(o) {
     const gameId = typeof body.gameId === 'string' ? body.gameId : '';
     const game = ctx.games.get(gameId);
     if (!game || hiddenIds().has(gameId)) throw new HttpError(404, 'That game is not installed on this PC');
-    if (session && sessionConn && sessionConn.deviceId !== device.id) {
+    // Another phone: only when its stream's connection is lost (it's then replaced).
+    if (session && sessionConn && sessionConn.deviceId !== device.id && session.state !== 'disconnected') {
       throw new HttpError(409, `${o.settings().name} is already streaming to ${sessionConn.name}`);
     }
     if (session) session.end('Replaced by a new stream', { local: true });
@@ -197,7 +199,7 @@ function createStreaming(o) {
     if (s.state !== 'connected' || !s.input) throw new HttpError(409, 'The stream is still connecting');
     if (!s.front || s.away) throw new HttpError(409, `${s.title} isn't in front on the PC, so its window wasn't changed`);
     try {
-      return await s.toggleFill();
+      return await s.toggleFill(body.mode === 'key' || body.mode === 'fill' ? body.mode : undefined);
     } catch (err) {
       throw new HttpError(409, err.message);
     }

@@ -42,6 +42,10 @@ const PRIORITIES = ['latency', 'balanced', 'quality'];
 const WAKE_WAIT_MS = 2 * 60 * 1000;   // how long a client waits for a host it woke
 const WAKE_RETRY_MS = 4000;
 const WAKE_RESEND_AT_MS = [10000, 30000, 60000];
+// Before a stream reuses an open link: how long the host gets to answer. A link
+// that died without closing (Wi-Fi dropped, the other PC slept) only closes
+// after secure-channel.js's idle timeout, and a request on it waits 30 s.
+const LINK_CHECK_MS = 3000;
 
 /**
  * @param {object} o
@@ -298,6 +302,8 @@ function createLink(o) {
       return true;
     });
     channel.handle('stream-start', (arg, opts) => startHostSession(channel, arg, opts));
+    // The client checks that this link still answers before it starts a stream on it.
+    channel.handle('ping', () => true);
     // How to wake this PC later, and whether it's locked now.
     channel.handle('wake-info', () => ({ wake: wake.wakeAddress(channel.localAddress), locked: wake.isLocked(), lockedMessage: lockedMessage() }));
     channel.handle('stream-quality', (sessionId, mode, opts) => {
@@ -310,10 +316,11 @@ function createLink(o) {
       hostSession.signal(msg);
       return true;
     });
-    // "Fill the screen" / "Restore window": no arguments, the host picks the game's own window.
-    channel.handle('stream-fill', (sessionId) => {
+    // Full screen on the host / "Fill the screen": only a mode, the host picks the keys and the game's own window.
+    channel.handle('stream-fill', (sessionId, opts) => {
       if (!ownsSession(channel, sessionId)) throw new Error('This stream has ended');
-      return hostSession.toggleFill();
+      const mode = opts && typeof opts === 'object' ? opts.mode : undefined;
+      return hostSession.toggleFill(mode === 'key' || mode === 'fill' ? mode : undefined);
     });
     channel.handle('stream-stop', (sessionId, opts) => {
       if (!ownsSession(channel, sessionId)) return true;
@@ -346,8 +353,15 @@ function createLink(o) {
     if (wake.isLocked()) throw new Error(lockedMessage());
     const target = await o.stream.target(channel, arg, opts);
     if (hostSession) {
-      if (hostSession.channel !== channel) throw new Error(`${deviceName()} is already streaming to ${hostSession.channel.peer.name}`);
-      hostSession.end('Replaced by a new stream', { local: true });
+      const old = hostSession;
+      // The same PC on a new link: it lost the old one (which may not have closed
+      // here yet). Another PC: only when its stream's connection is lost.
+      const samePc = old.channel.peer.deviceId === channel.peer.deviceId;
+      if (old.channel !== channel && !samePc && old.state !== 'disconnected') {
+        throw new Error(`${deviceName()} is already streaming to ${old.channel.peer.name}`);
+      }
+      old.end('Replaced by a new stream', { local: true });
+      if (old.channel !== channel && samePc) old.channel.close('Replaced by a new connection');
     }
     const session = new HostSession({
       ctx,
@@ -576,10 +590,19 @@ function createLink(o) {
     return channel;
   }
 
-  /** An open channel to a paired host, connecting (and finding its new address) if needed. */
-  async function remote(hostId) {
+  /**
+   * An open channel to a paired host, connecting (and finding its new address) if needed.
+   * @param {{ check?: boolean }} [opts] check: make sure an open link still answers (LINK_CHECK_MS),
+   *        else close it and connect again (before a stream or the library, which would wait on a dead one)
+   */
+  async function remote(hostId, { check = false } = {}) {
     const existing = remotes.get(hostId);
-    if (existing && existing.channel && !existing.channel.closed) return existing.channel;
+    if (existing && existing.channel && !existing.channel.closed) {
+      if (!check || await answers(existing.channel)) return existing.channel;
+      ctx.log.info(`The link to ${existing.channel.peer.name} stopped answering: connecting again`);
+      existing.channel.close('The other PC stopped answering');
+      return remote(hostId);
+    }
     if (existing && existing.connecting) return existing.connecting;
     const saved = hosts().find(h => h.deviceId === hostId);
     if (!saved) throw new Error('That PC is not paired');
@@ -609,6 +632,15 @@ function createLink(o) {
       if (remotes.get(hostId) && remotes.get(hostId).connecting === connecting) remotes.delete(hostId);
       throw err;
     }
+  }
+
+  /** Whether a link answers a request within LINK_CHECK_MS (any answer: hosts before 'ping' refuse it). */
+  function answers(channel) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), LINK_CHECK_MS);
+      channel.request('ping').then(() => true, err => !channel.closed && /^Unknown request/.test(err.message))
+        .then((ok) => { clearTimeout(timer); resolve(ok); });
+    });
   }
 
   /** Ask a host how to wake it later (hosts before this version don't know: ignored). */
@@ -693,7 +725,10 @@ function createLink(o) {
   async function watch(hostId, arg) {
     const saved = hosts().find(h => h.deviceId === hostId);
     if (!saved) throw new Error('That PC is not paired');
-    if (streamWindow && streamWindow.ended) streamWindow.close(); // a finished stream: start again
+    // A finished stream, or one whose picture's connection is lost: start again.
+    if (streamWindow && (streamWindow.ended || (streamWindow.restartable && streamWindow.hostId === hostId && streamWindow.arg === arg))) {
+      streamWindow.close();
+    }
     if (streamWindow) {
       if (streamWindow.hostId === hostId && streamWindow.arg === arg) {
         streamWindow.focus();
@@ -701,7 +736,9 @@ function createLink(o) {
       }
       throw new Error(`Already streaming ${streamWindow.title}. Close its window first.`);
     }
-    const windowTitle = await o.stream.title(hostId, arg, await remote(hostId));
+    // The link may have died without closing (the other PC slept, Wi-Fi dropped): check it first.
+    const windowTitle = await o.stream.title(hostId, arg, await remote(hostId, { check: true }));
+    if (streamWindow) throw new Error(`Already streaming ${streamWindow.title}. Close its window first.`);
     const win = new StreamWindow({
       ctx,
       hostId,

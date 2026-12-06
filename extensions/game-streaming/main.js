@@ -22,10 +22,16 @@ const unwatched = new Map(); // host side: gameId -> { timer, since, title }, ga
 
 const hiddenIds = () => new Set(ctx.library.hidden());
 
-/** The library as a paired client sees it: installed games that aren't hidden. */
+/**
+ * The library as a paired client sees it: installed games that aren't hidden.
+ * playing: launched from the app on this PC and running now (ctx.games.playing(),
+ * which knows only games the app started): the client offers to resume it, and
+ * streaming it attaches to it without starting it again (HostSession.start).
+ */
 function remoteLibrary() {
   const hidden = hiddenIds();
   const favorites = new Set(ctx.library.favorites());
+  const playing = new Set(ctx.games.playing());
   return ctx.games.list().filter(g => !hidden.has(g.id)).map((g) => {
     const playtime = g.playtime || {};
     return {
@@ -38,6 +44,7 @@ function remoteLibrary() {
       folderSize: typeof g.folderSize === 'number' ? g.folderSize : null,
       favorite: favorites.has(g.id),
       launchable: Boolean(g.launchTarget || (g.executables && g.executables.length) || g.appid),
+      playing: playing.has(g.id),
     };
   });
 }
@@ -156,7 +163,8 @@ function activate(context) {
     onStopHosting: () => cancelUnwatched(),
   });
 
-  ctx.ipc.handle('library', async (hostId) => (await link.remote(String(hostId))).request('library'));
+  // check: a link that died without closing is replaced instead of waited on.
+  ctx.ipc.handle('library', async (hostId) => (await link.remote(String(hostId), { check: true })).request('library'));
   ctx.ipc.handle('image', async (hostId, gameId, kind) => (await link.remote(String(hostId))).request('image', gameId, kind));
   ctx.ipc.handle('watch', (hostId, gameId) => link.watch(String(hostId), typeof gameId === 'string' ? gameId : null));
   ctx.ipc.handle('keep-running', (gameId) => { cancelUnwatched(String(gameId)); return link.state(); });
@@ -167,6 +175,7 @@ function activate(context) {
   };
   ctx.on('games-scanned', libraryChanged);
   ctx.on('library-changed', libraryChanged);
+  ctx.on('playing-changed', libraryChanged); // a game started or closed: "Playing on <host>"
 
   link.activate();
 }

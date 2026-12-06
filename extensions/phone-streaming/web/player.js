@@ -93,7 +93,13 @@ window.PhonePlayer = (deps) => {
       if (state === 'connecting') status('Connecting…');
       else if (state === 'connected' && !firstFrame && !paused) status('Waiting for the picture…');
       else if (state === 'disconnected') status('Connection interrupted, waiting…');
-      else if (state === 'failed') status('The connection failed. The PC\'s firewall may be blocking it.', { error: true });
+      else if (state === 'failed') {
+        // Over: the PC is told (it ends its side too), and Back then Play starts a new stream.
+        if (sessionId) deps.api('POST', '/api/stream/stop', { sessionId }).catch(() => {});
+        end(firstFrame
+          ? 'The connection to the PC failed. Go back and play the game again to reconnect: it\'s still running there.'
+          : 'The connection failed. The PC\'s firewall may be blocking it.');
+      }
     };
     await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
     await pc.setLocalDescription(await pc.createAnswer());
@@ -186,10 +192,19 @@ window.PhonePlayer = (deps) => {
         if (active && !sessionId && !ended) status(`Still starting ${g.name}…
 If the PC shows a message, it needs an answer there.`);
       }, 15000);
-      const cid = await deps.cid();
-      const result = await deps.api('POST', '/api/stream/start', {
-        cid, gameId: g.id, quality: picture.quality, fps: picture.fps, priority: picture.priority,
+      const ask = async () => deps.api('POST', '/api/stream/start', {
+        cid: await deps.cid(), gameId: g.id, quality: picture.quality, fps: picture.fps, priority: picture.priority,
       });
+      let result;
+      try {
+        result = await ask();
+      } catch (err) {
+        // The page's connection to the PC ended meanwhile (the phone slept, the network changed):
+        // open a new one and ask again.
+        if (err.status !== 410 || !active) throw err;
+        await deps.reconnect();
+        result = await ask();
+      }
       if (!active) {
         deps.api('POST', '/api/stream/stop', { sessionId: result.sessionId }).catch(() => {});
         return;
@@ -532,9 +547,12 @@ If the PC shows a message, it needs an answer there.`);
       list.push({ id: 'pc-overlay', text: `PC stats overlay (${overlayKey})`, note: 'Shows or hides it on the PC, as pressing the shortcut there does', action: pressOverlayKey });
     }
     if (sessionId && !ended) {
-      if (pcFullKey && !pcFilled) list.push({ id: 'pc-fill', text: `Toggle full screen (${pcFullKey})`, note: `Presses ${pcFullKey} for the game on the PC, as pressing it there does`, action: toggleFill });
-      else if (pcFilled) list.push({ id: 'pc-fill', text: 'Restore window', note: 'Puts the game’s window on the PC back as it was', action: toggleFill });
-      else list.push({ id: 'pc-fill', text: 'Fill the screen', note: 'For a game in a window on the PC (such as an emulator)', action: toggleFill });
+      // The game's full screen shortcut pressed on the PC (F11 when none is set there), and its window
+      // there made to fill the screen or put back. The PC picks the keys and the window.
+      if (pcFullKey) list.push({ id: 'pc-key', text: `Full screen on the PC (${pcFullKey})`, note: `Presses ${pcFullKey} for the game on the PC, as pressing it there does`, action: () => toggleFill('key') });
+      else list.push({ id: 'pc-key', text: 'Send F11 to the game', note: 'Presses F11 for the game on the PC, for games that use it for full screen', action: () => toggleFill('key') });
+      if (pcFilled) list.push({ id: 'pc-fill', text: 'Restore window', note: 'Puts the game’s window on the PC back as it was', action: () => toggleFill('fill') });
+      else if (!pcFullKey) list.push({ id: 'pc-fill', text: 'Fill the screen', note: 'For a game in a window on the PC (such as an emulator)', action: () => toggleFill('fill') });
     }
     if (fullscreenSupported()) {
       list.push({ id: 'fullscreen', text: 'Full screen', value: isFullscreen() ? 'On' : 'Off', change: () => (isFullscreen() ? exitFullscreen() : enterFullscreen()) });
@@ -567,10 +585,13 @@ If the PC shows a message, it needs an answer there.`);
       .catch(err => hint(`Could not press ${overlayKey}: ${err.message}`));
   }
 
-  /** Fill the screen / Restore window: the PC picks the game's window and says how it went. */
-  function toggleFill() {
+  /**
+   * mode 'key': full screen on the PC (the game's shortcut, or F11); 'fill': Fill the screen /
+   * Restore window. The PC picks the keys and the game's window, and says how it went.
+   */
+  function toggleFill(mode) {
     if (!sessionId) return;
-    deps.api('POST', '/api/stream/fill', { sessionId })
+    deps.api('POST', '/api/stream/fill', { sessionId, mode })
       .then((r) => {
         pcFilled = Boolean(r && r.filled);
         if (r && r.key !== undefined) pcFullKey = typeof r.key === 'string' && r.key.length <= 40 ? r.key : null;

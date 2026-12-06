@@ -330,6 +330,10 @@ body.hide-cursor video {
   display: none;
 }
 
+#fillNote {
+  white-space: pre-line;
+}
+
 .menu-pads {
   margin-top: 6px;
   white-space: pre-line;

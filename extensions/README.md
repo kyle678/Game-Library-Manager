@@ -1474,15 +1474,20 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
     *Picture* (quality, frame rate, what Automatic aims for, what the host
     sends now, **Save as my defaults**), *Sound* (volume, mute), *Controls*
     (locked or free mouse on a shared desktop, the controllers found and whether the host can use
-    them), *View* (stats overlay, full screen, and for a game **Toggle full
-    screen (F11)** or **Fill the screen** / **Restore window**: `'stream-fill'`
-    (sessionId), no other arguments -> `{ filled, text, key }`. When the game
-    has a full screen shortcut (`launchCommand.fullscreenKey`, read on the
-    host, never sent by the client) the host presses it through the helper
+    them), *View* (stats overlay, **Full screen window** (this window, F11),
+    and for a game **Full screen on *host* (F11)**, or **Send F11 to the
+    game** when it has no full screen shortcut (also Ctrl+Alt+Shift+F), and
+    **Fill the screen** / **Restore window** (shown when the game has no
+    shortcut, or its window was filled): `'stream-fill'` (sessionId,
+    `{ mode }`), mode `'key'` or `'fill'`, nothing else -> `{ filled, text, key }`;
+    an older client sends no mode and gets the shortcut when the game has one,
+    else fill. For `'key'` the host presses the game's full screen shortcut
+    (`launchCommand.fullscreenKey`, read on the host, never sent by the
+    client), or F11 when none is set, through the helper
     (`fskey`, input-helper.cs `FullscreenKey`), only while the game is in
     front on the streamed display, with the picture black until the game's
     window has changed and settled, so the game changes its own window as
-    pressing the key at the host would. Without one, the host makes the
+    pressing the key at the host would. For `'fill'` the host makes the
     game's own main window in front borderless and the size of the streamed
     display, or puts it back, and puts it back when the stream ends (see
     `HostSession.toggleFill` and input-helper.cs `Fill`); a window already in
@@ -1697,6 +1702,29 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
   with paired PCs, PCs found on the network, pairing by PIN or by address,
   and the host's library as a grid of covers (loaded a few at a time, as they
   scroll into view) with search and a detail pane with **▶ Stream**.
+- **Resume**: the host's `'library'` answer marks each game `playing` when it
+  was launched from the app there and is running now (`ctx.games.playing()`,
+  which knows only games the app started, so nothing else is ever listed or
+  attached to). The browser shows them first under **Playing on *host***
+  with **▶ Resume**, a *Playing* badge on the tile and **▶ Resume** in the
+  detail pane; the host pushes `'library-changed'` on `playing-changed`.
+  Streaming a running game attaches to it without starting it again
+  (`HostSession.start`). Phone Streaming's library has the same flag (the
+  sheet's **Resume**, running games first).
+- **Streaming again after a disconnect**: before **▶ Stream** / **Resume** and
+  the library reuse an open link, the client sends `'ping'` and waits up to
+  3 s (any answer counts, so an older host's "Unknown request" does too); a
+  link that died without closing (Wi-Fi dropped, a PC slept) is closed and a
+  new one opened, instead of waiting 30 s on a request and failing. A stream
+  window whose picture's connection failed ends (the host is told), and
+  **▶ Stream** for the same game while it's ended, failed or interrupted
+  starts a new stream instead of only bringing that window forward. On the
+  host, a new stream from the same PC on a new link replaces its old stream
+  (and closes the old link) instead of answering "already streaming to" that
+  PC; another PC's stream is replaced only once its connection is lost (WebRTC
+  `disconnected`, before the 10 s grace ends it). A
+  stream of a game also replaces a dead one of the same game from the other
+  service (`streams.js` keeps the running game streams of both).
 - Shows: a TCP server and UDP sockets in an extension, closed in
   `deactivate()`; extension windows with their own preload, session and IPC;
   secrets kept out of exported storage; images from another PC sent to the
@@ -1847,14 +1875,21 @@ landscape, screen kept on, the stream menu, the controller in the library).*
   Cross and closed with Circle or Options (`web/padnav.js`). The PC gets a
   resting controller while it's open, and buttons still held when it closes
   stay out of the game until let go.
-- **Toggle full screen / Fill the screen**: the stream menu's **Toggle full
-  screen (F11)** (when the game has a full screen shortcut, see
-  [Launch commands](#launch-commands)) or **Fill the screen** / **Restore
-  window** sends `POST /api/stream/fill { sessionId }` -> `{ filled, text, key }`,
+- **Full screen on the PC / Fill the screen**: the stream menu's **Full
+  screen on the PC (F11)** (the game's full screen shortcut, see
+  [Launch commands](#launch-commands)), or **Send F11 to the game** when it
+  has none, sends `POST /api/stream/fill { sessionId, mode: 'key' }`;
+  **Fill the screen** / **Restore window** (when the game has no shortcut,
+  or its window was filled) sends `mode: 'fill'`; -> `{ filled, text, key }`,
   gated as the overlay shortcut below (the connected phone's stream, the
   game in front on the streamed display). The PC picks the key or the
   window: the game's own shortcut and main window only (Game Streaming's
   `HostSession.toggleFill`); the phone never names either.
+- **Playing again after a disconnect**: a stream whose connection failed ends
+  (the PC is told) and shows Back; Play opens a new one. If the page's event
+  connection ended meanwhile (`POST /api/stream/start` answers 410), the page
+  opens a new one and asks again. Another phone's stream is replaced once its
+  connection is lost.
 - **PC stats overlay** (0.3.3): a **Stats overlay shortcut** setting
   (Settings, default Alt+K, empty for none; `overlay-key.js`) for the user's
   own stats overlay on the PC (the NVIDIA App's, RivaTuner's, …). The stream
