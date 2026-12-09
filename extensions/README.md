@@ -1433,7 +1433,10 @@ the stream window (see the Streaming notes below). 0.7.0 wakes a sleeping host
   HKDF info includes it (`glm-<service> v1`); a host refuses another
   service's client with "This address is for *X*, not *Y*".
 - `network.js`: the "private network" check (loopback, 10/8, 172.16/12,
-  192.168/16, 169.254/16, IPv6 fc00::/7 and fe80::/10), and discovery. A
+  192.168/16, 169.254/16, IPv6 fc00::/7 and fe80::/10; *1.6.5:* also
+  Tailscale's 100.64/10 while this PC is on Tailscale, meaning an adapter named
+  Tailscale or a /32 address in that range, since the same range is otherwise a
+  carrier's shared CGNAT space), and discovery. A
   client broadcasts `GLMSTREAM?` on UDP port 47701 to each network it's on
   (and 127.0.0.1); hosts answer private addresses with their name, id and port.
 - `link.js` (with `main.js` adding the library):
@@ -1888,9 +1891,11 @@ landscape, screen kept on, the stream menu, the controller in the library).*
   the private key sealed with DPAPI. The phone warns once per certificate; the
   Settings section shows the SHA-256 fingerprint to compare.
 - **Home network only**: connections from addresses that aren't private
-  (`_streaming/network.js`'s `isPrivateAddress`) are dropped before TLS, so a
-  VPN such as Tailscale (100.64/10) can't reach it either. Nothing is opened on
-  the router.
+  (`_streaming/network.js`'s `isPrivateAddress`) are dropped before TLS.
+  Nothing is opened on the router. *1.6.5:* the user's own Tailscale network
+  counts as home while this PC is on Tailscale: open
+  `https://<this PC's 100.x address>:<port>/` on the phone (the certificate
+  names it too, and the address is listed after the home network's).
 - **Pairing**: a 6-digit PIN shown in Settings, single use, 2 minutes, 3 tries;
   5 wrong PINs from one address block it for 10 minutes. The phone then gets a
   256-bit token in a cookie (`HttpOnly; Secure; SameSite=Strict`, 10 years);

@@ -28,8 +28,26 @@ function inRange(ip, base, bits) {
 }
 
 /**
+ * Whether this PC is on a Tailscale network: an adapter named Tailscale, or
+ * one with a single 100.64.0.0/10 address (Tailscale gives each device a /32).
+ */
+function onTailscale() {
+  for (const [ifname, addrs] of Object.entries(os.networkInterfaces())) {
+    for (const a of addrs || []) {
+      if ((a.family !== 'IPv4' && a.family !== 4) || a.internal || !inRange(a.address, '100.64.0.0', 10)) continue;
+      if (/tailscale/i.test(ifname) || a.netmask === '255.255.255.255') return true;
+    }
+  }
+  return false;
+}
+
+/**
  * True for loopback, private (RFC 1918), link-local and IPv6 unique-local
  * addresses: the ones a connection from this PC's own network comes from.
+ * Also Tailscale's addresses (100.64.0.0/10) while this PC is on Tailscale:
+ * the user's own devices, reaching it from elsewhere. Not otherwise: the same
+ * range is a carrier's shared address space (CGNAT), which isn't the user's.
+ * (Tailscale's IPv6 addresses, fd7a:115c:a1e0::/48, are unique-local already.)
  */
 function isPrivateAddress(address) {
   if (typeof address !== 'string') return false;
@@ -37,7 +55,8 @@ function isPrivateAddress(address) {
   if (ip.startsWith('::ffff:') && net.isIPv4(ip.slice(7))) ip = ip.slice(7);
   if (net.isIPv4(ip)) {
     return inRange(ip, '127.0.0.0', 8) || inRange(ip, '10.0.0.0', 8) || inRange(ip, '172.16.0.0', 12)
-      || inRange(ip, '192.168.0.0', 16) || inRange(ip, '169.254.0.0', 16);
+      || inRange(ip, '192.168.0.0', 16) || inRange(ip, '169.254.0.0', 16)
+      || (inRange(ip, '100.64.0.0', 10) && onTailscale());
   }
   if (net.isIPv6(ip)) {
     return ip === '::1' || /^f[cd][0-9a-f]{2}:/.test(ip) || /^fe[89ab][0-9a-f]:/.test(ip);

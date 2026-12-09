@@ -457,7 +457,8 @@ function isVirtualAddress(address) {
 function urls() {
   if (!server) return [];
   const list = network.localNetworks().map(n => n.address).filter(a => network.isPrivateAddress(a));
-  const rank = a => (isVirtualAddress(a) ? 1 : 0);
+  // This PC's own network first, then Tailscale (from elsewhere), then virtual adapters.
+  const rank = a => (isVirtualAddress(a) ? 2 : a.startsWith('100.') ? 1 : 0);
   return list.sort((a, b) => rank(a) - rank(b)).map(a => `https://${a}:${serverPort}/`);
 }
 
