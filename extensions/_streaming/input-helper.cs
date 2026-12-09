@@ -517,15 +517,22 @@ static class GlmStreamInput {
       y = (int)Math.Round(dispTop + (y / 65535.0) * (dispHeight - 1)),
     };
     RECT r = AllowedRect();
-    if (pt.x < r.left || pt.x >= r.right || pt.y < r.top || pt.y >= r.bottom) return;
-    if (!GameWindowAt(pt)) return;
+    if (pt.x < r.left || pt.x >= r.right || pt.y < r.top || pt.y >= r.bottom) { TapNote("outside", pt); return; }
+    if (!GameWindowAt(pt)) { TapNote("not-game", pt); return; }
     KeepOnDisplay();
     Absolute(x, y);
     Thread.Sleep(30); // let the window see the pointer arrive (hover) before the click
-    if (!PointerOnGame()) return;
+    if (!PointerOnGame()) { POINT at; GetCursorPos(out at); TapNote("moved", at); return; }
+    TapNote("click", pt);
     Button(0, true);
     Thread.Sleep(40);
     Button(0, false);
+  }
+
+  /** What a tap did ("tap <what> <x> <y>", physical pixels): click, outside (the window in front), not-game (another window there), moved (the pointer didn't stay on the game). */
+  static void TapNote(string what, POINT p) {
+    Console.WriteLine("tap " + what + " " + p.x + " " + p.y);
+    Console.Out.Flush();
   }
 
   static void ReleaseAll() {
@@ -1458,7 +1465,7 @@ static class GlmStreamInput {
       case "t":
         if (gameDir == null) break;
         if (InputAllowed()) Tap(Int(p, 1, 0, 65535), Int(p, 2, 0, 65535));
-        else FocusGame(); // as a click while the game is behind something
+        else { Console.WriteLine(gameFront ? "tap away" : "tap not-front"); Console.Out.Flush(); FocusGame(); } // as a click while the game is behind something
         break;
       case "p":
         if (gameDir == null && !pointerHidden) {
