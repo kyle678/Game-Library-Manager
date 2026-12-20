@@ -14,7 +14,7 @@
   const TOP = 10;
 
   let overlay = null;
-  let topMode = 'all'; // 'all' | 'recent'
+  let topMode = 'all'; // 'all' | 'recent' (last 4 weeks) | 'week' (last 7 days) | 'today'
   let data = null;
 
   // ===================================
@@ -288,27 +288,47 @@
     for (const item of overlay.body.querySelectorAll('.pts-legend-item')) item.classList.toggle('on', item.dataset.ptsGame === id);
   }
 
+  /** Each game's logged time over `count` days ending today (local days, sessions counted on the day they started). */
+  function perGameDays(count) {
+    const today = new Date(data.now);
+    today.setHours(0, 0, 0, 0);
+    const d = new Date(today);
+    d.setDate(d.getDate() - (count - 1));
+    const result = new Map();
+    for (let i = 0; i < count; i++) {
+      const perGame = (data.daysByGame && data.daysByGame[dayKey(d)]) || {};
+      for (const [id, ms] of Object.entries(perGame)) result.set(id, (result.get(id) || 0) + ms);
+      d.setDate(d.getDate() + 1);
+    }
+    return result;
+  }
+
+  const TOP_MODES = [
+    { mode: 'all', label: 'All time', empty: 'No play time yet. Launch a game from the app and it is counted.' },
+    { mode: 'recent', label: 'Last 4 weeks', empty: 'Nothing played in the last 4 weeks.' },
+    { mode: 'week', label: 'Last 7 days', empty: 'Nothing played in the last 7 days.' },
+    { mode: 'today', label: 'Today', empty: 'Nothing played today yet.' },
+  ];
+
   function topHTML() {
-    const key = topMode === 'all' ? 'totalMs' : 'recentMs';
-    const games = data.games.filter(g => g[key] > 0).sort((a, b) => b[key] - a[key]).slice(0, TOP);
-    const max = games.length ? games[0][key] : 1;
-    const rows = games.map(g => `
-      <li class="pts-game" title="${escapeHtml(`${g.name}: ${formatTime(g[key])}${g.sessions ? `, ${g.sessions} session${g.sessions === 1 ? '' : 's'} in all` : ''}`)}">
+    const current = TOP_MODES.find(m => m.mode === topMode) || TOP_MODES[0];
+    const days = current.mode === 'today' ? perGameDays(1) : current.mode === 'week' ? perGameDays(7) : null;
+    const timeOf = g => (days ? days.get(g.id) || 0 : current.mode === 'recent' ? g.recentMs : g.totalMs);
+    const games = data.games.map(g => ({ g, ms: timeOf(g) })).filter(x => x.ms > 0).sort((a, b) => b.ms - a.ms).slice(0, TOP);
+    const max = games.length ? games[0].ms : 1;
+    const rows = games.map(({ g, ms }) => `
+      <li class="pts-game" title="${escapeHtml(`${g.name}: ${formatTime(ms)}${g.sessions ? `, ${g.sessions} session${g.sessions === 1 ? '' : 's'} in all` : ''}`)}">
         <span class="pts-game-name">${escapeHtml(g.name)}${g.installed ? '' : ' <span class="pts-tag">uninstalled</span>'}</span>
-        <span class="pts-game-track"><span class="pts-game-bar" style="width:${Math.max(1, (g[key] / max) * 100).toFixed(1)}%"></span></span>
-        <span class="pts-game-time">${escapeHtml(formatTime(g[key]))}</span>
+        <span class="pts-game-track"><span class="pts-game-bar" style="width:${Math.max(1, (ms / max) * 100).toFixed(1)}%"></span></span>
+        <span class="pts-game-time">${escapeHtml(formatTime(ms))}</span>
       </li>`).join('');
-    const empty = topMode === 'all'
-      ? 'No play time yet. Launch a game from the app and it is counted.'
-      : 'Nothing played in the last 4 weeks.';
+    const empty = current.empty;
+    const buttons = TOP_MODES.map(m => `<button type="button" class="pts-switch-btn${m.mode === current.mode ? ' active' : ''}" data-pts-top="${m.mode}" aria-pressed="${m.mode === current.mode}">${m.label}</button>`).join('');
     return `
       <section class="pts-section">
         <div class="pts-section-head">
           <h3>Most played</h3>
-          <div class="pts-switch" role="group" aria-label="Period">
-            <button type="button" class="pts-switch-btn${topMode === 'all' ? ' active' : ''}" data-pts-top="all" aria-pressed="${topMode === 'all'}">All time</button>
-            <button type="button" class="pts-switch-btn${topMode === 'recent' ? ' active' : ''}" data-pts-top="recent" aria-pressed="${topMode === 'recent'}">Last 4 weeks</button>
-          </div>
+          <div class="pts-switch" role="group" aria-label="Period">${buttons}</div>
         </div>
         ${rows ? `<ol class="pts-games">${rows}</ol>` : `<p class="setting-hint">${empty}</p>`}
       </section>`;
@@ -317,7 +337,7 @@
   function noteHTML() {
     const unlogged = data.games.reduce((sum, g) => sum + g.unloggedMs, 0);
     const since = data.firstLogged
-      ? `The weekly chart and "last 4 weeks" start on ${new Date(data.firstLogged).toLocaleDateString()}, the first session recorded since this extension was turned on.`
+      ? `The weekly chart and the recent periods start on ${new Date(data.firstLogged).toLocaleDateString()}, the first session recorded since this extension was turned on.`
       : 'The weekly chart fills in from the next game you play from the app.';
     const earlier = unlogged >= 60000 ? ` ${formatTime(unlogged)} played before that is counted in the totals only.` : '';
     return `<p class="setting-hint pts-note">${escapeHtml(since + earlier)} Only games started from the app (or its desktop shortcuts) are counted.</p>`;
