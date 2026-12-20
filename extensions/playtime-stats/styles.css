@@ -62,7 +62,16 @@
   margin: 0;
 }
 
-/* Hours per week */
+.pts-section-head {
+  flex-wrap: wrap;
+}
+
+.pts-period-name {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+/* The chart */
 
 .pts-chart {
   display: flex;
@@ -107,6 +116,10 @@
   inset: 0;
   display: flex;
   gap: 2px;
+}
+
+.pts-dense .pts-cols {
+  gap: 1px;
 }
 
 /* Each column is the hover target, taller and wider than its bar. */

@@ -13,7 +13,6 @@ const fs = require('fs');
 const path = require('path');
 
 const LOG_FILE = 'sessions.jsonl';
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 let ctx = null;
 let cache = null; // { mtimeMs, size, sessions }
@@ -67,9 +66,20 @@ function dayKey(ms) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+/** The local midnight after a time. */
+function nextMidnight(ms) {
+  const d = new Date(ms);
+  d.setHours(24, 0, 0, 0);
+  return d.getTime();
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+
 /**
- * Everything the stats page shows. Sessions are counted on the day they
- * started. Games that aren't installed are included.
+ * Everything the stats page shows. A session that runs past midnight counts
+ * on each day for the time played on it. Games that aren't installed are
+ * included. lastHours: the last 24 hours, by the hour (the current hour last,
+ * so far), each with the time each game was played in it.
  */
 function stats() {
   const now = Date.now();
@@ -77,15 +87,26 @@ function stats() {
   const days = {};
   const daysByGame = {}; // { 'YYYY-MM-DD': { <game id>: ms } }, for the per-game chart
   const loggedByGame = new Map();
-  const recentByGame = new Map(); // last 28 days
   let firstLogged = null;
+  const thisHour = new Date(now).setMinutes(0, 0, 0);
+  const lastHours = [];
+  for (let i = 23; i >= 0; i--) lastHours.push({ start: thisHour - i * HOUR_MS, byGame: {} });
   for (const { g, s, d } of sessions) {
-    const key = dayKey(s);
-    days[key] = (days[key] || 0) + d;
-    const perGame = daysByGame[key] || (daysByGame[key] = {});
-    perGame[g] = (perGame[g] || 0) + d;
+    const end = s + d;
+    for (let at = s; at < end;) { // one piece per local day
+      const until = Math.min(end, nextMidnight(at));
+      const key = dayKey(at);
+      days[key] = (days[key] || 0) + (until - at);
+      const perGame = daysByGame[key] || (daysByGame[key] = {});
+      perGame[g] = (perGame[g] || 0) + (until - at);
+      at = until;
+    }
+    // The last 24 hours, hour by hour.
+    for (const hour of lastHours) {
+      const overlap = Math.min(end, hour.start + HOUR_MS) - Math.max(s, hour.start);
+      if (overlap > 0) hour.byGame[g] = (hour.byGame[g] || 0) + overlap;
+    }
     loggedByGame.set(g, (loggedByGame.get(g) || 0) + d);
-    if (now - s <= 28 * DAY_MS) recentByGame.set(g, (recentByGame.get(g) || 0) + d);
     if (firstLogged === null || s < firstLogged) firstLogged = s;
   }
 
@@ -101,12 +122,11 @@ function stats() {
       totalMs: Math.max(totalMs, logged),
       sessions: (game.playtime && game.playtime.sessions) || 0,
       lastPlayed: (game.playtime && game.playtime.lastPlayed) || null,
-      recentMs: recentByGame.get(game.id) || 0,
       // Play time from before the log started (or while the extension was off).
       unloggedMs: Math.max(0, totalMs - logged),
     });
   }
-  return { now, days, daysByGame, firstLogged, sessionCount: sessions.length, games };
+  return { now, days, daysByGame, lastHours, firstLogged, sessionCount: sessions.length, games };
 }
 
 function activate(context) {
