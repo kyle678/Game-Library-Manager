@@ -75,12 +75,15 @@ function stats() {
   const now = Date.now();
   const sessions = readLog();
   const days = {};
+  const daysByGame = {}; // { 'YYYY-MM-DD': { <game id>: ms } }, for the per-game chart
   const loggedByGame = new Map();
   const recentByGame = new Map(); // last 28 days
   let firstLogged = null;
   for (const { g, s, d } of sessions) {
     const key = dayKey(s);
     days[key] = (days[key] || 0) + d;
+    const perGame = daysByGame[key] || (daysByGame[key] = {});
+    perGame[g] = (perGame[g] || 0) + d;
     loggedByGame.set(g, (loggedByGame.get(g) || 0) + d);
     if (now - s <= 28 * DAY_MS) recentByGame.set(g, (recentByGame.get(g) || 0) + d);
     if (firstLogged === null || s < firstLogged) firstLogged = s;
@@ -103,7 +106,7 @@ function stats() {
       unloggedMs: Math.max(0, totalMs - logged),
     });
   }
-  return { now, days, firstLogged, sessionCount: sessions.length, games };
+  return { now, days, daysByGame, firstLogged, sessionCount: sessions.length, games };
 }
 
 function activate(context) {

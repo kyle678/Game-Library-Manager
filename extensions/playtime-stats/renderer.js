@@ -43,8 +43,11 @@
     return total;
   }
 
-  /** The last WEEKS weeks (Monday to Sunday, local time), oldest first: [{ start, ms }]. */
-  function weeks(days, now) {
+  /**
+   * The last WEEKS weeks (Monday to Sunday, local time), oldest first:
+   * [{ start, ms, byGame: Map<game id, ms> }].
+   */
+  function weeks(days, daysByGame, now) {
     const monday = new Date(now);
     monday.setHours(0, 0, 0, 0);
     monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
@@ -52,9 +55,97 @@
     for (let i = WEEKS - 1; i >= 0; i--) {
       const start = new Date(monday);
       start.setDate(start.getDate() - i * 7);
-      result.push({ start, ms: sumDays(days, start, 7) });
+      const byGame = new Map();
+      const d = new Date(start);
+      for (let j = 0; j < 7; j++) {
+        const perGame = (daysByGame && daysByGame[dayKey(d)]) || {};
+        for (const [id, ms] of Object.entries(perGame)) byGame.set(id, (byGame.get(id) || 0) + ms);
+        d.setDate(d.getDate() + 1);
+      }
+      result.push({ start, ms: sumDays(days, start, 7), byGame });
     }
     return result;
+  }
+
+  // ===================================
+  // Game colors
+  //
+  // The chart's most played game wears the app's accent. The rest take the
+  // dark-surface categorical hues below in fixed order, minus the one closest
+  // to the accent so no two games look alike. A game keeps its color in every
+  // bar; games past the top SERIES fold into a gray "Other".
+  // ===================================
+
+  const SERIES = 8;
+  const OTHER = '__other__';
+  const OTHER_COLOR = '#6b6e76';
+  const PALETTE = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+
+  function hexToRgb(hex) {
+    let h = String(hex || '').trim().replace('#', '');
+    if (h.length === 3) h = h.split('').map(c => c + c).join('');
+    if (!/^[0-9a-f]{6}$/i.test(h)) return null;
+    return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+  }
+
+  function oklab(hex) {
+    const rgb = hexToRgb(hex);
+    if (!rgb) return null;
+    const [r, g, b] = rgb.map(c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    const l = Math.cbrt(0.4122214708 * r + 0.5363015887 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    return [
+      0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+      1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+      0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    ];
+  }
+
+  function colorDistance(a, b) {
+    const x = oklab(a);
+    const y = oklab(b);
+    if (!x || !y) return Infinity;
+    return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
+  }
+
+  /** The SERIES colors for the chart, most played game first. */
+  function seriesColors() {
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+    if (!hexToRgb(accent)) return PALETTE.slice(0, SERIES);
+    let nearest = 0;
+    PALETTE.forEach((c, i) => { if (colorDistance(c, accent) < colorDistance(PALETTE[nearest], accent)) nearest = i; });
+    return [accent, ...PALETTE.filter((_, i) => i !== nearest)].slice(0, SERIES);
+  }
+
+  /**
+   * The games the chart names, most played in the shown weeks first:
+   * [{ id, name, color, ms }], with one "Other" entry at the end when needed.
+   */
+  function chartSeries(list) {
+    const totals = new Map();
+    for (const w of list) for (const [id, ms] of w.byGame) totals.set(id, (totals.get(id) || 0) + ms);
+    const names = new Map(data.games.map(g => [g.id, g.name]));
+    const ranked = [...totals.entries()].filter(([, ms]) => ms > 0).sort((a, b) => b[1] - a[1]);
+    // A game no longer in the library has no name: it goes to "Other".
+    const named = ranked.filter(([id]) => names.has(id));
+    const fit = named.length <= SERIES ? SERIES : SERIES - 1; // leave a slot for "Other"
+    const colors = seriesColors();
+    const series = named.slice(0, fit).map(([id, ms], i) => ({ id, name: names.get(id), color: colors[i], ms }));
+    const shown = new Set(series.map(s => s.id));
+    const otherMs = ranked.filter(([id]) => !shown.has(id)).reduce((sum, [, ms]) => sum + ms, 0);
+    if (otherMs > 0) series.push({ id: OTHER, name: 'Other games', color: OTHER_COLOR, ms: otherMs });
+    return series;
+  }
+
+  /** One week's time per chart series, in series order: [{ series, ms }]. */
+  function weekParts(week, series) {
+    const shown = new Set(series.map(s => s.id));
+    let other = 0;
+    for (const [id, ms] of week.byGame) if (!shown.has(id)) other += ms;
+    return series
+      .map(s => ({ series: s, ms: s.id === OTHER ? other : (week.byGame.get(s.id) || 0) }))
+      .filter(p => p.ms > 0);
   }
 
   // ===================================
@@ -88,7 +179,7 @@
   }
 
   function chartHTML() {
-    const list = weeks(data.days, data.now);
+    const { list, series } = chartWeeks;
     const max = Math.max(...list.map(w => w.ms));
     const logStart = data.firstLogged ? new Date(data.firstLogged) : null;
     if (logStart) logStart.setHours(0, 0, 0, 0);
@@ -104,16 +195,31 @@
       const month = w.start.getMonth();
       const label = month !== lastMonth ? w.start.toLocaleDateString(undefined, { month: 'short' }) : '';
       lastMonth = month;
+      const parts = weekParts(w, series);
+      const summary = parts.map(p => `${p.series.name} ${formatTime(p.ms)}`).join(', ');
       const tip = beforeLog
         ? `Week of ${weekLabel(w.start)}: before the log started`
-        : `Week of ${weekLabel(w.start)}: ${w.ms > 0 ? formatTime(w.ms) : 'nothing played'}${i === list.length - 1 ? ' (this week so far)' : ''}`;
-      return `<div class="pts-col${beforeLog ? ' before-log' : ''}" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}" role="img">
-        <div class="pts-bar" style="height:${height.toFixed(1)}%"></div>
+        : `Week of ${weekLabel(w.start)}: ${w.ms > 0 ? `${formatTime(w.ms)}${summary ? ` (${summary})` : ''}` : 'nothing played'}${i === list.length - 1 ? ', this week so far' : ''}`;
+      // Bottom to top in series order, so the most played game sits on the baseline.
+      const segments = parts.map(p => `<div class="pts-seg" data-pts-game="${escapeHtml(p.series.id)}" style="flex-grow:${p.ms};background:${p.series.color}"></div>`).join('');
+      return `<div class="pts-col${beforeLog ? ' before-log' : ''}" data-pts-week="${i}" aria-label="${escapeHtml(tip)}" role="img">
+        <div class="pts-bar" style="height:${height.toFixed(1)}%">${segments}</div>
         <span class="pts-x">${escapeHtml(label)}</span>
       </div>`;
     }).join('');
 
-    const rows = list.slice().reverse().map(w => `<tr><td>${escapeHtml(weekLabel(w.start))}</td><td>${w.ms > 0 ? escapeHtml(formatTime(w.ms)) : '—'}</td></tr>`).join('');
+    const legend = series.length ? `<ul class="pts-legend">${series.map(s => `
+      <li class="pts-legend-item" data-pts-game="${escapeHtml(s.id)}" tabindex="0" title="${escapeHtml(`${s.name}: ${formatTime(s.ms)} in the last ${WEEKS} weeks`)}">
+        <span class="pts-swatch" style="background:${s.color}"></span>
+        <span class="pts-legend-name">${escapeHtml(s.name)}</span>
+        <span class="pts-legend-time">${escapeHtml(formatTime(s.ms))}</span>
+      </li>`).join('')}</ul>` : '';
+
+    const rows = list.slice().reverse().map((w) => {
+      const parts = weekParts(w, series).sort((a, b) => b.ms - a.ms);
+      const games = parts.map(p => `${p.series.name} ${formatTime(p.ms)}`).join(', ');
+      return `<tr><td>${escapeHtml(weekLabel(w.start))}</td><td>${w.ms > 0 ? escapeHtml(formatTime(w.ms)) : '—'}</td><td>${escapeHtml(games)}</td></tr>`;
+    }).join('');
     return `
       <section class="pts-section">
         <h3>Hours per week</h3>
@@ -122,13 +228,64 @@
           <div class="pts-plot">
             <div class="pts-grid"></div>
             <div class="pts-cols">${columns}</div>
+            <div class="pts-tip" hidden></div>
           </div>
         </div>
+        ${legend}
         <details class="pts-table-toggle">
           <summary>Show as a table</summary>
-          <table class="pts-table"><thead><tr><th>Week of</th><th>Played</th></tr></thead><tbody>${rows}</tbody></table>
+          <table class="pts-table"><thead><tr><th>Week of</th><th>Played</th><th>Games</th></tr></thead><tbody>${rows}</tbody></table>
         </details>
       </section>`;
+  }
+
+  // ===================================
+  // Chart hover: a tooltip per week, and a legend entry lights up its game
+  // ===================================
+
+  let chartWeeks = null; // the weeks and series the chart was drawn from
+
+  function showTip(col) {
+    const plot = col.closest('.pts-plot');
+    const tip = plot && plot.querySelector('.pts-tip');
+    if (!tip || !chartWeeks) return;
+    const i = Number(col.dataset.ptsWeek);
+    const w = chartWeeks.list[i];
+    if (!w) return;
+    const end = new Date(w.start.getTime() + 6 * DAY_MS);
+    const title = `${weekLabel(w.start)} – ${weekLabel(end)}${i === chartWeeks.list.length - 1 ? ' (so far)' : ''}`;
+    let body;
+    if (col.classList.contains('before-log')) {
+      body = '<div class="pts-tip-empty">Before the log started</div>';
+    } else if (w.ms <= 0) {
+      body = '<div class="pts-tip-empty">Nothing played</div>';
+    } else {
+      const parts = weekParts(w, chartWeeks.series).sort((a, b) => b.ms - a.ms);
+      body = parts.map(p => `<div class="pts-tip-row"><span class="pts-swatch" style="background:${p.series.color}"></span><span class="pts-tip-name">${escapeHtml(p.series.name)}</span><span class="pts-tip-time">${escapeHtml(formatTime(p.ms))}</span></div>`).join('')
+        + `<div class="pts-tip-row pts-tip-total"><span></span><span class="pts-tip-name">Total</span><span class="pts-tip-time">${escapeHtml(formatTime(w.ms))}</span></div>`;
+    }
+    tip.innerHTML = `<div class="pts-tip-title">${escapeHtml(title)}</div>${body}`;
+    tip.hidden = false;
+    // Beside the column, on whichever side has room.
+    const plotBox = plot.getBoundingClientRect();
+    const colBox = col.getBoundingClientRect();
+    const width = tip.offsetWidth;
+    let left = colBox.right - plotBox.left + 8;
+    if (left + width > plotBox.width) left = colBox.left - plotBox.left - width - 8;
+    tip.style.left = `${Math.max(0, left)}px`;
+  }
+
+  function hideTip() {
+    const tip = overlay && overlay.body.querySelector('.pts-tip');
+    if (tip) tip.hidden = true;
+  }
+
+  function focusGame(id) {
+    const chart = overlay && overlay.body.querySelector('.pts-chart');
+    if (!chart) return;
+    chart.classList.toggle('pts-focus', Boolean(id));
+    for (const seg of chart.querySelectorAll('.pts-seg')) seg.classList.toggle('on', seg.dataset.ptsGame === id);
+    for (const item of overlay.body.querySelectorAll('.pts-legend-item')) item.classList.toggle('on', item.dataset.ptsGame === id);
   }
 
   function topHTML() {
@@ -168,6 +325,10 @@
 
   function render() {
     if (!overlay) return;
+    if (data) {
+      const list = weeks(data.days, data.daysByGame, data.now);
+      chartWeeks = { list, series: chartSeries(list) };
+    }
     overlay.body.innerHTML = data
       ? `<h2>Play Time</h2>${tilesHTML()}${chartHTML()}${topHTML()}${noteHTML()}`
       : '<h2>Play Time</h2><p class="setting-hint">Loading…</p>';
@@ -182,6 +343,22 @@
       topMode = button.dataset.ptsTop;
       render();
     });
+    overlay.body.addEventListener('mouseover', (e) => {
+      const col = e.target.closest('.pts-col');
+      if (col) showTip(col);
+      const item = e.target.closest('.pts-legend-item');
+      const seg = e.target.closest('.pts-seg');
+      focusGame(item ? item.dataset.ptsGame : seg ? seg.dataset.ptsGame : null);
+    });
+    overlay.body.addEventListener('mouseleave', () => { hideTip(); focusGame(null); });
+    overlay.body.addEventListener('mouseout', (e) => {
+      if (!e.relatedTarget || !e.relatedTarget.closest || !e.relatedTarget.closest('.pts-cols')) hideTip();
+    });
+    overlay.body.addEventListener('focusin', (e) => {
+      const item = e.target.closest('.pts-legend-item');
+      if (item) focusGame(item.dataset.ptsGame);
+    });
+    overlay.body.addEventListener('focusout', () => focusGame(null));
     render();
     try {
       data = await glm.invoke(EXT, 'stats');

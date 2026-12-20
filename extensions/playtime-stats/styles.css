@@ -62,7 +62,7 @@
   margin: 0;
 }
 
-/* Hours per week: one series, so one color (the accent) and no legend */
+/* Hours per week */
 
 .pts-chart {
   display: flex;
@@ -126,12 +126,7 @@
 
 .pts-bar {
   width: 100%;
-  background: var(--accent);
   border-radius: 4px 4px 0 0;
-}
-
-.pts-col:hover .pts-bar {
-  filter: brightness(1.2);
 }
 
 .pts-col.before-log::after {
@@ -265,4 +260,135 @@
   .pts-tiles {
     grid-template-columns: repeat(2, 1fr);
   }
+}
+
+/* Hours per week, per game: stacked segments, legend and tooltip */
+
+.pts-bar {
+  display: flex;
+  flex-direction: column-reverse; /* first segment on the baseline */
+  gap: 1px;
+  overflow: hidden;
+}
+
+.pts-seg {
+  flex-basis: 0;
+  flex-shrink: 1;
+  min-height: 1px;
+  transition: opacity 0.12s;
+}
+
+.pts-col:hover .pts-seg {
+  filter: brightness(1.15);
+}
+
+.pts-chart.pts-focus .pts-seg:not(.on) {
+  opacity: 0.25;
+}
+
+.pts-legend {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 12px;
+}
+
+.pts-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  color: var(--text-secondary);
+  cursor: default;
+  outline: none;
+}
+
+.pts-legend-item.on,
+.pts-legend-item:focus-visible {
+  color: var(--text-primary);
+}
+
+.pts-legend-item:focus-visible .pts-legend-name {
+  text-decoration: underline;
+}
+
+.pts-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.pts-legend-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.pts-legend-time {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pts-tip {
+  position: absolute;
+  top: 0;
+  z-index: 2;
+  min-width: 180px;
+  max-width: 280px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+  background: var(--bg-tertiary, var(--bg-secondary));
+  border: 1px solid var(--border-color);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.pts-tip[hidden] {
+  display: none;
+}
+
+.pts-tip-title {
+  margin-bottom: 6px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.pts-tip-row {
+  display: grid;
+  grid-template-columns: 10px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  line-height: 18px;
+}
+
+.pts-tip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pts-tip-time {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pts-tip-total {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-color);
+  font-weight: 600;
+}
+
+.pts-tip-empty {
+  color: var(--text-muted);
+}
+
+.pts-table td:last-child {
+  color: var(--text-muted);
 }
