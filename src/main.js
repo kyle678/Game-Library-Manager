@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage, pro
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const os = require('os');
 const { spawn, execFile, execFileSync } = require('child_process');
 const Store = require('electron-store');
 const GameScanner = require('./game-scanner');
@@ -2158,9 +2159,24 @@ function appShortcutPaths() {
   return paths;
 }
 
-/** Points the app's shortcuts at the accent icon. Only touches shortcuts that start this exe. */
+/**
+ * Whether this copy may change the user's own shortcuts and the installer's
+ * saved icon: not when its data is in a temporary folder (a test run with
+ * its own data), whose icon would vanish with it and leave the shortcuts
+ * showing a blank page.
+ */
+function ownsShortcuts() {
+  const temp = path.resolve(os.tmpdir()).toLowerCase() + path.sep;
+  return !path.resolve(app.getPath('userData')).toLowerCase().startsWith(temp);
+}
+
+/**
+ * Points the app's shortcuts at the accent icon, where they don't already
+ * (also a shortcut whose icon went missing). Only touches shortcuts that
+ * start this exe.
+ */
 function updateAppShortcutIcons(iconPath) {
-  if (process.platform !== 'win32') return 0;
+  if (process.platform !== 'win32' || !ownsShortcuts()) return 0;
   let updated = 0;
   for (const file of appShortcutPaths()) {
     let link;
@@ -2171,6 +2187,7 @@ function updateAppShortcutIcons(iconPath) {
     }
     if (!link.target || !samePath(link.target, process.execPath)) continue;
     if ((link.args || '').includes(LAUNCH_ARG)) continue; // a game shortcut keeps the game's icon
+    if (link.icon && samePath(link.icon, iconPath) && fs.existsSync(link.icon)) continue; // already right
     if (shell.writeShortcutLink(file, 'update', { icon: iconPath, iconIndex: 0 })) updated++;
   }
   return updated;
@@ -2198,13 +2215,17 @@ function applyAccentIcon() {
   if (!iconPath) return;
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setIcon(iconPath);
   if (tray) tray.setImage(iconPath);
-  if (store.get('accentIconApplied') === hex) return;
+  // Every time, not only when the accent changed: a shortcut whose icon went
+  // missing (or that something else changed) is put right.
   const updated = updateAppShortcutIcons(iconPath);
+  if (updated) console.log(`Accent ${hex}: updated ${updated} app shortcut(s)`);
+  if (store.get('accentIconApplied') === hex) return;
   removeOldAccentIcons(iconPath);
-  writeRegistryValue('AccentColor', hex);
-  writeRegistryValue('AccentIcon', iconPath);
+  if (ownsShortcuts()) {
+    writeRegistryValue('AccentColor', hex);
+    writeRegistryValue('AccentIcon', iconPath);
+  }
   store.set('accentIconApplied', hex);
-  console.log(`Accent ${hex}: updated ${updated} app shortcut(s)`);
 }
 
 // -----------------------------------------------------------------
