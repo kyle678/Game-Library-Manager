@@ -410,7 +410,7 @@ function forgetGame(id) {
       store.set(key, all);
     }
   };
-  for (const key of ['knownGames', 'playtime', 'gamesMetadata', 'launchTargets', 'customCommands', 'launchArgs', 'fullscreenKeys', 'saveFolders', 'folderSizes']) dropKey(key);
+  for (const key of ['knownGames', 'playtime', 'gamesMetadata', 'launchTargets', 'customCommands', 'launchArgs', 'fullscreenKeys', 'runAsAdmin', 'saveFolders', 'folderSizes']) dropKey(key);
   const covers = store.get('customCovers', {});
   if (covers[id]) {
     fs.rmSync(path.join(coversDir(), covers[id]), { force: true });
@@ -494,6 +494,9 @@ const CUSTOM_TARGET = 'custom';
 // 'launchArgs':     { <exe path or 'steam'>: arguments text } for the game's own targets
 // 'fullscreenKeys': the game's full screen shortcut ('F11', 'Alt+Enter') or '' for none; no entry: the
 //                   default, F11 while the Launch button runs a custom command (see fullscreen-key.js)
+// 'runAsAdmin':     'yes' (always start the game's exe or custom command as administrator, with
+//                   Windows' prompt) or 'no' (never: as the current user even if it asks for admin);
+//                   no entry: the default (as administrator only if it asks, with the prompt)
 
 /** The game's own exe or Steam that the Launch button starts when no custom command is active. */
 function resolveOwnTarget(game, launchTargets = store.get('launchTargets', {})) {
@@ -543,6 +546,14 @@ function launchArgsFor(gameId, target) {
   return typeof text === 'string' ? text : '';
 }
 
+const RUN_AS_ADMIN_MODES = ['default', 'yes', 'no'];
+
+/** The game's run-as-administrator setting: 'default', 'yes' or 'no'. */
+function runAsAdminFor(gameId) {
+  const value = store.get('runAsAdmin', {})[gameId];
+  return value === 'yes' || value === 'no' ? value : 'default';
+}
+
 /** Values of the placeholders in a game's commands and arguments. */
 function placeholderVars(game) {
   const meta = store.get('gamesMetadata', {})[game.id] || {};
@@ -560,8 +571,9 @@ function placeholderVars(game) {
  * summary, also seen by extensions: { kind: 'exe' | 'steam' | 'custom', program, custom, hasArguments,
  * fullscreenKey }, fullscreenKey being the game's full screen shortcut or null),
  * customCommand ({ program, args, startIn, active } or null), launchArgs
- * ({ target: text }) and fullscreenKey ({ key, saved }: the shortcut in use, '' for
- * none, and what's saved, null for the default); the last three are for the window only.
+ * ({ target: text }), fullscreenKey ({ key, saved }: the shortcut in use, '' for
+ * none, and what's saved, null for the default) and runAsAdmin ('default', 'yes' or
+ * 'no'; not for Steam, which starts the game itself); the last four are for the window only.
  */
 function refreshLaunchInfo(game) {
   game.launchTarget = resolveLaunchTarget(game);
@@ -580,6 +592,7 @@ function refreshLaunchInfo(game) {
   const key = fullscreenKey.effectiveFullscreenKey(savedKey, target === CUSTOM_TARGET);
   game.fullscreenKey = { key, saved: typeof savedKey === 'string' ? savedKey : null };
   if (game.launchCommand) game.launchCommand.fullscreenKey = key || null;
+  game.runAsAdmin = runAsAdminFor(game.id);
   return game;
 }
 
@@ -591,6 +604,7 @@ function launchInfo(game) {
     customCommand: game.customCommand,
     launchArgs: game.launchArgs,
     fullscreenKey: game.fullscreenKey,
+    runAsAdmin: game.runAsAdmin,
   };
 }
 
@@ -934,12 +948,16 @@ function getKnownGame(gameId) {
  * and never fall back to the shell's prompt. For launches nobody at this PC
  * can approve, such as a stream.
  *
+ * asAdmin: start it as administrator every time, through Windows' prompt
+ * (ShellExecute's "runas"), even if it doesn't ask for it. Not with noElevation.
+ *
  * args: argv for the program (never parsed by a shell: spawn runs with
  * shell: false and quotes each argument). cwd: the folder it starts in
  * (default: its own folder).
  */
-function startDetached(file, { noElevation = false, args = [], cwd = null } = {}) {
+function startDetached(file, { noElevation = false, asAdmin = false, args = [], cwd = null } = {}) {
   const workDir = cwd || path.dirname(file);
+  if (asAdmin && !noElevation) return shellExecuteWithArgs(file, args, workDir, null, { asAdmin: true });
   return new Promise((resolve) => {
     let child;
     const fallback = async (err) => {
@@ -987,11 +1005,12 @@ function startDetached(file, { noElevation = false, args = [], cwd = null } = {}
  * and the folder reach PowerShell as environment variables, never as script
  * text, and no cmd.exe is involved.
  */
-function shellExecuteWithArgs(file, args, cwd, spawnError) {
+function shellExecuteWithArgs(file, args, cwd, spawnError, { asAdmin = false } = {}) {
   const script = [
     "$ErrorActionPreference = 'Stop'",
     '$p = @{ FilePath = $env:GLM_RUN_FILE; WorkingDirectory = $env:GLM_RUN_CWD }',
     'if ($env:GLM_RUN_ARGS) { $p.ArgumentList = $env:GLM_RUN_ARGS }',
+    "if ($env:GLM_RUN_AS_ADMIN -eq '1') { $p.Verb = 'RunAs' }",
     'Start-Process @p',
   ].join('\n');
   const env = {
@@ -999,14 +1018,23 @@ function shellExecuteWithArgs(file, args, cwd, spawnError) {
     GLM_RUN_FILE: file,
     GLM_RUN_CWD: cwd,
     GLM_RUN_ARGS: args.map(launchCommand.quoteArgument).join(' '),
+    GLM_RUN_AS_ADMIN: asAdmin ? '1' : '',
   };
   return new Promise((resolve) => {
     execFile('powershell.exe',
       ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
       { env, windowsHide: true, timeout: 5 * 60 * 1000 },
       (err, stdout, stderr) => {
-        if (!err) resolve({ success: true });
-        else resolve({ success: false, error: (String(stderr || '').trim().split(/\r?\n/)[0]) || spawnError.message });
+        if (!err) {
+          resolve({ success: true });
+          return;
+        }
+        const message = String(stderr || '').trim().split(/\r?\n/)[0];
+        if (/canceled by the user|cancelled by the user/i.test(message)) {
+          resolve({ success: false, error: 'Administrator approval was declined, so the game was not started' });
+        } else {
+          resolve({ success: false, error: message || (spawnError ? spawnError.message : err.message) });
+        }
       });
   });
 }
@@ -1107,7 +1135,14 @@ async function launchGame(game, exePath = null, { noElevation = false, remember 
       : `steam://rungameid/${game.appid}`;
     result = await openSteamUrl(url);
   } else {
-    result = await startDetached(launched.program, { noElevation, args: launched.args, cwd: launched.cwd });
+    // The game's setting; a launch nobody at this PC can approve (noElevation, such as a stream) never asks.
+    const adminMode = runAsAdminFor(game.id);
+    result = await startDetached(launched.program, {
+      noElevation: noElevation || adminMode === 'no',
+      asAdmin: !noElevation && adminMode === 'yes',
+      args: launched.args,
+      cwd: launched.cwd,
+    });
   }
 
   if (result.success) {
@@ -1313,6 +1348,20 @@ function registerIPCHandlers() {
     if (value === undefined) delete all[game.id];
     else all[game.id] = value;
     store.set('fullscreenKeys', all);
+    refreshLaunchInfo(game);
+    return { success: true, ...launchInfo(game) };
+  });
+
+  // Run as administrator: 'default' (only if the game asks), 'yes' (always, with Windows' prompt)
+  // or 'no' (never: as the current user even if it asks). For the game's exe or custom command.
+  ipcMain.handle('set-run-as-admin', async (event, gameId, mode) => {
+    const game = getGame(gameId);
+    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    if (!RUN_AS_ADMIN_MODES.includes(mode)) return { success: false, error: 'Unknown choice' };
+    const all = store.get('runAsAdmin', {});
+    if (mode === 'default') delete all[game.id];
+    else all[game.id] = mode;
+    store.set('runAsAdmin', all);
     refreshLaunchInfo(game);
     return { success: true, ...launchInfo(game) };
   });
@@ -2248,7 +2297,7 @@ function gamesForExtensions({ includeUninstalled = false } = {}) {
  */
 function gameForExtensions(game, metadata = store.get('gamesMetadata', {})) {
   const meta = metadata[game.id] || {};
-  const { customCommand, launchArgs, fullscreenKey: fullscreenKeySetting, ...rest } = game;
+  const { customCommand, launchArgs, fullscreenKey: fullscreenKeySetting, runAsAdmin, ...rest } = game;
   return {
     ...rest,
     launchCommand: game.launchCommand ? { ...game.launchCommand } : null,

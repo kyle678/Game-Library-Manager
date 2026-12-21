@@ -1633,10 +1633,10 @@ function launchTargetName(game, target = game.launchTarget) {
   return fileNameOf(target);
 }
 
-/** Copies the launch fields the main process sends (launchTarget, customCommand, launchArgs, launchCommand, fullscreenKey) onto a game. */
+/** Copies the launch fields the main process sends (launchTarget, customCommand, launchArgs, launchCommand, fullscreenKey, runAsAdmin) onto a game. */
 function applyLaunchInfo(game, info) {
   if (!info) return;
-  for (const key of ['launchTarget', 'launchCommand', 'customCommand', 'launchArgs', 'fullscreenKey']) {
+  for (const key of ['launchTarget', 'launchCommand', 'customCommand', 'launchArgs', 'fullscreenKey', 'runAsAdmin']) {
     if (info[key] !== undefined) game[key] = info[key];
   }
 }
@@ -1720,6 +1720,28 @@ function launchOptionsSectionHTML(game) {
         <p class="setting-hint">What switches the game between a window and full screen. Game Streaming's Toggle full screen presses it on this PC${fk.key ? '' : '; with none, Fill the screen makes the game’s window cover the screen instead'}. Ctrl, Alt or Shift plus a key, or an F-key alone.</p>
       </div>` : '';
 
+  // Run as administrator, for the game's exe or custom command (Steam starts the game itself).
+  const adminMode = game.runAsAdmin || 'default';
+  const adminChoices = [
+    ['default', 'Default: only if the game asks'],
+    ['yes', 'Always: ask Windows each launch'],
+    ['no', 'Never: as you, even if it asks'],
+  ];
+  const adminRow = game.launchTarget && game.launchTarget !== 'steam' ? `
+      <div class="launch-args-row">
+        <label for="runAsAdminSelect">Run as administrator</label>
+        <div class="lcf-row">
+          <select id="runAsAdminSelect" class="lcf-input run-as-admin-select">
+            ${adminChoices.map(([value, label]) => `<option value="${value}"${value === adminMode ? ' selected' : ''}>${label}</option>`).join('')}
+          </select>
+        </div>
+        <p class="setting-hint">${adminMode === 'yes'
+          ? 'Windows asks you to allow it every time the game starts from this app. Streams never ask: nobody at this PC could answer, so they start it as you.'
+          : adminMode === 'no'
+            ? 'The game starts without administrator rights even if it asks for them. Some games then can’t save or update; choose Default if it misbehaves.'
+            : 'The game starts with administrator rights only if it asks for them, after Windows’ prompt.'}</p>
+      </div>` : '';
+
   const count = launchOptions.length + (custom ? 1 : 0);
   return panelSectionHTML({
     key: 'launch-options',
@@ -1728,7 +1750,7 @@ function launchOptionsSectionHTML(game) {
     bodyClass: 'game-detail-exe-list',
     body: `<p class="exe-list-title">Click one to play it; it then becomes the Launch button. Or set the Launch button without playing.</p>${launchOptions.join('')}${customRow}
       ${launchFormGameId === game.id ? launchCommandFormHTML(game) : ''}
-      ${argsRow}${fullscreenRow}`,
+      ${argsRow}${adminRow}${fullscreenRow}`,
   });
 }
 
@@ -1910,6 +1932,22 @@ async function saveFullscreenKey(game, reset = false) {
   }
   const key = game.fullscreenKey && game.fullscreenKey.key;
   showNotification(key ? `Full screen shortcut: ${key}` : 'No full screen shortcut: streams use Fill the screen', 'success');
+}
+
+/** Save the Run as administrator choice: 'default', 'yes' or 'no'. */
+async function saveRunAsAdmin(game, mode) {
+  const result = await window.api.setRunAsAdmin(game.id, mode);
+  if (!result.success) {
+    showNotification(result.error || 'Could not save the choice', 'error');
+    if (modalGameId === game.id) renderGameDetail(game); // back to the saved choice
+    return;
+  }
+  applyLaunchInfo(game, result);
+  if (modalGameId === game.id) renderGameDetail(game);
+  const name = game.customName || game.name;
+  showNotification(mode === 'yes' ? `${name} starts as administrator`
+    : mode === 'no' ? `${name} starts without administrator rights`
+      : `${name} asks for administrator rights only if it needs them`, 'success');
 }
 
 function detailsSectionHTML(game, extraRows = '') {
@@ -3432,8 +3470,13 @@ function setupCollections() {
     if (collection && game) addGameToCollection(collection, game);
   });
 
-  // The "Add to collection" picker in the game window.
+  // The "Add to collection" picker in the game window, and the Run as administrator choice.
   modalContent.addEventListener('change', async (e) => {
+    if (e.target.matches('#runAsAdminSelect')) {
+      const game = allGames.find(g => g.id === modalGameId);
+      if (game) saveRunAsAdmin(game, e.target.value);
+      return;
+    }
     if (!e.target.matches('.collection-picker')) return;
     const game = allGames.find(g => g.id === modalGameId);
     const value = e.target.value;
