@@ -106,11 +106,11 @@ settings. Bundled extensions:
 | Cover Art (SteamGridDB) | Finds covers for games that have none. |
 | Discord Rich Presence | Shows what you're playing on your Discord profile. |
 | Disk Cleanup Helper | Lists big games you haven't played in a while. Never deletes anything. |
-| Frame Mode | Plays a game slightly smaller than the screen, with PC figures and a keyboard or controller that lights up with your inputs in the space left over. |
 | Game Notes | Notes per game, saved as you type. |
 | Game Streaming | Stream games from another PC running this app, with keyboard, mouse and controller, and per-game Stream Settings you can change before you play. |
 | Mod Manager | Add mods from a folder, files or a .zip and turn them on and off; replaced files are backed up. |
 | NVIDIA Frame Generation & Upscaling | Per-game DLSS overrides and frame rate limits, with an in-game overlay. |
+| Overlay | A resource monitor, a custom crosshair and your Discord voice channel over your games, and frame mode: the game slightly smaller than the screen, with PC figures and your inputs beside it. |
 | Performance Mode | High-performance power plan while you play, and closing programs you list. |
 | Phone Streaming | Play your games on your phone's browser on your home network, with the same per-game Stream Settings. |
 | Play Time Stats | Totals, most played games and hours per week. |
@@ -207,7 +207,7 @@ To start a game through the app, so play time and extensions work:
 & "$env:LOCALAPPDATA\Programs\Game Library Manager\Game Library Manager.exe" "--launch-game=D:\Games\My Game"
 ```
 
-It works whether or not the app is already open. Add `--with=frame-mode` to start it in frame mode (with that extension on).
+It works whether or not the app is already open. Add `--with=overlay` to start it in frame mode (with the Overlay extension on).
 
 ## Building from source
 

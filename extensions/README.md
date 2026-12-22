@@ -1318,26 +1318,37 @@ off in the game's panel.
   restart, undoing system changes in `deactivate()`, running Windows commands
   safely, confirming a risky setting before saving it.
 
-### `frame-mode/`: Frame Mode
+### `overlay/`: Overlay
 
-Plays a game slightly smaller than the screen, docked at the top or bottom, with
-separate windows in the space left over: PC figures and an input display below
-or above it, the cover on the left. Nothing is drawn over the game or put into it.
+Things over or around a running game: a resource monitor, a crosshair, who's in
+the user's Discord voice channel, and frame mode (the game slightly smaller than
+the screen, with strips beside it). Replaced 1.6.84's `frame-mode/`, whose
+settings it takes over with `legacyStoreKeys` and `enableIfLegacy`.
 
-- `frame-helper.cs`: finds the game's window, sizes it, keeps it there, draws the
-  strips and ends when the game closes. They hide when the game is minimized or
-  closes. Most borderless games are cropped rather than scaled, so for games it
-  knows (Insomniac's Spider-Man) `prepare` switches the game's own setting to
-  windowed; what to put back is kept in `restore-*.txt` until the game is closed.
-  The input display looks only at the keys it draws and keeps nothing.
-  The fading border stretches the game's outermost pixels with live DWM
-  thumbnails, so Windows draws them and the helper never reads the picture.
+- `overlay-helper.cs`: one program per running game. It finds the game's window,
+  draws every part as a separate window that never takes focus, follows the
+  game, and ends when it closes. Nothing is put into the game, so exclusive
+  fullscreen games can't show it. The overlays are click-through and show only
+  while the game is the window in use. In frame mode, most borderless games are
+  cropped rather than scaled, so for games it knows (Insomniac's Spider-Man)
+  `prepare` switches the game's own setting to windowed; what to put back is
+  kept in `restore-*.txt` until the game is closed. The fading border stretches
+  the game's outermost pixels with live DWM thumbnails, so the picture is never
+  read. The input display looks only at the keys it draws and keeps nothing.
 - `helper.js`: builds the helper with `csc.exe` (C# 5, with WPF) and runs it.
-- `main.js`: a framed launch comes from the page or from `--with=frame-mode`
-  (`requestedExtension`). `prepare` runs in `ctx.onBeforeLaunch`, `run` after
-  `'game-launched'`.
-- Shows: another program asking for your kind of launch, undoing a change to a
-  game's settings even after a crash.
+- `main.js`: `OPTIONS` lists every setting with its allowed values. The helper
+  gets them as one line, again after each change, so everything switches while a
+  game runs. A framed launch comes from the page or from `--with=overlay`
+  (`requestedExtension`). Shortcuts are held only while a game runs.
+- `voice.js`: Discord's local pipe (with `discord-presence/discord-ipc.js`),
+  through the user's own application; Discord shares voice channels only with an
+  application's testers. The secret and token are in the data folder, encrypted
+  by Windows, never in `ctx.storage`.
+- `renderer.js`: controls named by setting (`data-ov`), filled and saved in one
+  place.
+- Shows: one helper with live settings over stdin, another program asking for
+  your kind of launch, undoing a change to a game's settings even after a crash,
+  replacing an extension with another.
 
 ### `cover-art/`: Cover Art (SteamGridDB)
 

@@ -1,0 +1,72 @@
+/* Overlay: the Settings sections and the game panel's switches */
+
+.ov-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 12px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.ov-field output {
+  color: var(--text-muted);
+}
+
+.ov-field input[type="range"] {
+  accent-color: var(--accent);
+}
+
+.ov-field input[type="color"] {
+  width: 64px;
+  height: 32px;
+  padding: 2px;
+}
+
+.ov-keys {
+  display: flex;
+  gap: 8px;
+}
+
+.ov-keys input {
+  flex: 1;
+  min-width: 0;
+}
+
+.ov-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 0 12px;
+}
+
+.ov-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 170px;
+  margin: 10px 0;
+  background: linear-gradient(100deg, #1c2430 0 33%, #6f7f6a 33% 66%, #cfd6dc 66%);
+  border: 1px solid var(--border-color);
+}
+
+.ov-setup summary {
+  margin: 8px 0;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ov-setup ol {
+  padding-left: 20px;
+}
+
+.ov-game {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+[data-ov-when][hidden],
+[data-ov-keyerror]:empty,
+#ovDiscordForget[hidden] {
+  display: none;
+}

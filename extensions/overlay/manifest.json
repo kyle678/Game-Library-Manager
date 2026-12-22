@@ -1,0 +1,12 @@
+{
+  "id": "overlay",
+  "name": "Overlay",
+  "version": "1.0.0",
+  "description": "Shows things over or around your game: a resource monitor, a custom crosshair, who's talking in your Discord voice channel, and frame mode (the game slightly smaller, with the extras beside it). Each has its own switch.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css",
+  "legacyStoreKeys": ["ext:frame-mode"],
+  "enableIfLegacy": "extensions.frame-mode"
+}

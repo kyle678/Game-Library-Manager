@@ -78,7 +78,7 @@ const queuedForRenderer = []; // [channel, payload] sent once the page has loade
 
 // Desktop shortcuts start the app with --launch-game="<game folder>".
 const LAUNCH_ARG = '--launch-game=';
-// Added to it, --with=<extension id> asks that extension to do its own kind of launch (e.g. frame-mode).
+// Added to it, --with=<extension id> asks that extension to do its own kind of launch (e.g. overlay: frame mode).
 const WITH_ARG = '--with=';
 // Start with Windows starts the app with --background: in the tray, no window.
 const BACKGROUND_ARG = '--background';
