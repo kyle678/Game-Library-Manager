@@ -1,0 +1,10 @@
+/* Frame Mode: the Settings section */
+
+.fm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 12px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}

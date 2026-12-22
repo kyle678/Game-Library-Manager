@@ -1,0 +1,10 @@
+{
+  "id": "frame-mode",
+  "name": "Frame Mode",
+  "version": "1.0.0",
+  "description": "Plays a game slightly smaller than the screen, with PC figures and a keyboard or controller that lights up with your inputs in the space left over. Nothing is drawn over the game.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}

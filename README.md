@@ -106,6 +106,7 @@ settings. Bundled extensions:
 | Cover Art (SteamGridDB) | Finds covers for games that have none. |
 | Discord Rich Presence | Shows what you're playing on your Discord profile. |
 | Disk Cleanup Helper | Lists big games you haven't played in a while. Never deletes anything. |
+| Frame Mode | Plays a game slightly smaller than the screen, with PC figures and a keyboard or controller that lights up with your inputs in the space left over. |
 | Game Notes | Notes per game, saved as you type. |
 | Game Streaming | Stream games from another PC running this app, with keyboard, mouse and controller, and per-game Stream Settings you can change before you play. |
 | Mod Manager | Add mods from a folder, files or a .zip and turn them on and off; replaced files are backed up. |
@@ -206,7 +207,7 @@ To start a game through the app, so play time and extensions work:
 & "$env:LOCALAPPDATA\Programs\Game Library Manager\Game Library Manager.exe" "--launch-game=D:\Games\My Game"
 ```
 
-It works whether or not the app is already open.
+It works whether or not the app is already open. Add `--with=frame-mode` to start it in frame mode (with that extension on).
 
 ## Building from source
 

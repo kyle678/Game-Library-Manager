@@ -78,6 +78,8 @@ const queuedForRenderer = []; // [channel, payload] sent once the page has loade
 
 // Desktop shortcuts start the app with --launch-game="<game folder>".
 const LAUNCH_ARG = '--launch-game=';
+// Added to it, --with=<extension id> asks that extension to do its own kind of launch (e.g. frame-mode).
+const WITH_ARG = '--with=';
 // Start with Windows starts the app with --background: in the tray, no window.
 const BACKGROUND_ARG = '--background';
 
@@ -1095,13 +1097,14 @@ async function beforeLaunch(game, launch) {
  * tracking on success.
  * remember: false starts it without making it the Launch button's target
  * (an extension's alternative launch, such as a mod loader).
+ * requestedExtension: the extension named with --with=, told to before-launch handlers.
  *
  * Extensions are told what was started: launchWith is the program's path (the
  * exe, or a custom command's program) or 'steam', and launched is
  * { kind: 'exe' | 'steam' | 'custom', program, args, cwd } (args: the argv
  * after placeholders; program and cwd are null for Steam).
  */
-async function launchGame(game, exePath = null, { noElevation = false, remember = true } = {}) {
+async function launchGame(game, exePath = null, { noElevation = false, remember = true, requestedExtension = null } = {}) {
   const target = exePath || resolveLaunchTarget(game);
   if (!target) return { success: false, error: 'No executable found for this game' };
 
@@ -1130,7 +1133,7 @@ async function launchGame(game, exePath = null, { noElevation = false, remember 
     return { success: false, error: err.message, ...launchInfo(game) };
   }
 
-  await beforeLaunch(game, launch);
+  await beforeLaunch(game, { ...launch, requestedExtension });
   const { launched } = launch;
   if (launched.kind === 'steam') {
     // steam://run/<appid>//<args>/ passes arguments on to the game (Steam asks the user to allow them);
@@ -2063,6 +2066,12 @@ function launchArgFrom(argv) {
   return arg ? arg.slice(LAUNCH_ARG.length).replace(/^"|"$/g, '') : null;
 }
 
+function withArgFrom(argv) {
+  const arg = (argv || []).find(a => typeof a === 'string' && a.startsWith(WITH_ARG));
+  const id = arg ? arg.slice(WITH_ARG.length) : '';
+  return /^[a-z0-9][a-z0-9-]{0,63}$/.test(id) ? id : null;
+}
+
 /** Removes characters Windows doesn't allow in file names. */
 function safeFileName(name) {
   const clean = String(name)
@@ -2101,7 +2110,7 @@ function createDesktopShortcut(game) {
 }
 
 /** Handles a --launch-game request from a desktop shortcut. */
-async function launchFromShortcut(gameId) {
+async function launchFromShortcut(gameId, requestedExtension = null) {
   if (gamesById.size === 0 || scanPromise) await runScan();
   const game = getGame(gameId) || [...gamesById.values()].find(g => samePath(g.id, gameId)) || null;
 
@@ -2128,7 +2137,7 @@ async function launchFromShortcut(gameId) {
     return;
   }
 
-  const result = await launchGame(game);
+  const result = await launchGame(game, null, { requestedExtension });
   sendWhenReady('shortcut-launch', { id: game.id, name: game.name, ...result });
   if (!result.success) {
     showMainWindow();
@@ -2579,7 +2588,7 @@ if (!app.requestSingleInstanceLock()) {
     const gameId = launchArgFrom(argv);
     if (!gameId && argv.includes(BACKGROUND_ARG)) return; // already running: nothing to show
     if (gameId) {
-      launchFromShortcut(gameId).catch(err => console.error('Shortcut launch failed:', err));
+      launchFromShortcut(gameId, withArgFrom(argv)).catch(err => console.error('Shortcut launch failed:', err));
     } else {
       showMainWindow();
     }
@@ -2612,7 +2621,7 @@ if (!app.requestSingleInstanceLock()) {
     createWindow({ minimized: Boolean(gameId), hidden: background });
     applyAccentIcon();
     if (background) hideToTray({ stay: true, notice: false });
-    if (gameId) launchFromShortcut(gameId).catch(err => console.error('Shortcut launch failed:', err));
+    if (gameId) launchFromShortcut(gameId, withArgFrom(process.argv)).catch(err => console.error('Shortcut launch failed:', err));
     extensionsStarted.then(() => {
       suggestStartWithWindows();
       setTimeout(refreshTray, 1500); // the host services are listening by now

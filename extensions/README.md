@@ -469,7 +469,7 @@ ctx.gameSettings.register({
 
 | Member | Description |
 | --- | --- |
-| `ctx.onBeforeLaunch(handler)` | Run `handler(game)` just before a game is started from the app or a desktop shortcut, and returns an unsubscribe function. `game` is a frozen copy (with `customName` / `customGenres`) plus `launchWith`: the exe path, or `'steam'` when Steam starts it (*1.5.6:* for a custom command, its program's path), and *1.5.6:* `launched`: `{ kind: 'exe' \| 'steam' \| 'custom', program, args, cwd }`, what is about to be started (see [Launch commands](#launch-commands)). The launch waits for the handler's promise. |
+| `ctx.onBeforeLaunch(handler)` | Run `handler(game)` just before a game is started from the app or a desktop shortcut, and returns an unsubscribe function. `game` is a frozen copy (with `customName` / `customGenres`) plus `launchWith`: the exe path, or `'steam'` when Steam starts it (*1.5.6:* for a custom command, its program's path), and *1.5.6:* `launched`: `{ kind: 'exe' \| 'steam' \| 'custom', program, args, cwd }`, what is about to be started (see [Launch commands](#launch-commands)). *1.6.84:* `requestedExtension` is the extension id another program named with `--with=<id>` next to `--launch-game=`, else `null`: when it's yours, do your kind of launch. The launch waits for the handler's promise. |
 
 All extensions' handlers run at the same time and the launch waits at most **10
 seconds** for all of them together, then starts the game anyway. A handler that
@@ -1317,6 +1317,25 @@ off in the game's panel.
 - Shows: `onBeforeLaunch` / `onAfterExit` as a pair with state that survives a
   restart, undoing system changes in `deactivate()`, running Windows commands
   safely, confirming a risky setting before saving it.
+
+### `frame-mode/`: Frame Mode
+
+Plays a game slightly smaller than the screen, docked at the top, with separate
+windows in the space left over: PC figures and an input display along the
+bottom, the cover on the left. Nothing is drawn over the game or put into it.
+
+- `frame-helper.cs`: finds the game's window, sizes it, keeps it there, draws the
+  strips and ends when the game closes. They hide when the game is minimized or
+  closes. Most borderless games are cropped rather than scaled, so for games it
+  knows (Insomniac's Spider-Man) `prepare` switches the game's own setting to
+  windowed; what to put back is kept in `restore-*.txt` until the game is closed.
+  The input display looks only at the keys it draws and keeps nothing.
+- `helper.js`: builds the helper with `csc.exe` (C# 5, with WPF) and runs it.
+- `main.js`: a framed launch comes from the page or from `--with=frame-mode`
+  (`requestedExtension`). `prepare` runs in `ctx.onBeforeLaunch`, `run` after
+  `'game-launched'`.
+- Shows: another program asking for your kind of launch, undoing a change to a
+  game's settings even after a crash.
 
 ### `cover-art/`: Cover Art (SteamGridDB)
 
