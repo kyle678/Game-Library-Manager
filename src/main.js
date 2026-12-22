@@ -45,6 +45,11 @@ const LEGACY_CONFIG_PATH = path.join(PROJECT_ROOT, 'config.json');
 
 const store = new Store();
 
+// Other apps read the library from the store's file (README, "Reading your
+// library from another app"). Raise this only when a field listed there is
+// removed, renamed or changes meaning; adding fields doesn't need it.
+const LIBRARY_FORMAT = 1;
+
 // Extension files (scripts, styles) are served to the page as glm-ext://<id>/<file>.
 // Must be registered before the app is ready.
 const EXT_SCHEME = 'glm-ext';
@@ -2581,6 +2586,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(() => {
+    if (store.get('libraryFormat') !== LIBRARY_FORMAT) store.set('libraryFormat', LIBRARY_FORMAT);
     playtime = new PlaytimeTracker(store, (update) => {
       const game = getKnownGame(update.id);
       if (game) game.playtime = { totalMs: update.totalMs, sessions: update.sessions, lastPlayed: update.lastPlayed, playingSince: update.playingSince };

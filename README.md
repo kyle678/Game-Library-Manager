@@ -170,6 +170,44 @@ Steam and SteamGridDB for art, Discord, Ollama).
 **Settings → Library & Data → Export / Import** moves your library, play time
 and settings to another PC.
 
+### Reading your library from another app
+
+Other programs on your PC can read the library from
+`%APPDATA%\game-library-manager\config.json`. Treat it as read only: the app
+owns the file and overwrites changes made by others.
+
+Check `libraryFormat` first (from version 1.6.83; a file without it is format
+`1`). It goes up when a field below is removed, renamed or changes meaning, so
+stop and say so if it is higher than you support. New fields can appear at any
+time without a new number.
+
+A game's id is the full path of its folder. Any field can be missing.
+
+| Field | What it holds |
+| --- | --- |
+| `libraryFormat` | The format number, `1` |
+| `knownGames` | id → game: `name`, `source` (`steam` or `folder`), `appid` (Steam), `library` (its library folder), `libraryLabel`, `folderSize` (bytes), `genres`, `coverImage` (a picture's path), `launchTarget`, `lastSeen`, `firstSeen`. Uninstalled games stay in the list, so check that the folder exists |
+| `playtime` | id → `totalMs`, `sessions`, `lastPlayed` |
+| `recentlyPlayed` | Ids, latest first |
+| `favorites`, `hiddenGames` | Ids |
+| `collections` | List of `id`, `name`, `gameIds` |
+| `ext:cover-art` → `covers` | id → `file`, a picture in `extension-data\cover-art\covers\` |
+| `ext:ai-genres` → `aiGenreCache` | id → `genres`, `isGame` (`false` for launchers and tools) |
+
+Times are milliseconds since 1970. Play sessions are in
+`extension-data\playtime-stats\sessions.jsonl`, one per line: `g` (id), `s`
+(start) and `d` (length in milliseconds). The `ext:` fields and this log exist
+only if that extension has been used. Everything else in the file is private to
+the app and can change in any version.
+
+To start a game through the app, so play time and extensions work:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Game Library Manager\Game Library Manager.exe" "--launch-game=D:\Games\My Game"
+```
+
+It works whether or not the app is already open.
+
 ## Building from source
 
 You need [Node.js](https://nodejs.org) 20 or later and Git.
