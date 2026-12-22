@@ -23,22 +23,26 @@ const helper = require('./helper');
 const voice = require('./voice');
 
 const ITEMS = ['monitor', 'crosshair', 'discord'];
-const FIGURES = ['cpu', 'gpu', 'temp', 'vram', 'memory', 'network', 'clock'];
+const FIGURES = ['fps', 'low', 'frametime', 'cpu', 'gpu', 'temp', 'power', 'gpuclock', 'fan', 'vram', 'memory', 'network', 'clock'];
+const figures = usual => ({ usual, ok: v => Array.isArray(v) && v.every(i => FIGURES.includes(i)) });
+const BEFORE_FPS = 'cpu,gpu,temp,vram,memory'; // the resource monitor's usual figures up to 1.6.91
 
 const oneOf = (values, usual) => ({ usual, ok: v => values.includes(v) });
 const flag = usual => ({ usual, ok: v => typeof v === 'boolean' });
 const color = usual => ({ usual, ok: v => /^#[0-9a-f]{6}$/i.test(v) });
 const whole = (min, max, usual) => ({ usual, ok: v => Number.isInteger(v) && v >= min && v <= max });
-const shortcut = () => ({ usual: '', ok: v => v === '' || isShortcut(v) });
+const CONTROLS = ['volume', 'music', 'mic', 'shot'];
+const shortcut = (usual = '') => ({ usual, ok: v => v === '' || isShortcut(v) });
 
 const OPTIONS = {
   monitor: flag(true),
   monitorCorner: oneOf(['tl', 'tr', 'bl', 'br'], 'tl'),
   monitorLayout: oneOf(['list', 'line'], 'list'),
-  monitorItems: { usual: ['cpu', 'gpu', 'temp', 'vram', 'memory'], ok: v => Array.isArray(v) && v.every(i => FIGURES.includes(i)) },
+  monitorItems: figures(['fps', 'cpu', 'gpu', 'temp', 'vram', 'memory']),
   monitorSize: oneOf([80, 100, 125, 150, 200], 100),
   monitorBack: whole(0, 100, 50),
-  monitorKey: shortcut(),
+  monitorText: color('#ffffff'),
+  monitorKey: shortcut('Ctrl+Shift+O'),
 
   crosshair: flag(false),
   crossStyle: oneOf(['cross', 'cross-dot', 'tee', 'dot', 'circle', 'circle-dot'], 'cross'),
@@ -57,10 +61,17 @@ const OPTIONS = {
 
   percent: oneOf([90, 92, 94, 95, 96, 97, 98], 96),
   strip: oneOf(['below', 'above'], 'below'),
+  stripItems: figures(['fps', 'low', 'cpu', 'gpu', 'temp', 'power', 'vram', 'memory', 'network']),
+  stripControls: { usual: CONTROLS, ok: v => Array.isArray(v) && v.every(i => CONTROLS.includes(i)) },
   inputs: flag(true),
   cover: flag(true),
   border: oneOf(['tint', 'black', 'color', 'fade'], 'tint'),
   color: color('#101820'),
+  fadeBlur: whole(0, 100, 40),
+  fadeLength: whole(25, 300, 100),
+  fadeSpeed: whole(1, 10, 5),
+  text: oneOf(['auto', 'color'], 'auto'),
+  textColor: color('#ffffff'),
   frameKey: shortcut(),
 };
 const KEYS = { monitorKey: 'monitor', crosshairKey: 'crosshair', discordKey: 'discord', frameKey: 'frame' };
@@ -112,13 +123,38 @@ function setForGame(gameId, item, on) {
   refresh();
 }
 
+/** Keep the values that are allowed. */
+function change(patch) {
+  const next = settings();
+  for (const [key, value] of Object.entries(patch && typeof patch === 'object' ? patch : {})) {
+    if (Object.hasOwn(OPTIONS, key) && OPTIONS[key].ok(value)) next[key] = value;
+  }
+  ctx.storage.set('settings', next);
+  refresh();
+}
+
+/** The settings panel over the game: "set key=value;...", or "item name=0|1" for just this game. */
+function fromPanel(gameId, line) {
+  const m = /^(set|item) (.+)$/.exec(line);
+  if (!m) return false;
+  const pairs = m[2].split(';').map(p => [p.slice(0, p.indexOf('=')), p.slice(p.indexOf('=') + 1)]);
+  if (m[1] === 'item') for (const [key, text] of pairs) setForGame(gameId, key, text === '1');
+  else change(Object.fromEntries(pairs.filter(([key]) => Object.hasOwn(OPTIONS, key)).map(([key, text]) => {
+    const { usual } = OPTIONS[key];
+    if (Array.isArray(usual)) return [key, text.split(',').filter(Boolean)];
+    return [key, typeof usual === 'number' ? Number(text) : typeof usual === 'boolean' ? text === '1' : text];
+  })));
+  return true;
+}
+
 /** Everything the helper draws from, as one line. */
 function lookFor(gameId, frame) {
   const s = settings();
   const border = s.border === 'color' ? s.color : s.border === 'black' ? '#000000' : s.border;
-  const look = { ...s, border, frame };
+  const look = { ...s, border, borderColor: s.color, text: s.text === 'color' ? s.textColor : 'auto', frame };
   for (const item of ITEMS) look[item] = isOn(item, gameId, s);
-  for (const key of ['color', ...Object.keys(KEYS)]) delete look[key];
+  look.monitorHint = shortcutErrors.monitorKey ? '' : s.monitorKey; // shown under the monitor for a moment
+  for (const key of ['color', 'textColor', ...Object.keys(KEYS)]) delete look[key];
   return Object.entries(look).map(([key, v]) => `${key}=${typeof v === 'boolean' ? Number(v) : v}`).join(';');
 }
 
@@ -164,6 +200,7 @@ async function begin(game, frame, programs) {
   if (sessions.has(game.id) || starting.has(game.id)) return;
   const current = ctx;
   starting.add(game.id);
+  updateShortcuts(); // so the look knows whether they work
   try {
     const exe = await helper.build(ctx.ensureDataPath());
     const cover = await coverFile(game.id);
@@ -178,7 +215,9 @@ async function begin(game, frame, programs) {
     };
     session.child = helper.start(exe, ['run', stateFile(game.id), nameOf(game), game.path, lookFor(game.id, frame), accent(), cover, ...programs],
       (line) => {
+        if (ctx === current && fromPanel(game.id, line)) return;
         current.log.info(`${nameOf(game)}: ${line}`);
+        if (/^(FPS hidden|No screenshot)/.test(line)) return; // only for the log: the overlay says it
         if (line === 'ended') { closed.add(game.id); over(); return; } // the helper itself stays until the game's setting is put back
         session.framed = line === 'framed' || line === 'cropped';
         if (line === 'unframed') session.frame = false; // also with the strip's own ✕
@@ -350,6 +389,22 @@ function takeOverFrameMode() {
   ctx.storage.delete('ext:frame-mode');
 }
 
+/** Someone who never picked figures gets FPS with them, once. */
+function addFps() {
+  if (ctx.storage.get('fpsAdded', false)) return;
+  const saved = readObject('settings');
+  if (Array.isArray(saved.monitorItems) && saved.monitorItems.join() === BEFORE_FPS) ctx.storage.set('settings', { ...saved, monitorItems: OPTIONS.monitorItems.usual });
+  ctx.storage.set('fpsAdded', true);
+}
+
+/** The resource monitor had no shortcut to hide it unless one was picked. */
+function addHideKey() {
+  if (ctx.storage.get('hideKeyAdded', false)) return;
+  const saved = readObject('settings');
+  if (saved.monitorKey === '') ctx.storage.set('settings', { ...saved, monitorKey: OPTIONS.monitorKey.usual });
+  ctx.storage.set('hideKeyAdded', true);
+}
+
 function state() {
   return {
     settings: settings(),
@@ -363,6 +418,8 @@ function state() {
 function activate(context) {
   ctx = context;
   takeOverFrameMode();
+  addFps();
+  addHideKey();
   voice.activate(ctx, {
     onPeople: (line) => { for (const id of sessions.keys()) tell(id, `voice ${line}`); },
     onStatus: () => ctx && ctx.ipc.send('changed', null),
@@ -379,15 +436,7 @@ function activate(context) {
     return restoreLeftover();
   });
   ctx.ipc.handle('get', state);
-  ctx.ipc.handle('set', (patch) => {
-    const next = settings();
-    for (const [key, value] of Object.entries(patch && typeof patch === 'object' ? patch : {})) {
-      if (Object.hasOwn(OPTIONS, key) && OPTIONS[key].ok(value)) next[key] = value;
-    }
-    ctx.storage.set('settings', next);
-    refresh();
-    return state();
-  });
+  ctx.ipc.handle('set', (patch) => { change(patch); return state(); });
   ctx.ipc.handle('set-game', (gameId, item, on) => { setForGame(gameId, item, on); return state(); });
   ctx.ipc.handle('play-framed', playFramed);
   ctx.ipc.handle('discord-connect', (id, secret) => voice.connectAccount(id, secret));

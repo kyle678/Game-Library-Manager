@@ -1347,11 +1347,36 @@ settings it takes over with `legacyStoreKeys` and `enableIfLegacy`.
   game, and ends when it closes. Nothing is put into the game, so exclusive
   fullscreen games can't show it. The overlays are click-through and show only
   while the game is the window in use. In frame mode, most borderless games are
-  cropped rather than scaled, so for games it knows (Insomniac's Spider-Man)
-  `prepare` switches the game's own setting to windowed; what to put back is
-  kept in `restore-*.txt` until the game is closed. The fading border stretches
-  the game's outermost pixels with live DWM thumbnails, so the picture is never
-  read. The input display looks only at the keys it draws and keeps nothing.
+  cropped rather than scaled, so `prepare` switches the game's own setting to
+  windowed where it knows how: games made with Unreal Engine or Unity, and
+  Insomniac's. What to put back is kept in `restore-*.txt` until the game is
+  closed. The fading border stretches the game's picture from 4 pixels inside
+  its edge (the outermost ones flicker in some games) with live DWM thumbnails,
+  so the picture is never read. Its blur averages copies moved along the edge
+  (`FadeStrip`), and one see-through window over them darkens it (`Shade`). The input display looks only at the keys it draws and keeps nothing.
+- Launchers: `Family` follows everything run from the game's folder and what
+  those programs start, also elsewhere (not browsers and stores). `GameFinder`
+  tells the game's window from a launcher's by it filling the screen, the
+  engine it's made with, the program's name, whether it draws all the time, and
+  how busy it keeps the graphics card (Windows' `GPU Engine` counters, read only until the game is
+  found). After a launcher closes it waits up to 3 minutes for the game. Turning
+  the frame on during a game takes the largest window whatever it looks like.
+- `SettingsPanel`, opened by the gear in the strip, is drawn by the helper and
+  never takes the focus. It writes `set key=value;...` (or `item name=0|1`, for just
+  that game) to stdout, and `main.js` checks and keeps it like any other change.
+- `ClosePanel` asks before `EndGame` ends the game's process and what it started
+  (not its launcher). A frozen game's window is never moved or restyled: those
+  calls wait for the game, and would freeze the helper too (`IsHungAppWindow`).
+- `Controls` is behind the strip's buttons, on its own thread: the volume of the
+  game's audio sessions and the microphone's mute (Core Audio), and the current
+  player of Windows' media controls (WinRT by reflection, so nothing extra is
+  needed to build the helper). Those have no volume, so `FindPlayer` finds the
+  player's processes by its app id and sets their audio sessions. A microphone muted there is turned on again when
+  the frame or the game closes.
+- `Figure` lists what the strip and the resource monitor can show. FPS
+  (`FrameCounter`) is the count of frames Windows' graphics kernel keeps for
+  each program (`D3DKMTQueryStatistics`, as system tools read it): no hook in
+  the game, no administrator rights, any graphics API.
 - `helper.js`: builds the helper with `csc.exe` (C# 5, with WPF) and runs it.
 - `main.js`: `OPTIONS` lists every setting with its allowed values. The helper
   gets them as one line, again after each change, so everything switches while a

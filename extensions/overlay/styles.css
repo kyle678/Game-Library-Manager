@@ -33,6 +33,11 @@
   min-width: 0;
 }
 
+.ov-label {
+  margin: 14px 0 4px;
+  color: var(--text-secondary);
+}
+
 .ov-items {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
