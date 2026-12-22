@@ -135,16 +135,18 @@
     if (cover) {
       return `
         <div class="ca-line">
-          <span>Cover from ${escapeHtml(cover.source)}${cover.name ? ` (${escapeHtml(cover.name)})` : ''}</span>
+          <span>Cover from ${escapeHtml(cover.source)}${cover.name ? ` (${escapeHtml(cover.name)})` : ''}${game.customCover ? ', hidden by your own picture' : ''}</span>
           <button type="button" class="ca-link" data-ca="pick">Pick another…</button>
           <button type="button" class="ca-link" data-ca="remove">Remove</button>
         </div>`;
     }
-    if (!lacksArt(game)) return '';
     const off = status.off.includes(game.id);
+    let state = off ? 'Cover removed' : 'No cover found yet';
+    if (game.customCover) state = 'Using your own picture';
+    else if (!lacksArt(game)) state = game.appid ? 'Using the cover from Steam' : 'Using a picture from the game\'s folder';
     return `
       <div class="ca-line">
-        <span>${off ? 'Cover removed' : 'No cover found yet'}</span>
+        <span>${state}</span>
         <button type="button" class="ca-link" data-ca="pick">Find one on SteamGridDB…</button>
       </div>`;
   }
@@ -244,7 +246,7 @@
       try {
         status = await call('pick', game.id, current.game, Number(thumb.dataset.grid));
         overlay.close();
-        glm.notify('Cover saved', 'success');
+        glm.notify(game.customCover ? 'Cover saved. To show it instead of your own picture, use More → Reset cover' : 'Cover saved', 'success');
         fillSettings();
         glm.refreshGameDetail();
       } catch (err) {
@@ -283,6 +285,7 @@
     glm.registerGameMenuItem({
       id: `${EXT}:pick`,
       label: game => (ours(game) ? 'Pick another cover…' : 'Choose a cover from SteamGridDB…'),
+      cover: true, // also beside "Change cover…" in the game panel
       when: () => Boolean(status && status.hasKey && !status.keyProblem),
       onClick: openPicker,
     });

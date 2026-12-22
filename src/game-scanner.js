@@ -20,6 +20,11 @@ const SKIPPED_DIR_PATTERNS = [
   /^engine$/, /^support$/, /^prereq/,
 ];
 
+// Directories whose pictures belong to something else: a soundtrack's album art isn't the game's cover
+const SKIPPED_ART_DIR_PATTERNS = [
+  /sound[ _-]?tracks?/, /(^|[^a-z])(ost|music)([^a-z]|$)/, /^bonus/,
+];
+
 // Launchers that should be preferred over the binaries they start
 // (e.g. Riot games must be started through their client, not the game exe).
 const PREFERRED_EXES = new Set(['leagueclient', 'riotclientservices']);
@@ -344,7 +349,8 @@ class GameScanner {
       for (const entry of entries) {
         const full = path.join(current, entry.name);
         if (entry.isDirectory()) {
-          if (depth < COVER_SEARCH_DEPTH && !this._isSkippedDir(entry.name)) await walk(full, depth + 1);
+          const skipped = this._isSkippedDir(entry.name) || SKIPPED_ART_DIR_PATTERNS.some(p => p.test(entry.name.toLowerCase()));
+          if (depth < COVER_SEARCH_DEPTH && !skipped) await walk(full, depth + 1);
           continue;
         }
         if (!entry.isFile()) continue;

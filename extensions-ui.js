@@ -665,16 +665,18 @@ window.glm = Object.freeze({
   /**
    * Add an item to the menu shown when a tile or list row is right-clicked,
    * after the app's own items. label is a string or (game) => string; the item
-   * is shown only when when(game) (optional) is truthy.
+   * is shown only when when(game) (optional) is truthy. cover: true also shows it
+   * beside "Change cover…" in the game panel's More menu.
    * @returns {() => void} unregister
    */
-  registerGameMenuItem({ id, label, when, onClick, includeUninstalled = false } = {}) {
+  registerGameMenuItem({ id, label, when, onClick, includeUninstalled = false, cover = false } = {}) {
     const owner = glmOwner('Game menu item', id);
     glmFunction(onClick, 'onClick');
     glmFunction(when, 'when', true);
     const entry = {
       id,
       owner,
+      cover: cover === true,
       label: typeof label === 'function' ? game => label(glmViewFor(game)) : glmText(label, 60, 'label'),
       onClick: game => onClick(glmGameView(game)),
     };

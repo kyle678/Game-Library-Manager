@@ -1610,10 +1610,12 @@ function favoriteLabel(game) {
 function showPanelMoreMenu(game, button) {
   const installed = isInstalled(game);
   const hidden = hiddenGames.has(game.id);
+  const coverItems = gameMenuItemsFor(game).filter(item => item.cover);
   const items = [
     installed && game.launchTarget ? { label: 'Create desktop shortcut', onSelect: () => createDesktopShortcut(game) } : null,
     { label: hidden ? 'Unhide' : 'Hide from library views', onSelect: () => { toggleHidden(game); if (modalGameId === game.id) applyLibraryButtons(game); } },
-    { label: 'Change cover…', onSelect: () => chooseCover(game) },
+    ...coverItems,
+    { label: coverItems.length > 0 ? 'Use a picture from this PC…' : 'Change cover…', onSelect: () => chooseCover(game) },
     game.customCover ? { label: 'Reset cover', onSelect: () => resetCover(game) } : null,
     installed && game.hasUninstaller ? { label: 'Uninstall…', separatorBefore: true, onSelect: () => runUninstaller(game) } : null,
     !installed ? { label: 'Remove from library…', separatorBefore: true, onSelect: () => forgetGame(game) } : null,
@@ -3106,8 +3108,8 @@ for (const item of [
   gameMenuItems.add({ ...item, owner: 'app' });
 }
 
-/** The context menu for a game: the app's items, then extensions' items whose when(game) is true. */
-function showGameMenu(game, x, y) {
+/** Menu entries for a game: the app's items, then extensions' items, whose when(game) is true. */
+function gameMenuItemsFor(game) {
   const items = [];
   let sawExtension = false;
   for (const item of gameMenuItems.list()) {
@@ -3124,12 +3126,18 @@ function showGameMenu(game, x, y) {
     const fromExtension = item.owner !== 'app';
     items.push({
       label: label.trim().slice(0, 60),
+      cover: item.cover === true,
       separatorBefore: fromExtension && !sawExtension,
       onSelect: () => callContribution(item, 'onClick', item.onClick, [game], null, { keepOn: true }),
     });
     if (fromExtension) sawExtension = true;
   }
-  showPopupMenu({ items, x, y, label: `${displayName(game)} actions`, className: 'game-menu' });
+  return items;
+}
+
+/** The context menu for a game. */
+function showGameMenu(game, x, y) {
+  showPopupMenu({ items: gameMenuItemsFor(game), x, y, label: `${displayName(game)} actions`, className: 'game-menu' });
 }
 
 function setupGameContextMenu() {
