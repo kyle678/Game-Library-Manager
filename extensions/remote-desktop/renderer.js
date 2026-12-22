@@ -66,14 +66,20 @@
   function renderSettings(el) {
     settingsEl = el;
     el.innerHTML = `
-      <div class="rd-block">
-        <h4 class="rd-heading">Share this PC's desktop with paired PCs</h4>
+      <details class="setting-fold" open>
+        <summary>Share this PC's desktop with paired PCs</summary>
         <p class="rd-warning">A paired PC sees everything on the shared display and, if you allow it below, can use this PC as if it sat in front of it. Pair only PCs you own.</p>
         <label class="toggle-row">
           <input type="checkbox" id="rdHosting">
           <span>Allow remote desktop to this PC</span>
         </label>
         <p class="setting-hint" id="rdHostStatus"></p>
+        <div id="rdStreaming"></div>
+        <div id="rdPairing" class="rd-pairing"></div>
+        <div id="rdClients"></div>
+      </details>
+      <details class="setting-fold">
+        <summary>Sharing options</summary>
         <div class="rd-fields">
           <label class="rd-field">
             <span>PC name</span>
@@ -94,13 +100,10 @@
           <span>Let the other PC use this PC's keyboard and mouse</span>
         </label>
         <p class="setting-hint">Off: the other PC can only watch.</p>
-        <div id="rdStreaming"></div>
-        <div id="rdPairing" class="rd-pairing"></div>
-        <div id="rdClients"></div>
         <div id="rdWake"></div>
-      </div>
-      <div class="rd-block">
-        <h4 class="rd-heading">Use another PC's desktop</h4>
+      </details>
+      <details class="setting-fold">
+        <summary>Use another PC's desktop</summary>
         <p class="setting-hint">Click <strong>🖥️</strong> at the top of the library to find PCs on your network, pair with one and connect.</p>
         <div class="rd-fields">
           <label class="rd-field">
@@ -131,7 +134,7 @@
         </div>
         <p class="setting-hint">For new connections. During one, the menu in its window (Ctrl+Alt+Shift+O, or hold Back + Start on a controller) changes these for that connection and can save them here.</p>
         <div id="rdHosts"></div>
-      </div>`;
+      </details>`;
 
     el.querySelector('#rdHosting').addEventListener('change', async (e) => {
       const box = e.target;

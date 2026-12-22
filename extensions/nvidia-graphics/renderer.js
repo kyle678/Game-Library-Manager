@@ -75,18 +75,28 @@
         <button class="secondary-btn field-btn" id="nvgShortcutReset" type="button">Default</button>
       </div>
       <p class="setting-hint" id="nvgShortcutStatus"></p>
+      <details class="setting-fold">
+        <summary>How it works</summary>
       <p class="setting-hint">Choose frame generation and upscaling per game, in its NVIDIA graphics section. They're saved in the NVIDIA driver profile for the game's exe (the one NVIDIA Profile Inspector and the NVIDIA App use), never in the global profile, and the driver reads them when the game starts. Unticking a game puts its profile back as it was. Turning this extension off puts every game's profile back; your choices are kept and written again when you turn it back on. Quitting the launcher leaves them in place.</p>
       <p class="setting-hint">The DLSS overrides only work in games that have DLSS built in; 3x and higher frame generation needs an RTX 50 series GPU. NVIDIA Smooth Motion (frame generation for games without DLSS) isn't here: this driver doesn't accept the per-game setting for it from other programs, so turn it on in the NVIDIA App.</p>
-      <p class="setting-hint">The overlay opens over windowed and borderless games. Games in exclusive full screen may hide it or minimize when it opens.</p>`;
+      <p class="setting-hint">The overlay opens over windowed and borderless games. Games in exclusive full screen may hide it or minimize when it opens.</p>
+      </details>`;
     el.querySelector('#nvgOverlay').addEventListener('change', (e) => saveSettings({ overlay: e.target.checked }));
     const input = el.querySelector('#nvgShortcut');
     input.addEventListener('keydown', onShortcutKey);
     input.addEventListener('focus', () => { input.value = 'Press keys…'; });
     input.addEventListener('blur', () => updateSettingsView());
     el.querySelector('#nvgShortcutReset').addEventListener('click', () => {
-      if (status) saveSettings({ shortcut: status.defaultShortcut });
+      if (status) setShortcut(input, status.defaultShortcut);
     });
+    input.addEventListener('change', () => saveSettings({ shortcut: input.value }));
     updateSettingsView();
+  }
+
+  /** As if it was typed: Settings holds it until Save. */
+  function setShortcut(input, value) {
+    input.value = value;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
   async function onSettingsOpen() {
@@ -138,9 +148,8 @@
       return;
     }
     const accelerator = [...mods, key].join('+');
-    event.target.value = accelerator;
+    setShortcut(event.target, accelerator);
     event.target.blur();
-    saveSettings({ shortcut: accelerator });
   }
 
   // ===================================

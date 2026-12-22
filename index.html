@@ -127,14 +127,15 @@
           <button class="settings-tab" type="button" role="tab" data-settings-tab="extensions">Extensions <span class="settings-tab-count" id="extTabCount"></span></button>
         </nav>
 
+        <div class="settings-main">
         <div class="settings-content">
           <section class="settings-page" data-settings-page="general" role="tabpanel">
             <h3 class="settings-page-title">General</h3>
 
             <div class="setting-group">
               <label>Accent Color</label>
-              <div class="accent-swatches" id="accentSwatches" role="radiogroup" aria-label="Accent color"></div>
-              <p class="setting-hint">Colors the app and its icon on your Desktop, Start menu and taskbar shortcuts. Changes apply right away.</p>
+              <div class="accent-swatches" id="accentSwatches" data-save-now role="radiogroup" aria-label="Accent color"></div>
+              <p class="setting-hint">Colors the app and its icon on your Desktop, Start menu and taskbar shortcuts.</p>
             </div>
 
             <div class="setting-row-pair">
@@ -156,7 +157,6 @@
                 </div>
               </div>
             </div>
-            <p class="setting-hint">Saved as soon as you change them.</p>
 
             <div class="setting-group">
               <label>Running in the Background</label>
@@ -244,6 +244,12 @@
             </div>
           </section>
         </div>
+        <div class="settings-footer">
+          <span class="settings-unsaved" id="settingsUnsaved" role="status"></span>
+          <button type="button" class="secondary-btn" id="settingsDiscard" disabled>Discard</button>
+          <button type="button" class="primary-btn" id="settingsSave" disabled>Save</button>
+        </div>
+        </div>
       </div>
     </div>
   </div>
@@ -263,6 +269,7 @@
   </div>
 
   <script src="contributions.js"></script>
+  <script src="settings-draft.js"></script>
   <script src="renderer.js"></script>
   <script src="extensions-ui.js"></script>
 </body>

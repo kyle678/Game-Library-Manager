@@ -39,10 +39,8 @@
         <p class="setting-hint" id="aiStatus"></p>
         <p class="setting-hint">Only asked about games Steam has no genres for. Requests only go to this PC or your local network.</p>
       </div>`;
-    el.querySelector('#aiEnabled').addEventListener('change', () => {
-      updateFieldsState();
-      saveSettings(true);
-    });
+    el.querySelector('#aiEnabled').addEventListener('input', updateFieldsState);
+    el.querySelector('#aiEnabled').addEventListener('change', () => saveSettings(true));
     el.querySelector('#aiEndpoint').addEventListener('change', () => saveSettings(false));
     el.querySelector('#aiModel').addEventListener('change', () => saveSettings(false));
     el.querySelector('#aiRefresh').addEventListener('click', refreshModels);
@@ -101,7 +99,6 @@
     status.textContent = `Connected to ${result.endpoint} — ${result.models.length} model${result.models.length === 1 ? '' : 's'} available`;
   }
 
-  /** Settings are saved as soon as they change. */
   async function saveSettings(toggled) {
     const enabledBox = body.querySelector('#aiEnabled');
     let result;

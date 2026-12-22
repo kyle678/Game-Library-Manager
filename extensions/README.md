@@ -90,7 +90,7 @@ off and shows the error in Settings instead of breaking the app.
 **Settings → Extensions** lists every extension found, with its version, source
 and any error, and has:
 
-- a switch to turn each one on or off (takes effect right away);
+- a switch to turn each one on or off (takes effect right away; settings wait for **Save**);
 - **Open extensions folder**: opens the installed folder in Explorer (creating it
   if needed), to drop an extension folder in or edit one in place;
 - **Install from folder…**: checks the folder's manifest, asks for
@@ -703,7 +703,7 @@ if (glm.has && glm.has('registerTileBadge')) {
 | Member | Description |
 | --- | --- |
 | `glm.apiVersion` | `1` |
-| `glm.registerSettingsSection({ id, title, render(el), onOpen?(el) })` | Adds your settings to your extension's row on **Settings → Extensions**, folded under a **Settings** toggle the user expands (*1.4.0*; earlier versions listed them loose in Settings). `title` defaults to your extension's name and is only shown when you register more than one section. `render(el)` fills `el` once, when registered. `onOpen(el)` runs each time Settings opens, and right away if Settings is already open. Returns an unregister function. Ids must be unique per page. |
+| `glm.registerSettingsSection({ id, title, render(el), onOpen?(el) })` | Adds your settings to your extension's row on **Settings → Extensions**, folded under a **Settings** toggle the user expands (*1.4.0*; earlier versions listed them loose in Settings). `title` defaults to your extension's name and is only shown when you register more than one section; each then folds under its title (*1.6.91*). `render(el)` fills `el` once, when registered. `onOpen(el)` runs each time Settings opens, and right away if Settings is already open. Returns an unregister function. Ids must be unique per page. |
 | `glm.registerGameDetailSection({ id, title?, summary?(game), render(game), onClick?, onChange?, onInput?, includeUninstalled? })` | Adds a collapsible section to the game panel, between **Saves** and **Launch options** (*1.4.0*: collapsible, closed until the user opens it; which sections are open is remembered). `title` (at most 40 characters, default: your extension's name) heads it; `summary(game)` returns a short text (at most 60 characters) shown on the header, so a closed section still says something, e.g. `'On'` or the current status. `render(game)` returns an HTML string (`''` for no section) and runs every time the panel renders. `onClick(event, game)`, `onChange(…)` and `onInput(…)` receive those events from inside the section. Shown for games that [aren't installed](#games-that-arent-installed) only with `includeUninstalled: true` (*1.3.0*). Returns an unregister function. |
 | `glm.registerGenreAction({ id, render(game), onClick?, includeUninstalled? })` | Adds a button (or any HTML) to the genres row of the game panel, after **✎ Edit genres**. `render(game)` returns an HTML string (`''` for nothing) and runs every time the row renders. `onClick(event, game)` receives clicks inside it. The row isn't re-rendered while the user is editing genres. `includeUninstalled` as above. Returns an unregister function. |
 | `glm.refreshGameDetail()` | Re-render the open game panel's extension sections and genre-row buttons, e.g. after async data arrives or your state changes. |
@@ -735,6 +735,23 @@ descriptions](#covers-banners-and-descriptions)). Errors thrown by your
 callbacks are logged to the window's console, prefixed `[ext:<id>]`, and the
 rest of the page keeps working; see [When your callbacks
 fail](#when-your-callbacks-fail).
+
+**Settings are kept when the user presses Save** *(1.6.91)*. Save a control in its
+`change` event, as before: while Settings is open the app holds that event back
+and delivers it on **Save**, or puts the old value back on **Discard**. You need
+no code for it, but:
+
+- `input` events aren't held. Use them for what should follow a change at once: a
+  preview, or showing the fields that belong to an option. Don't save in them.
+- A button's click isn't held, so it suits actions (connect, open a folder). If it
+  changes a setting shown in a box, set the box's value and dispatch `change` on it.
+- Put `data-save-now` on a box that isn't a setting by itself (a button reads it,
+  or it only picks what's shown), or on an element around such boxes. Password
+  boxes are never held.
+- Give controls an `id`, so an unsaved value finds its control again if you draw
+  that part of the section again.
+
+Fold a long section with `<details class="setting-fold"><summary>Title</summary>…</details>`.
 
 Inline handlers (`onclick="…"`) don't work (see below); attach listeners in
 `render(el)` for Settings sections, or use the `onClick` / `onChange` / `onInput`
@@ -1091,7 +1108,7 @@ Ollama model. Requests only go to this PC or a private-network address.
 - `ollama.js`: endpoint handling, the local-network check, model list, and the
   classification request (answers limited to `ctx.genres.steam`).
 - `renderer.js`: the Settings section (on/off, Ollama address, model list with
-  "↻ Check", status), saved as soon as a field changes, and the "✦ Ask AI" button
+  "↻ Check", status), and the "✦ Ask AI" button
   via `glm.registerGenreAction`.
 - Shows: the suggested-genres API, legacy migration, network work in the main
   script, cancelling async work on deactivate.

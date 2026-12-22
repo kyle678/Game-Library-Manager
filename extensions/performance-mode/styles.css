@@ -29,7 +29,7 @@
   color: var(--text-secondary);
 }
 
-.pm-field textarea {
+.pm-programs {
   width: 100%;
   box-sizing: border-box;
   padding: 8px 10px;
@@ -42,7 +42,7 @@
   border-radius: 0;
 }
 
-.pm-field textarea:focus {
+.pm-programs:focus {
   outline: none;
   border-color: var(--accent);
 }

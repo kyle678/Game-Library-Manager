@@ -79,14 +79,14 @@
         <code>powercfg -duplicatescheme ${ULTIMATE}</code> in a terminal opened as administrator,
         then open Settings again.
       </p>
-      <label class="pm-field">
-        <span>Programs to close first</span>
-        <textarea id="pmPrograms" rows="3" spellcheck="false" placeholder="Optional. One per line, e.g. onedrive.exe"></textarea>
-      </label>
+      <details class="setting-fold" data-save-now>
+        <summary>Programs to close first</summary>
+        <textarea id="pmPrograms" class="pm-programs" aria-label="Programs to close first" rows="3" spellcheck="false" placeholder="Optional. One per line, e.g. onedrive.exe"></textarea>
       <p class="setting-hint" id="pmProgramsSaved"></p>
       <div class="backup-row">
         <button type="button" id="pmReview">Review and save the list…</button>
       </div>
+      </details>
       <p class="setting-hint">
         Switches the Windows power plan when a game starts from this app and switches back once the last one
         is closed. It's off for every game until you turn it on in that game's panel, under Performance mode. Listed programs are asked to close, like

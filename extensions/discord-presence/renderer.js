@@ -44,7 +44,16 @@
           <button class="secondary-btn field-btn" id="dpRetry" type="button">↻ Connect</button>
         </div>
         <p class="setting-hint" id="dpStatus"></p>
-        <div class="dp-global">
+        <details class="setting-fold">
+          <summary>What Discord shows</summary>
+          ${OPTIONS.map(([key, label]) => `
+            <label class="toggle-row">
+              <input type="checkbox" data-dp-option="${key}">
+              <span>${escapeHtml(label)}</span>
+            </label>`).join('')}
+        </details>
+        <details class="setting-fold">
+          <summary>My own message</summary>
           <label class="toggle-row">
             <input type="checkbox" id="dpGlobal">
             <span>Show my own message while the app is open</span>
@@ -59,7 +68,7 @@
               <option value="game">While a game is running: show the game instead</option>
             </select>
           </div>
-        </div>
+        </details>
         <details id="dpHelp">
           <summary class="setting-hint">How to get an application ID</summary>
           <ol class="setting-hint dp-steps">
@@ -68,11 +77,6 @@
             <li>Copy the <b>Application ID</b> from its General Information page and paste it above.</li>
           </ol>
         </details>
-        ${OPTIONS.map(([key, label]) => `
-          <label class="toggle-row">
-            <input type="checkbox" data-dp-option="${key}">
-            <span>${escapeHtml(label)}</span>
-          </label>`).join('')}
         <p class="setting-hint">Uses the Discord desktop app on this PC. Turn it off for a single game in its panel, under Discord.</p>
       </div>`;
     el.querySelector('#dpClientId').addEventListener('change', () => save({ clientId: el.querySelector('#dpClientId').value }));
@@ -81,11 +85,11 @@
     el.querySelectorAll('[data-dp-option]').forEach((box) => {
       box.addEventListener('change', () => save({ [box.dataset.dpOption]: box.checked }));
     });
-    el.querySelector('#dpGlobal').addEventListener('change', (e) => {
+    el.querySelector('#dpGlobal').addEventListener('input', (e) => {
       updateGlobalFields();
-      save({ globalEnabled: e.target.checked });
       if (e.target.checked && !el.querySelector('#dpGlobalText').value.trim()) el.querySelector('#dpGlobalText').focus();
     });
+    el.querySelector('#dpGlobal').addEventListener('change', (e) => save({ globalEnabled: e.target.checked }));
     el.querySelector('#dpGlobalText').addEventListener('change', (e) => save({ globalText: e.target.value }));
     el.querySelector('#dpGlobalState').addEventListener('change', (e) => save({ globalState: e.target.value }));
     el.querySelector('#dpGlobalDuring').addEventListener('change', (e) => save({ globalDuringGames: e.target.value }));

@@ -147,9 +147,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.getElementById('settingsBtn').addEventListener('click', () => openSettings());
   setupAccentSwatches();
-  document.getElementById('settingsClose').addEventListener('click', closeSettings);
+  document.getElementById('settingsClose').addEventListener('click', leaveSettings);
   settingsOverlay.addEventListener('click', (e) => {
-    if (e.target === settingsOverlay) closeSettings();
+    if (e.target === settingsOverlay) leaveSettings();
   });
   setupSettingsPages();
   setupUpdates();
@@ -198,8 +198,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
     if (e.key === 'Escape') {
-      closeModal();
-      closeSettings();
+      // Settings lies over the game panel: with changes in it, only it answers.
+      if (settingsOverlay.style.display === 'none') closeModal();
+      else leaveSettings().then((left) => { if (left) closeModal(); });
     }
     if (e.key === 'Enter' && e.target.classList.contains('genre-input')) {
       e.preventDefault();
@@ -489,10 +490,12 @@ function setupSettingsPages() {
     const tab = e.target.closest('[data-settings-tab]');
     if (tab) showSettingsPage(tab.dataset.settingsTab);
   });
-  // These apply as soon as they change (there's no Save button).
+  settingsDraft.setup(settingsOverlay, loadSettingsForms);
   document.getElementById('defaultView').addEventListener('change', (e) => {
     persistSettings({ defaultView: e.target.value });
   });
+  // The direction belongs to the field picked above it, also before that is saved.
+  document.getElementById('sortOrder').addEventListener('input', (e) => fillSortDirection(sortOptions.get(e.target.value)));
   document.getElementById('sortOrder').addEventListener('change', (e) => setSort(e.target.value));
   document.getElementById('sortDirection').addEventListener('change', (e) => setSort(effectiveSortField().id, e.target.value));
   showSettingsPage(settingsPage);
@@ -539,6 +542,7 @@ function renderUpdateState(s) {
   document.getElementById('updateProgressBar').style.width = `${Math.round((s.progress || 0) * 100)}%`;
 
   document.getElementById('updateCheckOnStart').checked = s.checkOnStart;
+  settingsDraft.keep();
   document.getElementById('updateTokenClear').hidden = !s.hasToken;
   document.getElementById('updateToken').placeholder = s.hasToken ? 'Token saved. Paste a new one to replace it' : 'GitHub token (optional)';
   document.getElementById('updateTokenHint').textContent = s.hasToken
@@ -620,6 +624,7 @@ function renderBackgroundState(s) {
     trayHint += services ? ` On because ${services} is on.` : ' On by default while Game Streaming, Remote Desktop or Phone Streaming hosting is on.';
   }
   document.getElementById('closeToTrayHint').textContent = trayHint;
+  settingsDraft.keep();
 }
 
 function loadBackgroundState() {
@@ -665,6 +670,12 @@ function setupBackground() {
 
 function openSettings(page = settingsPage) {
   showSettingsPage(page);
+  settingsOverlay.style.display = 'flex';
+  loadSettingsForms();
+}
+
+/** Fill every form in Settings with what's saved. */
+function loadSettingsForms() {
   const settings = readJSON('gameLibrarySettings', {});
   document.getElementById('defaultView').value = VIEWS.includes(settings.defaultView) ? settings.defaultView : 'all';
   fillSortSettings();
@@ -672,7 +683,7 @@ function openSettings(page = settingsPage) {
   loadAccentSwatches();
   loadSaveBackupDir();
   loadBackgroundState();
-  settingsOverlay.style.display = 'flex';
+  if (updateState) renderUpdateState(updateState);
   extensionsOnSettingsOpen();
 }
 
@@ -724,6 +735,13 @@ async function setAccent(color) {
   }
 }
 
+/** Shown at once, kept when Settings is saved. */
+function previewAccent(color) {
+  applyAccent(color);
+  renderAccentSwatches();
+  settingsDraft.set('accent', { save: () => setAccent(color), discard: loadAccentSwatches });
+}
+
 async function loadAccentSwatches() {
   try {
     const { color, presets } = await window.api.accentGet();
@@ -753,19 +771,26 @@ function setupAccentSwatches() {
   const box = document.getElementById('accentSwatches');
   box.addEventListener('click', (e) => {
     const swatch = e.target.closest('button.accent-swatch');
-    if (swatch) setAccent(swatch.dataset.color);
+    if (swatch) previewAccent(swatch.dataset.color);
   });
-  // Preview while dragging in the color picker; save once a color is chosen.
   box.addEventListener('input', (e) => {
     if (e.target.id === 'accentCustom') applyAccent(e.target.value);
   });
   box.addEventListener('change', (e) => {
-    if (e.target.id === 'accentCustom') setAccent(e.target.value);
+    if (e.target.id === 'accentCustom') previewAccent(e.target.value);
   });
+}
+
+/** Close Settings, asking first if something isn't saved. Resolves to whether it closed. */
+async function leaveSettings() {
+  if (!await settingsDraft.leave()) return false;
+  closeSettings();
+  return true;
 }
 
 function closeSettings() {
   if (settingsOverlay.style.display === 'none') return;
+  settingsDraft.forget();
   settingsOverlay.style.display = 'none';
   // Folder changes are saved immediately; rescan once the dialog closes.
   if (foldersChanged) {
@@ -1513,6 +1538,11 @@ function fillSortSettings() {
   const field = effectiveSortField();
   const dir = sortDirectionFor(field);
   fillSelect(document.getElementById('sortOrder'), sortOptions.list().map(o => [o.id, o.label]), field.id);
+  fillSortDirection(field, dir);
+  settingsDraft.keep();
+}
+
+function fillSortDirection(field, dir = fieldDefaultDirection(field)) {
   const natural = fieldDefaultDirection(field);
   fillSelect(document.getElementById('sortDirection'),
     [natural, natural === 'asc' ? 'desc' : 'asc'].map(d => [d, directionText(field, d)]), dir);

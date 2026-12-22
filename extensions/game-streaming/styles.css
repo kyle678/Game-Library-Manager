@@ -1,18 +1,5 @@
 /* Game Streaming: the Settings section and the remote library browser. Classes start with gs-. */
 
-.gs-block + .gs-block {
-  margin-top: 18px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border-color);
-}
-
-.gs-heading {
-  margin: 0 0 8px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
 .gs-subheading {
   margin: 14px 0 6px;
   font-size: 11px;

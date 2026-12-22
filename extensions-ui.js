@@ -51,10 +51,10 @@ function extName(extId) {
 // ===================================
 
 function mountExtSettingsSection(section) {
-  const el = document.createElement('div');
-  el.className = 'setting-group ext-settings-section';
+  const el = document.createElement('details');
+  el.className = 'setting-group setting-fold ext-settings-section';
   el.dataset.extSection = section.id;
-  el.innerHTML = `<label class="ext-settings-title">${escapeHtml(section.title)}</label><div class="ext-settings-body"></div>`;
+  el.innerHTML = `<summary class="ext-settings-title">${escapeHtml(section.title)}</summary><div class="ext-settings-body"></div>`;
   section.el = el;
   placeExtSettingsSections();
   section.body = el.querySelector('.ext-settings-body');
@@ -89,8 +89,11 @@ function placeExtSettingsSections() {
     const mount = section.owner
       ? document.querySelector(`.ext-row[data-ext-id="${CSS.escape(section.owner)}"] .ext-settings-mount`)
       : null;
-    // A single section sits under its extension's name already; more than one keep their titles.
-    section.el.classList.toggle('untitled', Boolean(mount) && counts.get(section.owner) === 1);
+    // A single section sits under its extension's name already; more than one keep their titles, and fold.
+    const untitled = Boolean(mount) && counts.get(section.owner) === 1;
+    if (untitled) section.el.open = true;
+    else if (section.el.classList.contains('untitled')) section.el.open = false;
+    section.el.classList.toggle('untitled', untitled);
     const target = mount || other;
     if (target && section.el.parentNode !== target) target.appendChild(section.el);
   }
@@ -559,8 +562,17 @@ window.glm = Object.freeze({
   },
 
   /** Call / listen to the extension's own main-process code (ctx.ipc). */
-  invoke: (extId, channel, ...args) => window.api.ext.invoke(extId, channel, ...args),
-  on: (extId, channel, cb) => window.api.ext.on(extId, channel, cb),
+  invoke(extId, channel, ...args) {
+    const result = window.api.ext.invoke(extId, channel, ...args);
+    // The answer may fill in a form in Settings: once that's done, unsaved values go back in.
+    const keep = () => setTimeout(settingsDraft.keep);
+    result.then(keep, keep);
+    return result;
+  },
+  on: (extId, channel, cb) => window.api.ext.on(extId, channel, (...args) => {
+    setTimeout(settingsDraft.keep);
+    return cb(...args);
+  }),
 
   // -----------------------------------------------------------------
   // The library view (app version 1.2.0 and later; check with glm.has(name)).
@@ -760,7 +772,7 @@ function extensionRowHTML(ext) {
         ${ext.error ? `<p class="ext-error">${escapeHtml(ext.error)}</p>` : ''}
         ${ext.source === 'installed' ? '<button class="link-btn ext-remove" type="button" data-ext-remove>Remove</button>' : ''}
       </div>
-      <label class="ext-switch" title="${ext.enabled ? 'Turn off' : 'Turn on'}">
+      <label class="ext-switch" data-save-now title="${ext.enabled ? 'Turn off' : 'Turn on'}">
         <input type="checkbox" data-ext-toggle${ext.enabled ? ' checked' : ''} aria-label="${escapeHtml(ext.name)}">
         <span class="ext-switch-track"></span>
       </label>
@@ -820,6 +832,11 @@ async function refreshExtensionList() {
 }
 
 async function setExtensionEnabled(id, on) {
+  // Turning one off can reload the window.
+  if (!on && !await settingsDraft.leave()) {
+    renderExtensionList();
+    return;
+  }
   const before = extList.find(e => e.id === id);
   let result;
   try {
@@ -848,6 +865,7 @@ async function setExtensionEnabled(id, on) {
 }
 
 async function installExtension() {
+  if (!await settingsDraft.leave()) return;
   let result;
   try {
     result = await window.api.ext.install();
@@ -873,7 +891,7 @@ async function installExtension() {
 
 async function removeExtension(id) {
   const ext = extList.find(e => e.id === id);
-  if (!ext) return;
+  if (!ext || !await settingsDraft.leave()) return;
   if (!window.confirm(`Remove ${ext.name}? Its folder is deleted; its saved settings are kept.`)) return;
   let result;
   try {

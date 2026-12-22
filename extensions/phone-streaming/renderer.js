@@ -65,6 +65,12 @@
         <span>Let phones on my home network play games from this PC</span>
       </label>
       <p class="setting-hint" id="psStatus"></p>
+      <div id="psStreaming"></div>
+      <div id="psAddress"></div>
+      <div id="psPairing" class="ps-pairing"></div>
+      <div id="psDevices"></div>
+      <details class="setting-fold">
+        <summary>Name, port and closing games</summary>
       <div class="ps-fields">
         <label class="ps-field">
           <span>Name phones see</span>
@@ -80,6 +86,9 @@
         <span>Close a streamed game when no one has watched it for 10 minutes</span>
       </label>
       <p class="setting-hint">Counts from when the phone loses the connection or goes to sleep without stopping. A game is never closed while someone uses this PC's own keyboard or mouse.</p>
+      </details>
+      <details class="setting-fold">
+        <summary>Controller and stats overlay</summary>
       <div class="ps-fields">
         <label class="ps-field">
           <span>Stats overlay shortcut</span>
@@ -96,10 +105,7 @@
         </select>
       </label>
       <p class="setting-hint">Match: a PS4 controller plays as a DualShock 4 (PlayStation button prompts), any other as an Xbox 360 controller. Choose Xbox 360 for games that only support Xbox controllers.</p>
-      <div id="psStreaming"></div>
-      <div id="psAddress"></div>
-      <div id="psPairing" class="ps-pairing"></div>
-      <div id="psDevices"></div>`;
+      </details>`;
     el.querySelector('#psEnabled').addEventListener('change', e => save({ enabled: e.target.checked }));
     el.querySelector('#psName').addEventListener('change', e => save({ name: e.target.value }));
     el.querySelector('#psPort').addEventListener('change', e => save({ port: Number(e.target.value) }));
@@ -228,7 +234,7 @@
       }
       const row = addressEl.querySelector('.ps-url-row');
       row.innerHTML = `${urls.length > 1
-        ? `<select id="psUrl" class="ps-url-select">${urls.map(u => `<option value="${escapeHtml(u)}"${u === shownUrl ? ' selected' : ''}>${escapeHtml(u)}</option>`).join('')}</select>`
+        ? `<select id="psUrl" data-save-now class="ps-url-select">${urls.map(u => `<option value="${escapeHtml(u)}"${u === shownUrl ? ' selected' : ''}>${escapeHtml(u)}</option>`).join('')}</select>`
         : `<code class="ps-url">${escapeHtml(shownUrl)}</code>`}
         <button type="button" class="action-btn secondary small" data-ps="copy">Copy</button>`;
       addressEl.querySelector('.ps-fingerprint').textContent = current.fingerprint

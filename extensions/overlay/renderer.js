@@ -12,6 +12,7 @@
   const call = (channel, ...args) => glm.invoke(EXT, channel, ...args);
 
   let info = null; // from main.js 'get'
+  let draft = {};  // its settings, with changes that aren't saved yet (Settings holds those until Save)
   const sections = []; // the Settings sections' elements
 
   async function run(channel, ...args) {
@@ -27,6 +28,7 @@
 
   function apply(next) {
     info = next;
+    draft = { ...info.settings };
     sections.forEach(fill);
     glm.refreshGameDetail();
   }
@@ -54,7 +56,7 @@
 
   function fill(el) {
     if (!info) return;
-    const s = info.settings;
+    const s = draft;
     for (const c of el.querySelectorAll('[data-ov]')) {
       if (c === document.activeElement && c.type === 'range') continue; // being dragged
       if (c.type === 'checkbox') c.checked = s[c.dataset.ov];
@@ -73,6 +75,8 @@
     if (el.querySelector('#ovDiscordStatus')) fillDiscord(el);
   }
 
+  const checkedItems = el => [...el.querySelectorAll('[data-ov-item]')].filter(c => c.checked).map(c => c.dataset.ovItem);
+
   function section(id, title, html, extra) {
     glm.registerSettingsSection({
       id: `${EXT}-${id}`,
@@ -83,21 +87,25 @@
         sections.push(el);
         el.addEventListener('change', (e) => {
           if (e.target.dataset.ov) run('set', { [e.target.dataset.ov]: readControl(e.target) });
-          else if (e.target.dataset.ovItem) run('set', { monitorItems: [...el.querySelectorAll('[data-ov-item]')].filter(c => c.checked).map(c => c.dataset.ovItem) });
+          else if (e.target.dataset.ovItem) run('set', { monitorItems: checkedItems(el) });
+          else if (e.target.dataset.ovKeys) run('set', { [e.target.dataset.ovKeys]: e.target.value });
         });
-        // Sliders and colors show what they do while they move.
+        // The section shows what a change does before it's saved.
         el.addEventListener('input', (e) => {
-          const key = e.target.dataset.ov;
-          if (!info || !key || !['range', 'color'].includes(e.target.type)) return;
-          info.settings[key] = readControl(e.target);
+          const { ov, ovItem, ovKeys } = e.target.dataset;
+          if (!info) return;
+          if (ov) draft[ov] = readControl(e.target);
+          else if (ovItem) draft.monitorItems = checkedItems(el);
+          else if (ovKeys) draft[ovKeys] = e.target.value;
+          else return;
           fill(el);
         });
         el.addEventListener('click', (e) => {
           const button = e.target.closest('[data-ov-nokeys]');
-          if (button) run('set', { [button.dataset.ovNokeys]: '' });
+          if (button) setKeys(el.querySelector(`[data-ov-keys="${button.dataset.ovNokeys}"]`), '');
         });
         el.addEventListener('keydown', (e) => { if (e.target.dataset.ovKeys) onKeys(e); });
-        el.addEventListener('focusout', (e) => { if (e.target.dataset.ovKeys && info) e.target.value = info.settings[e.target.dataset.ovKeys]; });
+        el.addEventListener('focusout', (e) => { if (e.target.dataset.ovKeys && info) e.target.value = draft[e.target.dataset.ovKeys]; });
         if (extra) extra(el);
         fill(el);
       },
@@ -119,9 +127,15 @@
     const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift'].filter(Boolean);
     if (!key) { e.target.value = mods.length ? `${mods.join('+')}+…` : ''; return; }
     if (mods.length === 0) { e.target.value = 'Add Ctrl, Alt or Shift'; return; }
-    const setting = e.target.dataset.ovKeys;
+    setKeys(e.target, [...mods, key].join('+'));
     e.target.blur();
-    run('set', { [setting]: [...mods, key].join('+') });
+  }
+
+  /** As if it was typed, so Settings holds it like any other change. */
+  function setKeys(input, value) {
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
   // ===================================
@@ -192,7 +206,7 @@
     ${keys('discordKey')}
     <p class="setting-hint" id="ovDiscordStatus"></p>
     <div class="backup-row"><button type="button" id="ovDiscordForget" hidden>Disconnect Discord</button></div>
-    <details class="ov-setup"><summary>Connect Discord</summary>
+    <details class="ov-setup" data-save-now><summary>Connect Discord</summary>
       <p class="setting-hint">Discord shares voice channels only with an application's own testers, so this uses one of your own. It's free, and one made for the Discord Rich Presence extension works too.</p>
       <ol class="setting-hint">
         <li>Open <button type="button" class="link-btn" id="ovDiscordPortal">your Discord applications</button> and pick one, or make a new one.</li>

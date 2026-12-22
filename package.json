@@ -1,6 +1,6 @@
 {
   "name": "game-library-manager",
-  "version": "1.6.85",
+  "version": "1.6.91",
   "description": "A sleek game launcher and library manager for HighCs games",
   "main": "src/main.js",
   "updateRepo": "kyle678/Game-Library-Manager",
@@ -30,6 +30,7 @@
       "package.json",
       "index.html",
       "contributions.js",
+      "settings-draft.js",
       "renderer.js",
       "extensions-ui.js",
       "styles.css",

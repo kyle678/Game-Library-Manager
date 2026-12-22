@@ -64,13 +64,20 @@
   function renderSettings(el) {
     settingsEl = el;
     el.innerHTML = `
-      <div class="gs-block">
-        <h4 class="gs-heading">Host: let paired PCs play games from this PC</h4>
+      <details class="setting-fold" open>
+        <summary>Host: let paired PCs play games from this PC</summary>
         <label class="toggle-row">
           <input type="checkbox" id="gsHosting">
           <span>Allow streaming from this PC</span>
         </label>
         <p class="setting-hint" id="gsHostStatus"></p>
+        <div id="gsStreaming"></div>
+        <div id="gsClosing"></div>
+        <div id="gsPairing" class="gs-pairing"></div>
+        <div id="gsClients"></div>
+      </details>
+      <details class="setting-fold">
+        <summary>Host options</summary>
         <div class="gs-fields">
           <label class="gs-field">
             <span>PC name</span>
@@ -95,14 +102,10 @@
           <span>Close a streamed game when no one has watched it for 10 minutes</span>
         </label>
         <p class="setting-hint">Counts from when the other PC stops watching or loses the connection. A game is never closed while someone uses this PC's own keyboard or mouse.</p>
-        <div id="gsStreaming"></div>
-        <div id="gsClosing"></div>
-        <div id="gsPairing" class="gs-pairing"></div>
-        <div id="gsClients"></div>
         <div id="gsWake"></div>
-      </div>
-      <div class="gs-block">
-        <h4 class="gs-heading">Client: play games from another PC</h4>
+      </details>
+      <details class="setting-fold">
+        <summary>Client: play games from another PC</summary>
         <p class="setting-hint">Click <strong>📡</strong> at the top of the library to find PCs on your network, pair with one and browse its games.</p>
         <div class="gs-fields">
           <label class="gs-field">
@@ -133,7 +136,7 @@
         </div>
         <p class="setting-hint">For new streams. During one, the menu in its window (Ctrl+Alt+Shift+O, or hold Back + Start on a controller) changes these for that stream and can save them here.</p>
         <div id="gsHosts"></div>
-      </div>`;
+      </details>`;
 
     el.querySelector('#gsHosting').addEventListener('change', e => save({ hosting: e.target.checked }));
     el.querySelector('#gsOutside').addEventListener('change', async (e) => {
