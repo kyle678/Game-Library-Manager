@@ -1,18 +1,22 @@
 // ===================================
 // Frame Mode helper. Built by main.js with the .NET Framework's csc.exe, so it's C# 5.
 //
-// Plays a game slightly smaller than the screen, docked at the top centre, with thin
-// strips in the space left over: PC figures and your inputs along the bottom, the cover
+// Plays a game slightly smaller than the screen, docked at the top or bottom, with thin
+// strips in the space left over: PC figures and your inputs below or above it, the cover
 // on the left. Nothing is drawn over the game and nothing is hooked into it: the
 // strips are separate windows that never take focus.
 //
 //   prepare <state> <name> <folder>   before the game starts: switch it to windowed if it's a
 //                                     game this knows how to (what to put back goes in <state>)
-//   run <state> <name> <folder> <percent> <inputs 0|1> <accent> <cover file or -> [program...]
+//   run <state> <name> <folder> <look> <accent> <cover file or -> [program...]
 //                                     wait for the game's window, frame it, end with the game
 //   restore <state>                   put the setting back once the game isn't running
 //
-// "run" reads "stop" (or the end of its input) to leave frame mode, and writes "framed",
+// <look> is "<percent>,<strip above|below>,<inputs 0|1>,<cover 0|1>,<border>", the border being "tint" (dark, with the accent), a
+// color (#rrggbb) or "fade" (black, with the game's edges fading out into it).
+//
+// "run" reads "look <look>" to change it while the game runs, and "stop" (or the end of its input) to
+// leave frame mode. It writes "framed",
 // "cropped" (borderless: most games don't scale) and "ended".
 // ===================================
 using System;
@@ -54,21 +58,24 @@ namespace GlmFrame
             string command = args.Length > 0 ? args[0] : "";
             if (command == "prepare" && args.Length == 4) { WindowMode.Prepare(args[1], args[2], args[3]); return 0; }
             if (command == "restore" && args.Length == 2) { WindowMode.RestoreWhenClosed(args[1]); return 0; }
-            if (command == "run" && args.Length >= 8)
+            if (command == "run" && args.Length >= 7)
             {
                 var options = new Options
                 {
-                    State = args[1], Name = args[2], Folder = args[3], Inputs = args[5] == "1",
-                    Accent = ParseColor(args[6]), Cover = args[7] == "-" ? null : args[7], Programs = args.Skip(8).ToArray(),
+                    State = args[1], Name = args[2], Folder = args[3],
+                    Accent = ParseColor(args[5]), Cover = args[6] == "-" ? null : args[6], Programs = args.Skip(7).ToArray(),
                 };
-                int percent;
-                options.Percent = int.TryParse(args[4], out percent) ? Math.Max(70, Math.Min(99, percent)) : 96;
+                options.SetLook(args[4]);
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                 var session = new Session(options, app.Shutdown);
                 var reader = new Thread(() =>
                 {
                     string line;
-                    while ((line = Console.In.ReadLine()) != null && line != "stop") { }
+                    while ((line = Console.In.ReadLine()) != null && line != "stop")
+                    {
+                        string look = line.StartsWith("look ") ? line.Substring(5) : null;
+                        if (look != null) app.Dispatcher.BeginInvoke(new Action(() => session.ChangeLook(look)));
+                    }
                     app.Dispatcher.BeginInvoke(new Action(session.Leave));
                 }) { IsBackground = true };
                 session.Begin();
@@ -81,7 +88,7 @@ namespace GlmFrame
             return 2;
         }
 
-        static Color ParseColor(string hex)
+        public static Color ParseColor(string hex)
         {
             try { return (Color)ColorConverter.ConvertFromString(hex); } catch (FormatException) { return Color.FromRgb(0x7C, 0xC4, 0xFF); }
         }
@@ -92,10 +99,25 @@ namespace GlmFrame
     class Options
     {
         public string State, Name, Folder, Cover;
-        public int Percent;
-        public bool Inputs;
+        public int Percent = 96;
+        public bool Above, Inputs, ShowCover = true, Fade;
         public Color Accent;
+        public Color? Border;   // none: dark, with a little of the accent
         public string[] Programs = new string[0];
+
+        public void SetLook(string look)
+        {
+            string[] s = look.Split(',');
+            int percent;
+            if (s.Length != 5 || !int.TryParse(s[0], out percent)) return;
+            Percent = Math.Max(70, Math.Min(99, percent));
+            Above = s[1] == "above";
+            Inputs = s[2] == "1";
+            ShowCover = s[3] == "1";
+            Fade = s[4] == "fade";
+            Border = Fade ? Colors.Black : s[4] == "tint" ? (Color?)null : Program.ParseColor(s[4]);
+            Paint.UseInkFor(Border ?? Colors.Black);
+        }
     }
 
     // ---------------- Switching a game to windowed ----------------
@@ -226,6 +248,7 @@ namespace GlmFrame
         const int Frame = Win32.WS_CAPTION | Win32.WS_THICKFRAME | Win32.WS_SYSMENU | Win32.WS_MINIMIZEBOX | Win32.WS_MAXIMIZEBOX;
 
         public static Func<IntPtr, Int32Rect> ScreenOf = Win32.ScreenOf;
+        public static Func<IntPtr> Foreground = Win32.GetForegroundWindow;
 
         readonly Options _o;
         readonly Action _done;
@@ -239,7 +262,9 @@ namespace GlmFrame
         int _oldStyle;
         Win32.RECT _oldRect;
         Int32Rect _target;
-        bool _framed, _shown = true, _ended;
+        Int32Rect _screen;
+        Sample _sample;
+        bool _framed, _shown = true, _ended, _cropped, _raised, _wasTopmost;
 
         public Session(Options o, Action done) { _o = o; _done = done; }
 
@@ -255,10 +280,22 @@ namespace GlmFrame
             if (_ended) return;
             if (_framed && Win32.IsWindow(Window))
             {
+                Raise(false);
                 Win32.SetWindowLong(Window, Win32.GWL_STYLE, _oldStyle);
                 Win32.SetWindowPos(Window, IntPtr.Zero, _oldRect.Left, _oldRect.Top, _oldRect.Right - _oldRect.Left, _oldRect.Bottom - _oldRect.Top, Win32.SWP_FRAMECHANGED | Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
             }
             End();
+        }
+
+        public void ChangeLook(string look)
+        {
+            _o.SetLook(look);
+            if (_ended || !_framed || !Win32.IsWindow(Window)) return;
+            bool shown = _shown;
+            Aim();
+            if (!Win32.IsIconic(Window)) Place();
+            BuildStrips(_screen);
+            Show(shown);
         }
 
         void End()
@@ -273,7 +310,7 @@ namespace GlmFrame
 
         void CloseStrips()
         {
-            foreach (var s in Strips) s.Close();
+            foreach (var s in Enumerable.Reverse(Strips)) s.Close();   // the ones on top first
             Strips.Clear();
             Bottom = null;
         }
@@ -306,26 +343,47 @@ namespace GlmFrame
 
             if (!_framed) FrameIt();
             else { Show(true); Keep(); }
-            if (Bottom != null && (DateTime.Now - _statsAt).TotalMilliseconds > 950) { _statsAt = DateTime.Now; Bottom.Update(_stats.Read()); }
+            Raise(Foreground() == Window);
+            if (Bottom != null && (DateTime.Now - _statsAt).TotalMilliseconds > 950) { _statsAt = DateTime.Now; Bottom.Update(_sample = _stats.Read()); }
         }
 
         void FrameIt()
         {
-            Int32Rect screen = ScreenOf(Window);
-            int w = (int)Math.Round(screen.Width * _o.Percent / 100.0), h = (int)Math.Round(screen.Height * _o.Percent / 100.0);
-            _target = new Int32Rect(screen.X + (screen.Width - w) / 2, screen.Y, w, h);
+            Int32Rect screen = _screen = ScreenOf(Window);
+            Aim();
+            _raised = false;
+            _wasTopmost = (Win32.GetWindowLong(Window, Win32.GWL_EXSTYLE) & Win32.WS_EX_TOPMOST) != 0;
             Win32.GetWindowRect(Window, out _oldRect);
             _oldStyle = Win32.GetWindowLong(Window, Win32.GWL_STYLE);
             if (Win32.IsZoomed(Window)) Win32.ShowWindow(Window, Win32.SW_RESTORE);
             Place();
             _framed = true;
-            BuildStrips(screen);
 
             // It was filling the screen without a title bar: borderless or fullscreen, which most games don't scale.
             bool fills = _oldRect.Left <= screen.X && _oldRect.Top <= screen.Y && _oldRect.Right >= screen.X + screen.Width && _oldRect.Bottom >= screen.Y + screen.Height;
-            bool cropped = fills && !HasTitleBar(_oldStyle);
-            if (Bottom != null) Bottom.Warn(cropped);
-            Program.Say(cropped ? "cropped" : "framed");
+            _cropped = fills && !HasTitleBar(_oldStyle);
+            BuildStrips(screen);
+            Program.Say(_cropped ? "cropped" : "framed");
+        }
+
+        /// <summary>Works out where the game goes.</summary>
+        void Aim()
+        {
+            int w = (int)Math.Round(_screen.Width * _o.Percent / 100.0), h = (int)Math.Round(_screen.Height * _o.Percent / 100.0);
+            _target = new Int32Rect(_screen.X + (_screen.Width - w) / 2, _o.Above ? _screen.Y + _screen.Height - h : _screen.Y, w, h);
+        }
+
+        /// <summary>
+        /// The taskbar only makes way for a game that fills the screen, so a framed one that reaches it is kept
+        /// above it, while it's the window in use.
+        /// </summary>
+        void Raise(bool inUse)
+        {
+            if (_wasTopmost) return;
+            bool raise = inUse && Win32.ReachesTaskbar(Window, _target);
+            if (raise == _raised) return;
+            _raised = raise;
+            Win32.SetWindowPos(Window, new IntPtr(raise ? -1 : -2), 0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
         }
 
         static bool HasTitleBar(int style) { return (style & Win32.WS_CAPTION) == Win32.WS_CAPTION; }
@@ -342,7 +400,8 @@ namespace GlmFrame
             Win32.RECT r;
             if (!Win32.GetWindowRect(Window, out r)) return;
             if (Math.Abs(r.Left - _target.X) <= 2 && Math.Abs(r.Top - _target.Y) <= 2 && Math.Abs(r.Right - r.Left - _target.Width) <= 2 && Math.Abs(r.Bottom - r.Top - _target.Height) <= 2) return;
-            if (Bottom != null && HasTitleBar(Win32.GetWindowLong(Window, Win32.GWL_STYLE))) Bottom.Warn(false);   // now windowed
+            if (HasTitleBar(Win32.GetWindowLong(Window, Win32.GWL_STYLE))) _cropped = false;   // now windowed
+            if (Bottom != null) Bottom.Warn(_cropped);
             Place();
         }
 
@@ -350,22 +409,41 @@ namespace GlmFrame
         {
             CloseStrips();
             _shown = true;
-            int below = screen.Y + screen.Height - (_target.Y + _target.Height), side = _target.X - screen.X;
-            if (below > 8)
+            int left = screen.Height - _target.Height, side = _target.X - screen.X;
+            if (left > 8)
             {
-                Bottom = new BottomStrip(_o, _started, Leave);
-                Bottom.Open(new Int32Rect(screen.X, _target.Y + _target.Height, screen.Width, below));
+                var area = new Int32Rect(screen.X, _o.Above ? screen.Y : _target.Y + _target.Height, screen.Width, left);
+                FadeStrip under = _o.Fade ? AddFade(area) : null;
+                Bottom = new BottomStrip(_o, _started, Leave) { Owner = under };   // an owned window stays on top of its owner
+                Bottom.Open(area);
+                Bottom.Warn(_cropped);
+                Bottom.Update(_sample);
                 Strips.Add(Bottom);
             }
             if (side > 8)
             {
-                var left = new SideStrip(_o.Accent, _o.Cover);
-                left.Open(new Int32Rect(screen.X, screen.Y, side, _target.Height));
-                var right = new SideStrip(_o.Accent, null);
-                right.Open(new Int32Rect(_target.X + _target.Width, screen.Y, screen.X + screen.Width - _target.X - _target.Width, _target.Height));
-                Strips.Add(left);
-                Strips.Add(right);
+                var areas = new[]
+                {
+                    new Int32Rect(screen.X, _target.Y, side, _target.Height),
+                    new Int32Rect(_target.X + _target.Width, _target.Y, screen.X + screen.Width - _target.X - _target.Width, _target.Height),
+                };
+                for (int i = 0; i < 2; i++)
+                {
+                    if (_o.Fade) { AddFade(areas[i]); continue; }
+                    var strip = new SideStrip(_o, i == 0 && _o.ShowCover ? _o.Cover : null);
+                    strip.Open(areas[i]);
+                    Strips.Add(strip);
+                }
             }
+        }
+
+        FadeStrip AddFade(Int32Rect area)
+        {
+            var strip = new FadeStrip(_o);
+            strip.Open(area);
+            strip.Continue(Window, _target, area);
+            Strips.Add(strip);
+            return strip;
         }
 
         void Show(bool show)
@@ -381,14 +459,16 @@ namespace GlmFrame
     /// <summary>A borderless window that never takes focus, placed in screen pixels.</summary>
     class Strip : Window
     {
-        protected static readonly Brush Muted = Paint.Solid(0xA8, 255, 255, 255);
+        protected readonly Brush Muted = Paint.Ink(0xA8);
 
-        protected Strip()
+        protected Strip(Options o, bool seeThrough)
         {
+            AllowsTransparency = seeThrough;
             WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; ShowInTaskbar = false; ShowActivated = false; Topmost = true;
-            Background = Paint.Solid(0xFF, 0x08, 0x0A, 0x10);
+            Color back = o.Border ?? Color.FromRgb(0x08, 0x0A, 0x10);
+            Background = seeThrough ? Brushes.Transparent : Paint.Solid(0xFF, back.R, back.G, back.B);
             FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
-            Foreground = Brushes.White;
+            Foreground = Paint.Ink(0xFF);
             Title = "Frame";
         }
 
@@ -406,18 +486,77 @@ namespace GlmFrame
             Win32.ShowWindow(new WindowInteropHelper(this).Handle, show ? Win32.SW_SHOWNOACTIVATE : Win32.SW_HIDE);
         }
 
-        protected static Border Glow(Color accent)
+        protected static Border Glow(Options o)
         {
-            return new Border { Background = Paint.Solid(0x1C, accent.R, accent.G, accent.B), IsHitTestVisible = false };
+            return new Border { Background = o.Border != null ? null : Paint.Solid(0x1C, o.Accent.R, o.Accent.G, o.Accent.B), IsHitTestVisible = false };
+        }
+    }
+
+    /// <summary>
+    /// Black, with the outermost pixels of the game stretched into it and fading out. Windows draws them (live
+    /// thumbnails of the game's window), so no picture of the game is read or kept.
+    /// </summary>
+    class FadeStrip : Strip
+    {
+        const int Steps = 26, Edge = 1;
+        readonly List<IntPtr> _parts = new List<IntPtr>();
+
+        public FadeStrip(Options o) : base(o, false) { }
+
+        /// <summary>The fade is made of rings around the game, each a bit dimmer. Every strip shows the parts of them inside its area.</summary>
+        public void Continue(IntPtr game, Int32Rect g, Int32Rect area)
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            bool across = area.Width > g.Width, above = area.Y < g.Y;
+            int right = g.X + g.Width, bottom = g.Y + g.Height, depth = Math.Min(g.X - ScreenLeft(area, g), across ? area.Height : int.MaxValue);
+            int st = above ? 0 : g.Height - Edge, sb = st + Edge;   // the game's row of pixels next to this strip
+            for (int i = 0; i < Steps; i++)
+            {
+                int near = depth * i / Steps, far = depth * (i + 1) / Steps;
+                if (far == near) continue;
+                byte opacity = (byte)Math.Round(255 * Math.Pow(1 - (i + 0.5) / Steps, 2.2));
+                if (across)
+                {
+                    int t = above ? g.Y - far : bottom, b = above ? g.Y : bottom + far;
+                    Add(hwnd, game, area, opacity, g.X - near, above ? t : bottom + near, right + near, above ? g.Y - near : b, 0, st, g.Width, sb);
+                    Add(hwnd, game, area, opacity, g.X - far, t, g.X - near, b, 0, st, Edge, sb);
+                    Add(hwnd, game, area, opacity, right + near, t, right + far, b, g.Width - Edge, st, g.Width, sb);
+                }
+                else if (area.X < g.X) Add(hwnd, game, area, opacity, g.X - far, g.Y, g.X - near, bottom, 0, 0, Edge, g.Height);
+                else Add(hwnd, game, area, opacity, right + near, g.Y, right + far, bottom, g.Width - Edge, 0, g.Width, g.Height);
+            }
+        }
+
+        static int ScreenLeft(Int32Rect area, Int32Rect g) { return area.X < g.X ? area.X : g.X - area.Width; }
+
+        void Add(IntPtr hwnd, IntPtr game, Int32Rect area, byte opacity, int l, int t, int r, int b, int sl, int st, int sr, int sb)
+        {
+            IntPtr part;
+            if (Win32.DwmRegisterThumbnail(hwnd, game, out part) != 0) return;   // stays black
+            _parts.Add(part);
+            var p = new Win32.ThumbnailProperties
+            {
+                Flags = 0x1F, Opacity = opacity, Visible = true, ClientOnly = true,
+                Destination = new Win32.RECT { Left = l - area.X, Top = t - area.Y, Right = r - area.X, Bottom = b - area.Y },
+                Source = new Win32.RECT { Left = sl, Top = st, Right = sr, Bottom = sb },
+            };
+            Win32.DwmUpdateThumbnailProperties(part, ref p);
+        }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            foreach (IntPtr part in _parts) Win32.DwmUnregisterThumbnail(part);
+            _parts.Clear();
+            base.OnClosed(e);
         }
     }
 
     class SideStrip : Strip
     {
-        public SideStrip(Color accent, string cover)
+        public SideStrip(Options o, string cover) : base(o, false)
         {
             var grid = new Grid();
-            grid.Children.Add(Glow(accent));
+            grid.Children.Add(Glow(o));
             BitmapImage image = cover == null ? null : Load(cover);
             if (image != null) grid.Children.Add(new Image { Source = image, Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(6, 10, 6, 0) });
             Content = grid;
@@ -443,21 +582,22 @@ namespace GlmFrame
     class BottomStrip : Strip
     {
         readonly DateTime _started;
-        readonly TextBlock _time = new TextBlock { FontSize = 12, Foreground = Muted };
+        readonly TextBlock _time = new TextBlock { FontSize = 12 };
         readonly TextBlock _clock = new TextBlock { FontSize = 18, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
         public readonly TextBlock Warning = new TextBlock
         {
             Text = "Picture cut off? Set the game to Windowed in its display settings.", FontSize = 12, TextWrapping = TextWrapping.Wrap,
             Width = 220, Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
-            Foreground = Paint.Solid(0xFF, 0xFF, 0xB8, 0x6B),
+            Foreground = Paint.LightBorder ? Paint.Solid(0xFF, 0x9A, 0x45, 0x00) : Paint.Solid(0xFF, 0xFF, 0xB8, 0x6B),
         };
         public readonly InputDisplay Inputs;
         readonly Brush _accent;
         readonly StackPanel _stats = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         readonly Dictionary<string, Tuple<FrameworkElement, TextBlock, Border>> _chips = new Dictionary<string, Tuple<FrameworkElement, TextBlock, Border>>();
 
-        public BottomStrip(Options o, DateTime started, Action leave)
+        public BottomStrip(Options o, DateTime started, Action leave) : base(o, o.Fade)
         {
+            _time.Foreground = Muted;
             _started = started;
             _accent = Paint.Solid(0xFF, o.Accent.R, o.Accent.G, o.Accent.B);
             var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Width = 260 };
@@ -468,11 +608,11 @@ namespace GlmFrame
             var close = new Border
             {
                 Width = 26, Height = 26, CornerRadius = new CornerRadius(13), Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
-                Background = Paint.Solid(0x26, 255, 255, 255), Cursor = Cursors.Hand, ToolTip = "Leave frame mode (the game goes back to how it was)", Child = x,
+                Background = Paint.Ink(0x26), Cursor = Cursors.Hand, ToolTip = "Leave frame mode (the game goes back to how it was)", Child = x,
             };
             System.Windows.Automation.AutomationProperties.SetName(close, "Leave frame mode");
-            close.MouseEnter += (s, e) => close.Background = Paint.Solid(0x50, 255, 255, 255);
-            close.MouseLeave += (s, e) => close.Background = Paint.Solid(0x26, 255, 255, 255);
+            close.MouseEnter += (s, e) => close.Background = Paint.Ink(0x50);
+            close.MouseLeave += (s, e) => close.Background = Paint.Ink(0x26);
             close.MouseLeftButtonUp += (s, e) => leave();
 
             var dock = new DockPanel { Margin = new Thickness(16, 0, 10, 0) };
@@ -491,7 +631,7 @@ namespace GlmFrame
             dock.Children.Add(_stats);
 
             var grid = new Grid();
-            grid.Children.Add(Glow(o.Accent));
+            grid.Children.Add(Glow(o));
             grid.Children.Add(dock);
             Content = grid;
             Update(null);
@@ -504,7 +644,7 @@ namespace GlmFrame
             var value = new TextBlock { Text = "–", FontSize = 17, FontWeight = FontWeights.SemiBold };
             var bar = new Border { Height = 3, CornerRadius = new CornerRadius(1.5), HorizontalAlignment = HorizontalAlignment.Left, Width = 0, Background = _accent };
             var track = new Grid { Margin = new Thickness(0, 3, 0, 0) };
-            track.Children.Add(new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Background = Paint.Solid(0x26, 255, 255, 255) });
+            track.Children.Add(new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Background = Paint.Ink(0x26) });
             track.Children.Add(bar);
             var chip = new StackPanel { Width = 110, Margin = new Thickness(14, 0, 14, 0) };
             chip.Children.Add(new TextBlock { Text = label, FontSize = 11, Foreground = Muted });
@@ -548,7 +688,12 @@ namespace GlmFrame
     static class Paint
     {
         public static Brush Solid(byte a, byte r, byte g, byte b) { var x = new SolidColorBrush(Color.FromArgb(a, r, g, b)); x.Freeze(); return x; }
-        public static Pen Line(byte a, double width) { var p = new Pen(Solid(a, 255, 255, 255), width); p.Freeze(); return p; }
+
+        /// <summary>What's written on the border: white, or black on a light one.</summary>
+        public static Brush Ink(byte a) { byte c = LightBorder ? (byte)0 : (byte)255; return Solid(a, c, c, c); }
+        public static Pen Line(byte a, double width) { var p = new Pen(Ink(a), width); p.Freeze(); return p; }
+        public static bool LightBorder { get; private set; }
+        public static void UseInkFor(Color border) { LightBorder = (0.299 * border.R + 0.587 * border.G + 0.114 * border.B) > 150; }
     }
 
     // ---------------- PC figures ----------------
@@ -701,8 +846,9 @@ namespace GlmFrame
         const int MouseLeft = 1, MouseRight = 2, MouseMiddle = 4;
         static readonly List<Key> Keys = BuildKeys();
         static readonly int[] Codes = Keys.Select(k => k.Code).Concat(new[] { MouseLeft, MouseRight, MouseMiddle }).ToArray();
-        static readonly Brush Off = Paint.Solid(0x1E, 255, 255, 255), Dim = Paint.Solid(0xA0, 255, 255, 255), Dark = Paint.Solid(0xFF, 8, 10, 16);
-        static readonly Pen Edge = Paint.Line(0x50, 1);
+        static readonly Brush Dark = Paint.Solid(0xFF, 8, 10, 16);
+        readonly Brush Off = Paint.Ink(0x1E), Dim = Paint.Ink(0xA0);
+        readonly Pen Edge = Paint.Line(0x50, 1);
         static readonly Typeface Face = new Typeface(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
 
         readonly DispatcherTimer _timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
@@ -932,21 +1078,43 @@ namespace GlmFrame
     {
         public const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
         public const int WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000, WS_SYSMENU = 0x00080000, WS_MINIMIZEBOX = 0x00020000, WS_MAXIMIZEBOX = 0x00010000;
-        public const int WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x00000080;
-        public const uint SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20, GW_OWNER = 4;
+        public const int WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x00000080, WS_EX_TOPMOST = 8;
+        public const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20, GW_OWNER = 4;
         public const int SW_HIDE = 0, SW_SHOWNOACTIVATE = 4, SW_RESTORE = 9;
 
         [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
         [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int Size; public RECT Monitor, Work; public uint Flags; }
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
-        public static Int32Rect ScreenOf(IntPtr hwnd)
+        static MonitorInfo MonitorOf(IntPtr hwnd)
         {
             var m = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
             GetMonitorInfo(MonitorFromWindow(hwnd, 2), ref m);
+            return m;
+        }
+
+        public static bool ReachesTaskbar(IntPtr hwnd, Int32Rect r)
+        {
+            RECT work = MonitorOf(hwnd).Work;
+            return r.X < work.Left || r.Y < work.Top || r.X + r.Width > work.Right || r.Y + r.Height > work.Bottom;
+        }
+
+        public static Int32Rect ScreenOf(IntPtr hwnd)
+        {
+            MonitorInfo m = MonitorOf(hwnd);
             return new Int32Rect(m.Monitor.Left, m.Monitor.Top, m.Monitor.Right - m.Monitor.Left, m.Monitor.Bottom - m.Monitor.Top);
         }
 
+        [StructLayout(LayoutKind.Sequential)] public struct ThumbnailProperties
+        {
+            public uint Flags; public RECT Destination, Source; public byte Opacity;
+            [MarshalAs(UnmanagedType.Bool)] public bool Visible;
+            [MarshalAs(UnmanagedType.Bool)] public bool ClientOnly;
+        }
+        [DllImport("dwmapi.dll")] public static extern int DwmRegisterThumbnail(IntPtr destination, IntPtr source, out IntPtr thumbnail);
+        [DllImport("dwmapi.dll")] public static extern int DwmUpdateThumbnailProperties(IntPtr thumbnail, ref ThumbnailProperties p);
+        [DllImport("dwmapi.dll")] public static extern int DwmUnregisterThumbnail(IntPtr thumbnail);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
         [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lParam);

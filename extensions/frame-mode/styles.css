@@ -8,3 +8,14 @@
   font-size: 13px;
   color: var(--text-secondary);
 }
+
+.fm-field[hidden],
+#fmFadeHint[hidden] {
+  display: none;
+}
+
+#fmColor {
+  width: 64px;
+  height: 32px;
+  padding: 2px;
+}

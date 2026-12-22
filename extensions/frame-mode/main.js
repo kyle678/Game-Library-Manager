@@ -7,7 +7,7 @@
 // helper for what it does; everything about windows is there.
 //
 // Storage:
-//   settings: { percent: 90..98, inputs: true }
+//   settings: { percent: 90..98, strip: 'below' | 'above', inputs: true, cover: true, border: 'tint' | 'black' | 'color' | 'fade', color: '#rrggbb' }
 // Files in the data folder: the built helper, cover.img (the cover shown beside the game) and
 //   restore-*.txt (a game's own display setting, while it's switched to windowed).
 // ===================================
@@ -17,6 +17,7 @@ const path = require('path');
 const helper = require('./helper');
 
 const PERCENTS = [90, 92, 94, 95, 96, 97, 98];
+const BORDERS = ['tint', 'black', 'color', 'fade'];
 
 let ctx = null;
 const asked = new Set();     // launches this extension started, until they begin
@@ -26,7 +27,20 @@ const helpers = new Map();   // game id -> { child, exited }: also while one onl
 
 function settings() {
   const s = ctx.storage.get('settings', {}) || {};
-  return { percent: PERCENTS.includes(s.percent) ? s.percent : 96, inputs: s.inputs !== false };
+  return {
+    percent: PERCENTS.includes(s.percent) ? s.percent : 96,
+    strip: s.strip === 'above' ? 'above' : 'below',
+    inputs: s.inputs !== false,
+    cover: s.cover !== false,
+    border: BORDERS.includes(s.border) ? s.border : 'tint',
+    color: /^#[0-9a-f]{6}$/i.test(s.color) ? s.color : '#101820',
+  };
+}
+
+/** The strips' look, as the helper takes it. */
+function look() {
+  const { percent, strip, inputs, cover, border, color } = settings();
+  return [percent, strip, inputs ? 1 : 0, cover ? 1 : 0, border === 'color' ? color : border === 'black' ? '#000000' : border].join(',');
 }
 
 const stateFile = gameId => path.join(ctx.ensureDataPath(), `restore-${crypto.createHash('sha1').update(gameId).digest('hex').slice(0, 10)}.txt`);
@@ -91,7 +105,7 @@ function accent() {
     const out = execFileSync('reg', ['query', 'HKCU\\Software\\GameLibraryManager', '/v', 'AccentColor'], { windowsHide: true, encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
     return (/#[0-9a-f]{6}/i.exec(out) || ['#7cc4ff'])[0];
   } catch {
-    return '#7cc4ff'; // never picked a colour
+    return '#7cc4ff'; // never picked a color
   }
 }
 
@@ -101,12 +115,11 @@ async function onLaunched(game) {
   const exe = await helper.build(ctx.ensureDataPath());
   const cover = await coverFile(game.id);
   if (ctx !== current) return; // turned off meanwhile
-  const { percent, inputs } = settings();
   // A custom command (an emulator) runs a program outside the game's folder.
   const programs = game.launched && game.launched.kind === 'custom' && game.launched.program ? [game.launched.program] : [];
   let exited;
   const gone = new Promise((resolve) => { exited = resolve; });
-  const child = helper.start(exe, ['run', stateFile(game.id), nameOf(game), game.path, String(percent), inputs ? '1' : '0', accent(), cover, ...programs],
+  const child = helper.start(exe, ['run', stateFile(game.id), nameOf(game), game.path, look(), accent(), cover, ...programs],
     (line) => {
       current.log.info(`${nameOf(game)}: ${line}`);
       if (line === 'ended') over(); // the helper itself stays until the game's setting is put back
@@ -156,6 +169,7 @@ function activate(context) {
   ctx.ipc.handle('set', (patch) => {
     ctx.storage.set('settings', { ...settings(), ...(patch && typeof patch === 'object' ? patch : {}) });
     ctx.storage.set('settings', settings()); // only what's allowed
+    for (const child of sessions.values()) child.stdin.write(`look ${look()}\n`); // a running game changes right away
     return settings();
   });
   ctx.ipc.handle('play', play);

@@ -1320,9 +1320,9 @@ off in the game's panel.
 
 ### `frame-mode/`: Frame Mode
 
-Plays a game slightly smaller than the screen, docked at the top, with separate
-windows in the space left over: PC figures and an input display along the
-bottom, the cover on the left. Nothing is drawn over the game or put into it.
+Plays a game slightly smaller than the screen, docked at the top or bottom, with
+separate windows in the space left over: PC figures and an input display below
+or above it, the cover on the left. Nothing is drawn over the game or put into it.
 
 - `frame-helper.cs`: finds the game's window, sizes it, keeps it there, draws the
   strips and ends when the game closes. They hide when the game is minimized or
@@ -1330,6 +1330,8 @@ bottom, the cover on the left. Nothing is drawn over the game or put into it.
   knows (Insomniac's Spider-Man) `prepare` switches the game's own setting to
   windowed; what to put back is kept in `restore-*.txt` until the game is closed.
   The input display looks only at the keys it draws and keeps nothing.
+  The fading border stretches the game's outermost pixels with live DWM
+  thumbnails, so Windows draws them and the helper never reads the picture.
 - `helper.js`: builds the helper with `csc.exe` (C# 5, with WPF) and runs it.
 - `main.js`: a framed launch comes from the page or from `--with=frame-mode`
   (`requestedExtension`). `prepare` runs in `ctx.onBeforeLaunch`, `run` after
