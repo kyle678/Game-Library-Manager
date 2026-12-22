@@ -83,6 +83,8 @@ contextBridge.exposeInMainWorld('api', {
   updateState: () => ipcRenderer.invoke('update-state'),
   updateCheck: () => ipcRenderer.invoke('update-check'),
   updateInstall: () => ipcRenderer.invoke('update-install'),
+  updateNotes: () => ipcRenderer.invoke('update-notes'),
+  updateNotesAfter: () => ipcRenderer.invoke('update-notes-after'), // null unless the app was just updated
   updateSetToken: (token) => ipcRenderer.invoke('update-set-token', token),
   updateSetCheckOnStart: (on) => ipcRenderer.invoke('update-set-check-on-start', on),
   onUpdateState: (callback) => {

@@ -83,7 +83,8 @@ You can write your own, too; see the
 
 The app checks for new releases on start, and **Settings → General → Check for
 updates** checks any time. An update is downloaded in the background and
-installed when you choose **Restart and update**. If you stream between PCs,
+installed when you choose **Restart and update**. The app then opens with what's
+new; **What's new** beside the version shows it again. If you stream between PCs,
 update all of them.
 
 No GitHub token is needed. The optional **GitHub token** field is only for a

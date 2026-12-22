@@ -16,6 +16,9 @@ const API = 'https://api.github.com';
 const TOKEN_KEY = 'updateToken';
 const CHECK_ON_START_KEY = 'updateCheckOnStart';
 const START_DELAY_MS = 8000;
+const UPDATED_FROM_KEY = 'updatedFrom';     // the version an update was started from
+const NOTES_SHOWN_KEY = 'updateNotesShown'; // the last version whose notes opened by themselves
+const NOTES_LIMIT = 10;
 const INSTALLER_RE = /setup.*\.exe$/i;
 
 let store = null;
@@ -301,10 +304,48 @@ async function install() {
     setState({ status: 'error', error, progress: 0 });
     throw new Error(error);
   }
+  store.set(UPDATED_FROM_KEY, state.current);
   // Silent install into the current folder, then start the app again.
   const child = spawn(installerPath, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' });
   child.unref();
   setTimeout(quit, 300);
+}
+
+// -----------------------------------------------------------------
+// What's new, opened once after an update
+// -----------------------------------------------------------------
+
+/** From GitHub's list of releases: those after `from` up to `current`, newest first. Only `current` when `from` isn't known. */
+function notesBetween(releases, from, current) {
+  return (releases || [])
+    .filter(r => r && !r.draft && !r.prerelease)
+    .map(r => ({ version: String(r.tag_name || '').replace(/^v/, ''), date: r.published_at || '', notes: String(r.body || '').trim() }))
+    .filter(r => parseVersion(r.version) && !isNewer(r.version, current) && (from ? isNewer(r.version, from) : !isNewer(current, r.version)))
+    .sort((a, b) => (isNewer(a.version, b.version) ? -1 : 1))
+    .slice(0, NOTES_LIMIT);
+}
+
+async function fetchNotes(from) {
+  const res = await api(getToken(), `${API}/repos/${REPO}/releases?per_page=30`);
+  if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
+  return { version: state.current, releases: notesBetween(await res.json(), from, state.current) };
+}
+
+/**
+ * The notes to open now, or null. The installer starts the app with --updated
+ * after an update; one by hand (a downloaded installer) doesn't open them.
+ */
+async function notesAfterUpdate() {
+  if (!process.argv.includes('--updated') || store.get(NOTES_SHOWN_KEY) === state.current) return null;
+  const from = store.get(UPDATED_FROM_KEY);
+  let found = null;
+  for (const wait of [0, 5000, 20000]) { // the network may not be up yet
+    if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+    try { found = await fetchNotes(from && isNewer(state.current, from) ? from : null); break; } catch (err) { console.error('Update notes failed:', err.message); }
+  }
+  if (!found || !found.releases.some(r => r.notes)) return null;
+  store.set(NOTES_SHOWN_KEY, state.current);
+  return found;
 }
 
 function setCheckOnStart(on) {
@@ -330,6 +371,8 @@ function setup(options) {
   ipcMain.handle('update-state', () => publicState());
   ipcMain.handle('update-check', () => check());
   ipcMain.handle('update-install', () => install());
+  ipcMain.handle('update-notes', () => fetchNotes(null));
+  ipcMain.handle('update-notes-after', () => notesAfterUpdate());
   ipcMain.handle('update-set-token', (event, token) => setToken(token));
   ipcMain.handle('update-set-check-on-start', (event, on) => setCheckOnStart(on));
 
@@ -338,4 +381,4 @@ function setup(options) {
   }
 }
 
-module.exports = { setup, isNewer, expectedSha512, pickInstaller };
+module.exports = { setup, isNewer, expectedSha512, pickInstaller, notesBetween };

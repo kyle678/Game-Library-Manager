@@ -577,6 +577,52 @@ async function saveUpdateToken(token) {
   }
 }
 
+/** Release notes as HTML: headings, lists, paragraphs, bold and code. Everything else stays text. */
+function releaseNotesHtml(text) {
+  const inline = (s) => escapeHtml(s)
+    .replace(/\[([^\]]+)\]\([^)\s]+\)/g, '$1')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  let html = '';
+  let inList = false;
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const item = /^\s*[-*]\s+(.*)/.exec(line);
+    if (inList !== Boolean(item)) html += item ? '<ul>' : '</ul>';
+    inList = Boolean(item);
+    const heading = /^#{1,6}\s+(.*)/.exec(line) || /^\*\*([^*]+)\*\*\s*$/.exec(line);
+    if (item) html += `<li>${inline(item[1])}</li>`;
+    else if (heading) html += `<h4>${inline(heading[1])}</h4>`;
+    else if (line.trim()) html += `<p>${inline(line)}</p>`;
+  }
+  return inList ? `${html}</ul>` : html;
+}
+
+function showUpdateNotes({ version, releases }, updated) {
+  const day = (r) => (r.date ? new Date(r.date).toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' }) : '');
+  const box = glmOpenOverlay({
+    className: 'notes-modal',
+    html: `
+      <h2>${updated ? `Updated to version ${escapeHtml(version)}` : `What’s new in version ${escapeHtml(version)}`}</h2>
+      ${releases.map(r => `
+        <section class="release-notes">
+          <p class="release-notes-head">${releases.length > 1 ? `<strong>Version ${escapeHtml(r.version)}</strong>` : ''}<span>${escapeHtml(day(r))}</span></p>
+          ${releaseNotesHtml(r.notes) || '<p>This version has no notes.</p>'}
+        </section>`).join('')}
+      <div class="unsaved-buttons"><button type="button" class="primary-btn" data-notes-close>Got it</button></div>`,
+  });
+  box.body.querySelector('[data-notes-close]').addEventListener('click', () => box.close());
+}
+
+async function openUpdateNotes() {
+  try {
+    const found = await window.api.updateNotes();
+    if (found.releases.length) showUpdateNotes(found, false);
+    else showNotification('This version has no notes on GitHub', 'info');
+  } catch (err) {
+    showNotification(String(err.message || err).replace(/^Error invoking remote method[^:]*: (Error: )?/, ''), 'error');
+  }
+}
+
 function setupUpdates() {
   window.api.onUpdateState(renderUpdateState);
   window.api.updateState().then(renderUpdateState).catch(err => console.error('Update state failed:', err));
@@ -585,6 +631,8 @@ function setupUpdates() {
     renderUpdateState(await window.api.updateCheck());
   });
   document.getElementById('updateInstallBtn').addEventListener('click', installUpdate);
+  document.getElementById('updateNotesBtn').addEventListener('click', openUpdateNotes);
+  window.api.updateNotesAfter().then(found => { if (found) showUpdateNotes(found, true); }).catch(err => console.error('Update notes failed:', err));
   document.getElementById('updateBannerInstall').addEventListener('click', installUpdate);
   document.getElementById('updateBannerClose').addEventListener('click', () => {
     updateBannerDismissed = updateState && updateState.latest;

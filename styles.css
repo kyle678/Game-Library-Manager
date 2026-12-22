@@ -1157,6 +1157,38 @@ body {
   max-width: 440px;
 }
 
+.notes-modal {
+  max-width: 620px;
+}
+
+.release-notes {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.release-notes + .release-notes {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color);
+}
+
+.release-notes-head {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+}
+
+.release-notes h4 {
+  margin: 16px 0 6px;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.release-notes strong { color: var(--text-primary); }
+.release-notes ul { margin: 0; padding-left: 20px; }
+.release-notes li { margin: 4px 0; }
+
 .unsaved-buttons {
   display: flex;
   justify-content: flex-end;
