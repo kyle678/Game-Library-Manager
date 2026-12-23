@@ -1103,6 +1103,7 @@ const gamePause = new GamePause({
     playtime.setPaused(gameId, paused);
     if (ended) playtime.gone(gameId);
   },
+  onFreed: (gameId, memory) => { if (playtime) playtime.setFreed(gameId, memory); },
 });
 
 async function pauseGame(game) {
@@ -1119,7 +1120,7 @@ async function pauseGame(game) {
       message: `Have you saved in ${name}?`,
       detail: 'Pausing freezes the game until you resume it. If the PC restarts or the game crashes while it\'s paused, '
         + 'everything since your last save is lost, and a few games may not survive a pause.\n\n'
-        + 'Anything online disconnects. The game keeps its video memory, so a second big game may run slower.\n\n'
+        + 'Anything online disconnects. Freeing its video memory takes some seconds, and other programs may stutter meanwhile.\n\n'
         + 'This is asked once for each game.',
       buttons: ['Cancel', 'I\'ve saved, pause it'],
       defaultId: 0,

@@ -33,10 +33,13 @@ class GamePause {
   /**
    * dir(): where the helper and its records are kept.
    * onChange(gameId, paused, ended): a game was paused, or goes on, or (ended: true) closed while it was paused.
+   * onFreed(gameId, { before, after } | { kept: reason }): some seconds after the pause, what became of its
+   *   video memory, in MB.
    */
-  constructor({ dir, onChange, antiCheat = antiCheatOf }) {
+  constructor({ dir, onChange, onFreed = () => {}, antiCheat = antiCheatOf }) {
     this.dir = dir;
     this.onChange = onChange;
+    this.onFreed = onFreed;
     this.antiCheat = antiCheat;
     this.games = new Map(); // gameId -> { child, state: 'pausing' | 'paused' | 'ending', waiting: [], over }
   }
@@ -160,6 +163,11 @@ class GamePause {
     if (line.startsWith('paused ') && g.state === 'pausing') {
       g.state = 'paused';
       this.onChange(gameId, true);
+    }
+    if (/^(freed|kept) /.test(line)) { // comes by itself, so it isn't an answer to anything
+      const [what, ...rest] = line.split(' ');
+      if (g.state === 'paused') this.onFreed(gameId, what === 'freed' ? { before: Number(rest[0]), after: Number(rest[1]) } : { kept: rest[0] });
+      return;
     }
     if (line === 'gone') g.gone = true;
     for (const resolve of g.waiting.splice(0)) resolve(line);

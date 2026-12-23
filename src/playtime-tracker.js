@@ -188,9 +188,9 @@ class PlaytimeTracker {
   }
 
   /**
-   * Stats for one game: { totalMs, sessions, lastPlayed, playingSince, pausedSince }.
+   * Stats for one game: { totalMs, sessions, lastPlayed, playingSince, pausedSince, pausedMemory }.
    * playingSince is moved up by the time it was paused, so now - playingSince is the time
-   * played (while paused: pausedSince - playingSince).
+   * played (while paused: pausedSince - playingSince). pausedMemory: see setFreed().
    */
   stats(gameId) {
     const saved = this.store.get('playtime', {})[gameId] || { totalMs: 0, sessions: 0, lastPlayed: null };
@@ -201,6 +201,7 @@ class PlaytimeTracker {
       lastPlayed: saved.lastPlayed || null,
       playingSince: active && active.start ? active.start + active.pausedMs : null,
       pausedSince: active && active.start ? active.pausedAt : null,
+      pausedMemory: active && active.pausedAt ? active.pausedMemory || null : null,
     };
   }
 
@@ -243,6 +244,7 @@ class PlaytimeTracker {
     const s = this.sessions.get(gameId);
     if (!s || !s.start || Boolean(s.pausedAt) === paused) return;
     const now = Date.now();
+    s.pausedMemory = null;
     if (paused) {
       s.pausedAt = now;
     } else {
@@ -251,6 +253,14 @@ class PlaytimeTracker {
     }
     s.lastSeen = now; // it's there, and the time up to here has to be counted
     this.checkpoint();
+    this.onUpdate({ id: gameId, ...this.stats(gameId) });
+  }
+
+  /** What became of a paused game's video memory: { before, after } in MB, or { kept: reason }. */
+  setFreed(gameId, memory) {
+    const s = this.sessions.get(gameId);
+    if (!s || !s.pausedAt) return;
+    s.pausedMemory = memory;
     this.onUpdate({ id: gameId, ...this.stats(gameId) });
   }
 

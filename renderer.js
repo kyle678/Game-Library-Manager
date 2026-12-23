@@ -283,6 +283,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       lastPlayed: update.lastPlayed,
       playingSince: update.playingSince,
       pausedSince: update.pausedSince,
+      pausedMemory: update.pausedMemory,
     };
     updatePlaytimeDisplay(game);
     if (sortedBy('playtime') || sortedBy('last-played')) renderGames();
@@ -2134,12 +2135,24 @@ function playState(game) {
   return !pt || !pt.playingSince ? '' : pt.pausedSince ? 'paused' : 'playing';
 }
 
+/** What became of a paused game's video memory. It takes some seconds, and doesn't always work. */
+function pausedMemoryText(memory) {
+  if (!memory) return '';
+  if (memory.kept) return memory.kept === 'little' ? '' : ' It keeps its video memory.';
+  const freed = Math.max(0, memory.before - memory.after);
+  return freed < 100 ? ' It keeps its video memory.' : ` It gave back ${freed >= 1000 ? `${(freed / 1024).toFixed(1)} GB` : `${freed} MB`} of video memory.`;
+}
+
+function pauseNote(game) {
+  return `Paused.${pausedMemoryText(game.playtime.pausedMemory)} It resumes by itself when Game Library Manager closes. Restarting the PC loses what you haven't saved.`;
+}
+
 /** The panel's main button: Launch, Pause while the game runs, Resume and Force close while it's paused. */
 function playActionsHTML(game) {
   const state = playState(game);
   if (state === 'paused') {
     return `<button class="action-btn launch" data-action="resume-game">▶ Resume</button>
-      <p class="pause-note">Paused. It resumes by itself when Game Library Manager closes. Restarting the PC loses what you haven't saved.</p>
+      <p class="pause-note">${pauseNote(game)}</p>
       <button class="action-btn danger" data-action="close-paused-game">✕ Force close</button>`;
   }
   if (state === 'playing') {
@@ -3628,6 +3641,8 @@ function updatePlaytimeDisplay(game) {
       play.dataset.state = playState(game);
       play.innerHTML = playActionsHTML(game);
     }
+    const note = play && play.querySelector('.pause-note');
+    if (note) note.textContent = pauseNote(game);
     const modalPt = modalContent.querySelector('.game-detail-playtime');
     if (modalPt) modalPt.textContent = playtimeLabel(game) || '\u2014';
     const modalLp = modalContent.querySelector('.game-detail-lastplayed');

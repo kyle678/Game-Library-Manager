@@ -47,6 +47,19 @@ test('Play time leaves out the time a game was paused', () => {
   assert.ok(Math.abs(data.playtime.game.totalMs - 60000) < 1000);
 });
 
+test('What became of the video memory is told apart from answers', () => {
+  const freed = [];
+  const pause = new GamePause({ dir: () => '', onChange: () => {}, onFreed: (id, memory) => freed.push(memory) });
+  const answers = [];
+  const g = { state: 'paused', waiting: [line => answers.push(line)] };
+  pause._line('game', g, 'freed 2455 77');
+  pause._line('game', g, 'kept room');
+  assert.deepEqual(freed, [{ before: 2455, after: 77 }, { kept: 'room' }]);
+  assert.deepEqual(answers, []);
+  pause._line('game', g, 'resumed 30');
+  assert.deepEqual(answers, ['resumed 30']);
+});
+
 test('Reasons are for people', () => {
   assert.match(reasonText('no admin Game.exe'), /administrator/);
   assert.match(reasonText('no failed Some error'), /Some error/);
