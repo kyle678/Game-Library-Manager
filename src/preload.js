@@ -65,6 +65,7 @@ contextBridge.exposeInMainWorld('api', {
   editGameMetadata: (gameId, metadata) => ipcRenderer.invoke('edit-game-metadata', gameId, metadata),
   // Config management
   getConfig: () => ipcRenderer.invoke('get-config'),
+  addGameFolder: (gameId) => ipcRenderer.invoke('add-game-folder', gameId),
   addFolder: () => ipcRenderer.invoke('add-folder'),
   removeFolder: (folderPath) => ipcRenderer.invoke('remove-folder', folderPath),
   // Genres suggested by extensions (ctx.genres): [{ id, suggestion | null }]

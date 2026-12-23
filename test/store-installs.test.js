@@ -200,6 +200,23 @@ test('the speed is the average of the last seconds, and starts again after a pau
   assert.equal(at(62, 1450), 100);
 });
 
+test('an uninstall is noticed when the game has gone', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glm-gone-'));
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const said = [];
+  let removed = 0;
+  const installs = new StoreInstalls({ dir: () => '', appWindow: () => null });
+  installs.helper = { stdin: { write: w => said.push(w.trim()), end() {} } };
+  installs.trackRemoval(dir, () => removed++);
+  t.mock.timers.tick(3000);
+  assert.equal(removed, 0);
+  fs.rmdirSync(dir);
+  t.mock.timers.tick(3000);
+  assert.equal(removed, 1);
+  assert.deepEqual(said, ['close']);
+  assert.equal(installs.removals.size, 0);
+});
+
 test('progress from a store is checked', () => {
   assert.equal(cleanProgress({ state: 'odd' }), null);
   assert.deepEqual(cleanProgress({ state: 'downloading', done: 9, total: 5 }), { state: 'downloading', done: 5, total: 5 });

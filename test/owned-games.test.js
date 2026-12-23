@@ -62,3 +62,14 @@ test('what was saved for an owned game follows it when it is installed', () => {
   assert.deepEqual(data.gamesMetadata, { [game.id]: { customName: 'LIMBO!' } });
   assert.deepEqual(moveSavedData(fake, moves), []);
 });
+
+test('the folder offered for a game installed elsewhere is never a broad one', () => {
+  const { libraryFolderFor } = require('../src/owned-games');
+  const env = { USERPROFILE: 'C:\\Users\\me', ProgramFiles: 'C:\\Program Files' };
+  assert.equal(libraryFolderFor('C:\\Users\\me\\Epic Games\\Game', env), 'C:\\Users\\me\\Epic Games');
+  assert.equal(libraryFolderFor('C:\\Users\\me\\Game', env), null);
+  assert.equal(libraryFolderFor('C:\\Users\\me\\Downloads\\Game', env), null);
+  assert.equal(libraryFolderFor('c:\\program files\\Game', env), null);
+  assert.equal(libraryFolderFor('D:\\Game', env), null);
+  assert.equal(libraryFolderFor('', env), null);
+});

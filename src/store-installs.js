@@ -78,6 +78,7 @@ class StoreInstalls {
   constructor(o) {
     this.o = o;
     this.installs = new Map(); // `${store}:${ref}` -> install
+    this.removals = new Map(); // file -> timer
     this.helper = null;
     this.current = null; // the install whose windows the helper keeps
     this.timer = null;
@@ -179,6 +180,23 @@ class StoreInstalls {
     if (changed) this.o.onChange(this.list());
   }
 
+  /**
+   * Follow an uninstall: `file` is what goes when the game does (its folder, or Steam's
+   * manifest of it, as Steam leaves files it didn't install in the folder).
+   */
+  trackRemoval(file, onRemoved) {
+    clearInterval(this.removals.get(file));
+    const since = Date.now();
+    const stop = () => { clearInterval(this.removals.get(file)); this.removals.delete(file); };
+    this.removals.set(file, setInterval(() => {
+      if (!fs.existsSync(file)) {
+        stop();
+        if (!this.current) this.closeStore(); // unless an install was begun meanwhile: the window is that one's
+        onRemoved();
+      } else if (Date.now() - since > GIVE_UP_MS) stop(); // the user said no
+    }, POLL_MS));
+  }
+
   /** The library was scanned: finished installs show as games now. */
   scanned() {
     const finished = [...this.installs].filter(([, i]) => i.finished);
@@ -220,6 +238,8 @@ class StoreInstalls {
   stop() {
     this.stopHelper();
     this.current = null;
+    for (const timer of this.removals.values()) clearInterval(timer);
+    this.removals.clear();
     clearInterval(this.timer);
     this.timer = null;
     this.installs.clear();

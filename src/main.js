@@ -18,7 +18,7 @@ const accent = require('./accent-icon');
 const { ExtensionHost } = require('./extensions/host');
 const { createExtensionLibrary } = require('./extensions/library');
 const updater = require('./updater');
-const { mergeOwned, moveSavedData, isOwnedId } = require('./owned-games');
+const { mergeOwned, libraryFolderFor, moveSavedData, isOwnedId } = require('./owned-games');
 
 // Project root is one level above src/. In an installed build this is inside
 // the read-only app.asar archive, so nothing may be written here.
@@ -309,6 +309,8 @@ async function addOwnedGames(games, missing) {
   for (const game of games) {
     if (game.stores.some(s => s.installed && s.canUninstall)) game.hasUninstaller = true;
   }
+  // Installed, but not in a library folder: the folder that would put that right.
+  for (const game of owned) if (game.missingReason === 'not-scanned') game.folderToAdd = libraryFolderFor(game.path);
   missing.push(...owned);
 
   const moved = moveSavedData(store, moves);
@@ -1096,9 +1098,10 @@ async function openStore(entry, action, game) {
   try {
     const windows = await extensions.storeWindow(entry.store).catch(() => null);
     // A store with small windows of its own shows one for uninstalling too.
-    const follow = windows && (action === 'install' || windows.dialogs);
+    const follow = windows && (action === 'install' || windows.dialogs || windows.closes);
     await storeInstalls.before(follow ? windows : null);
     await shell.openExternal(url);
+    if (action === 'uninstall') followRemoval(game, entry);
     if (action === 'install') {
       storeInstalls.track({ id: game.id, store: entry.store, label: entry.label, ref: entry.ref, closeWhen: !windows ? null : windows.dialogs ? 'accepted' : windows.closes ? 'downloading' : null });
     }
@@ -1106,6 +1109,19 @@ async function openStore(entry, action, game) {
   } catch (err) {
     return { success: false, error: `Could not open ${entry.label}: ${err.message}` };
   }
+}
+
+/** After an uninstall was asked of a store: when the game has gone, scan again. */
+function followRemoval(game, entry) {
+  const dir = entry.installDir || game.path;
+  if (!dir) return;
+  const manifest = entry.store === 'steam' ? path.join(path.dirname(path.dirname(dir)), `appmanifest_${entry.ref}.acf`) : null;
+  const file = manifest && fs.existsSync(manifest) ? manifest : dir;
+  if (!fs.existsSync(file)) return;
+  storeInstalls.trackRemoval(file, () => {
+    sendToRenderer('store-installed', { name: game.name, label: entry.label, removed: true });
+    sendToRenderer('stores-changed');
+  });
 }
 
 async function openSteamUrl(url) {
@@ -1282,6 +1298,18 @@ function registerIPCHandlers() {
 
   ipcMain.handle('get-config', async () => {
     return { folders: loadConfig().folders };
+  });
+
+  // The folder an owned game was installed in, when it isn't a library folder yet.
+  ipcMain.handle('add-game-folder', async (event, gameId) => {
+    const game = typeof gameId === 'string' ? missingById.get(gameId) : null;
+    if (!game || !game.folderToAdd) return { success: false, error: 'That folder can\'t be added from here. Use Settings → Library & Data.' };
+    const config = loadConfig();
+    if (!config.folders.some(f => samePath(f, game.folderToAdd))) {
+      config.folders.push(game.folderToAdd);
+      saveConfig(config);
+    }
+    return { success: true, folder: game.folderToAdd };
   });
 
   ipcMain.handle('add-folder', async () => {
@@ -1498,6 +1526,7 @@ function registerIPCHandlers() {
     if (game.appid) {
       // Steam shows its own confirmation dialog.
       const result = await openSteamUrl(`steam://uninstall/${game.appid}`);
+      if (result.success) followRemoval(game, { store: 'steam', label: 'Steam', ref: String(game.appid) });
       return { ...result, via: 'Steam' };
     }
 

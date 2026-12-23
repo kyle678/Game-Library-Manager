@@ -251,7 +251,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.api.onLibraryChanged(applyLibraryState);
   window.api.onStoresChanged(rescanForStores);
   window.api.onStoreInstalls(showStoreInstalls);
-  window.api.onStoreInstalled(({ name, label }) => showNotification(name ? `${name} is installed` : `${label} finished installing`, 'success'));
+  window.api.onStoreInstalled(({ name, label, removed }) => showNotification(removed ? `${name} was uninstalled` : name ? `${name} is installed` : `${label} finished installing`, 'success'));
   window.api.storeInstalls().then(showStoreInstalls).catch(err => console.error('Store installs error:', err));
 
   window.api.onGameSize(({ id, size }) => {
@@ -2219,7 +2219,7 @@ function renderUninstalledGameDetail(game) {
   const lastSeen = game.lastSeen ? new Date(game.lastSeen).toLocaleDateString() : null;
   const note = offline
     ? `Its library folder can't be reached right now: ${game.library}. Connect the drive and rescan, and it's back.`
-    : elsewhere ? `It's installed in ${game.path}, which isn't one of your library folders. Add the folder it's in under Settings → Library & Data to play it from here.`
+    : elsewhere ? `It's installed in ${game.path}, which isn't in one of your library folders. ${game.folderToAdd ? `Add ${game.folderToAdd} to play it from here. Everything in that folder will show as a game.` : 'Add the folder it\'s in under Settings → Library & Data to play it from here.'}`
     : isOwnedOnly(game) ? 'You own this game. The store\'s own app installs it, and it shows here once that has finished. To play it from here, its folder must be one of your library folders.'
     : `It wasn't found in ${game.libraryLabel || game.library} at the last scan${lastSeen ? ` (last seen installed on ${lastSeen})` : ''}. Install it again to the same folder and it becomes installed again, with its play time and settings.`;
 
@@ -2235,6 +2235,7 @@ function renderUninstalledGameDetail(game) {
     <div class="game-detail-body">
       <div class="game-detail-actions">
         ${installChoices(game).map((c, i) => `<button class="action-btn ${i === 0 ? 'launch' : 'secondary'}" data-action="store-install" data-store="${escapeHtml(c.id)}" title="Opens ${escapeHtml(c.name)}'s own app to install this game">⤓ Install via ${escapeHtml(c.name)}</button>`).join('')}
+        ${elsewhere && game.folderToAdd ? `<button class="action-btn launch" data-action="add-game-folder" title="${escapeHtml(game.folderToAdd)}">+ Add its folder to the library</button>` : ''}
         <button class="action-btn secondary" data-action="favorite">${favoriteLabel(game)}</button>
         <button class="action-btn secondary icon-only" data-action="more" title="More actions" aria-label="More actions">⋯</button>
       </div>
@@ -2304,6 +2305,19 @@ function showStoreInstalls(list) {
     }
     const panel = modalGameId === id && modalContent.querySelector('#modalInstall');
     if (panel) panel.innerHTML = html;
+  }
+}
+
+/** Make the folder a store installed this game in a library folder, and scan it. */
+async function addGameFolder(game) {
+  try {
+    const result = await window.api.addGameFolder(game.id);
+    if (!result.success) { showNotification(result.error, 'error'); return; }
+    showNotification(`Added ${result.folder}`, 'success');
+    rescanForStores();
+  } catch (err) {
+    console.error('Add folder error:', err);
+    showNotification('Could not add the folder', 'error');
   }
 }
 
@@ -2443,6 +2457,9 @@ function handleModalAction(e) {
       break;
     case 'store-install':
       storeInstall(game, target.dataset.store);
+      break;
+    case 'add-game-folder':
+      addGameFolder(game);
       break;
     case 'forget-game':
       forgetGame(game);
@@ -2600,7 +2617,7 @@ async function runUninstaller(game) {
     }
     closeModal();
     showNotification(result.via
-      ? `Opened ${result.via} to uninstall it — rescan once it finishes`
+      ? `Opened ${result.via} to uninstall it`
       : 'Uninstaller started — rescan once it finishes', 'info');
   } catch (err) {
     console.error('Uninstaller error:', err);

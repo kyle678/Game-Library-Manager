@@ -75,6 +75,20 @@ function ownedGame(id, item, stores) {
  * @returns {{ owned: object[], moves: { from: string[], to: string }[] }} the extra library
  *   entries, and for each library game the ids it may have had while it was only owned
  */
+/**
+ * The folder to add to the library so a game installed in `dir` shows as installed: the one
+ * it's in, or null when that holds much more than games (every subfolder counts as a game).
+ */
+function libraryFolderFor(dir, env = process.env) {
+  if (typeof dir !== 'string' || !path.win32.isAbsolute(dir)) return null;
+  const parent = path.win32.dirname(path.win32.resolve(dir));
+  if (parent === path.win32.parse(parent).root) return null;
+  const home = env.USERPROFILE;
+  const broad = [env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432, env.ProgramData, env.SystemRoot, env.APPDATA, env.LOCALAPPDATA,
+    home, ...(home ? ['Desktop', 'Documents', 'Downloads'].map(n => path.win32.join(home, n)) : [])];
+  return broad.some(b => b && path.win32.resolve(b).toLowerCase() === parent.toLowerCase()) ? null : parent;
+}
+
 function mergeOwned(installed, missing, stores) {
   const library = [...installed, ...missing];
   for (const game of library) game.stores = [];
@@ -175,4 +189,4 @@ function moveSavedData(store, moves) {
   return done;
 }
 
-module.exports = { mergeOwned, moveSavedData, nameKey, isOwnedId, OWNED_PREFIX };
+module.exports = { libraryFolderFor, mergeOwned, moveSavedData, nameKey, isOwnedId, OWNED_PREFIX };
