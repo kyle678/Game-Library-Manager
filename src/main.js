@@ -215,6 +215,8 @@ function createWindow({ minimized = false, hidden = false } = {}) {
   // Windows is signing out or shutting down: don't hold it up in the tray.
   mainWindow.on('session-end', () => { quitting = true; });
 
+  mainWindow.on('focus', () => refreshStoreUpdates().catch(err => console.error('Store updates error:', err)));
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -312,6 +314,7 @@ async function addOwnedGames(games, missing) {
   // Installed, but not in a library folder: the folder that would put that right.
   for (const game of owned) if (game.missingReason === 'not-scanned') game.folderToAdd = libraryFolderFor(game.path);
   missing.push(...owned);
+  await readStoreUpdates([...games, ...missing]);
 
   const moved = moveSavedData(store, moves);
   if (moved.length > 0) {
@@ -1084,26 +1087,28 @@ const storeInstalls = new StoreInstalls({
   progress: async (storeId, ref, since) => (extensions ? extensions.storeProgress(storeId, ref, since) : null),
   asks: async (storeId, ref) => (extensions ? extensions.storeAsks(storeId, ref) : false),
   onChange: list => sendToRenderer('store-installs', list),
-  onInstalled: ({ id, label }) => {
-    const game = missingById.get(id);
-    sendToRenderer('store-installed', { name: game ? game.name : '', label });
+  onInstalled: ({ id, label, update }) => {
+    const game = getKnownGame(id);
+    sendToRenderer('store-installed', { name: game ? game.name : '', label, updated: update });
     sendToRenderer('stores-changed'); // scan again: it's in its folder now
   },
 });
 
-/** Opens a store's own app at a game: action 'install' or 'uninstall'. */
+/** Opens a store's own app at a game: action 'install', 'update' or 'uninstall'. */
 async function openStore(entry, action, game) {
   const url = extensions && entry ? extensions.storeUrl(entry.store, action, entry.ref) : null;
   if (!url) return { success: false, error: 'That store isn\'t available. Check Settings → Extensions.' };
   try {
-    const windows = await extensions.storeWindow(entry.store).catch(() => null);
+    let windows = await extensions.storeWindow(entry.store).catch(() => null);
+    // The Update button is in the store's main window, also in a store with small ones.
+    if (windows && action === 'update') windows = { ...windows, dialogs: false, closes: windows.closes || windows.dialogs };
     // A store with small windows of its own shows one for uninstalling too.
-    const follow = windows && (action === 'install' || windows.dialogs || windows.closes);
+    const follow = windows && (action !== 'uninstall' || windows.dialogs || windows.closes);
     await storeInstalls.before(follow ? windows : null);
     await shell.openExternal(url);
     if (action === 'uninstall') followRemoval(game, entry);
-    if (action === 'install') {
-      storeInstalls.track({ id: game.id, store: entry.store, label: entry.label, ref: entry.ref, closeWhen: !windows ? null : windows.dialogs ? 'accepted' : windows.closes ? 'downloading' : null });
+    if (action !== 'uninstall') {
+      storeInstalls.track({ update: action === 'update', id: game.id, store: entry.store, label: entry.label, ref: entry.ref, closeWhen: !windows ? null : windows.dialogs ? 'accepted' : windows.closes ? 'downloading' : null });
     }
     return { success: true, via: entry.label };
   } catch (err) {
@@ -1122,6 +1127,29 @@ function followRemoval(game, entry) {
     sendToRenderer('store-installed', { name: game.name, label: entry.label, removed: true });
     sendToRenderer('stores-changed');
   });
+}
+
+const UPDATES_EVERY_MS = 60 * 1000;
+let updatesReadAt = 0;
+
+/** Marks the installed store copies that have an update waiting (stores[].update). Returns [{ id, store }]. */
+async function readStoreUpdates(games) {
+  updatesReadAt = Date.now();
+  const updates = extensions ? await extensions.storeUpdates() : new Map();
+  const list = [];
+  for (const game of games) {
+    for (const s of game.stores || []) {
+      s.update = Boolean(s.installed && updates.has(s.store) && updates.get(s.store).has(s.ref));
+      if (s.update) list.push({ id: game.id, store: s.store });
+    }
+  }
+  return list;
+}
+
+/** Stores find updates at any time: look again when the user comes back to the window. */
+async function refreshStoreUpdates() {
+  if (Date.now() - updatesReadAt < UPDATES_EVERY_MS) return;
+  sendToRenderer('store-updates', await readStoreUpdates([...gamesById.values(), ...missingById.values()]));
 }
 
 async function openSteamUrl(url) {
@@ -1561,6 +1589,13 @@ function registerIPCHandlers() {
     const entry = game && (game.stores || []).find(s => s.store === storeId && !s.installed);
     if (!entry) return { success: false, error: 'That game can\'t be installed from there. Try rescanning.' };
     return openStore(entry, 'install', game);
+  });
+  // The store's own app, at an installed game that has an update.
+  ipcMain.handle('store-update', async (event, gameId, storeId) => {
+    const game = typeof gameId === 'string' ? getKnownGame(gameId) : null;
+    const entry = game && (game.stores || []).find(s => s.store === storeId && s.installed);
+    if (!entry) return { success: false, error: 'That game can\'t be updated from there. Try rescanning.' };
+    return openStore(entry, 'update', game);
   });
   ipcMain.handle('store-installs', () => storeInstalls.list());
 

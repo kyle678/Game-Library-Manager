@@ -894,10 +894,10 @@ class ExtensionHost {
         /**
          * Add a game store, so games owned there show in the library even when they
          * aren't installed: { id, label, games(), installUrl(ref), uninstallUrl?(ref),
-         * image?(ref, kind), progress?(ref, since),
+         * updateUrl?(ref), updates?(), image?(ref, kind), progress?(ref, since),
          * asks?(ref), window? }. games() is asked at every scan and resolves to
          * [{ ref, name, genres?, access?, installed?, installDir? }]; the URLs open the
-         * store's own app; image() resolves to an image file's path, or null; progress()
+         * store's own app; updates() resolves to the refs of installed games with an update waiting; image() resolves to an image file's path, or null; progress()
          * says how an install begun since then is doing, as { state, done?, total? } or null;
          * window is { process, title, dialogs?, closes? }, the store's window (see README).
          * Removed when the extension is turned off. Returns an unregister function.
@@ -1018,10 +1018,30 @@ class ExtensionHost {
     }));
   }
 
-  /** The address that opens the store's own app at installing ('install') or uninstalling a game, or null. */
+  /** Installed games with an update waiting: Map of store id -> refs. A store that fails has none. */
+  async storeUpdates() {
+    const stores = [...this.active.values()].flatMap(r => [...r.stores.values()]).filter(s => typeof s.updates === 'function' && typeof s.updateUrl === 'function');
+    return new Map(await Promise.all(stores.map(async (store) => {
+      let timer;
+      try {
+        const refs = await Promise.race([
+          Promise.resolve().then(() => store.updates()),
+          new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('Reading the updates took too long')), STORE_LIST_TIMEOUT_MS); }),
+        ]);
+        return [store.id, new Set(Array.isArray(refs) ? refs.map(String) : [])];
+      } catch (err) {
+        console.error(`Store ${store.id}: updates failed:`, err);
+        return [store.id, new Set()];
+      } finally {
+        clearTimeout(timer);
+      }
+    })));
+  }
+
+  /** The address that opens the store's own app at installing ('install'), updating or uninstalling a game, or null. */
   storeUrl(storeId, action, ref) {
     const store = this._store(storeId);
-    const make = store && (action === 'uninstall' ? store.uninstallUrl : store.installUrl);
+    const make = store && { install: store.installUrl, update: store.updateUrl, uninstall: store.uninstallUrl }[action];
     const url = typeof make === 'function' ? make.call(store, ref) : null;
     // Only links that belong to a store's app: never a web page, a file or a script.
     return typeof url === 'string' && /^(?!https?:|file:|javascript:|data:)[a-z][a-z0-9+.-]{2,}:\/\//i.test(url) ? url : null;

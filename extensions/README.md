@@ -371,8 +371,9 @@ unregister function, and the store is removed when the extension is turned off.
 | `id`, `label` | `'steam'`, `'Steam'`: a short id, and the name shown on games (at most 24 characters). |
 | `games()` | Asked at every scan, for at most 15 seconds. Resolves to `[{ ref, name, genres?, access?, installed?, installDir? }]`. `ref` is the store's own id for the game, as text (for `'steam'` it's the app id). `access` is `'own'` (default), `'family'` (borrowed) or `'none'` (installed, but the user has no license any more). Include installed games, with their folder in `installDir`: that's how they're matched with the scan. Throw an error with a plain message when the list can't be read; the user sees it. |
 | `installUrl(ref)`, `uninstallUrl?(ref)` | A link that opens the store's own app at installing or uninstalling the game. Web and file links are refused. |
+| `updates?()`, `updateUrl?(ref)` | *1.6.95.* `updates()` resolves to the `ref`s of installed games with an update waiting; `updateUrl` is a link that opens the store's own app where the user can start it. Both are needed. `updates()` is asked at every scan, and at most once a minute when the user comes back to the window, so it should be quick. These games are marked, and have `update: true` in `stores`. |
 | `image?(ref, kind)` | Resolves to the path of an image file on this PC for `'cover'` or `'hero'`, or `null`. Asked only for games that aren't installed. |
-| `progress?(ref, since)` | Asked every second after the user starts an install from the app at `since` (ms). Resolves to `{ state, done?, total? }`, or `null` when nothing is known yet: `state` is `'asking'` (the store wants an answer, to an agreement say), `'queued'`, `'downloading'`, `'paused'`, `'finishing'`, `'installed'` or `'cancelled'`, the sizes are bytes. Shown on the game; `'installed'` makes the app scan again. |
+| `progress?(ref, since)` | Asked every second after the user starts an install (or opens an update) from the app at `since` (ms). Resolves to `{ state, done?, total? }`, or `null` when nothing is known yet: `state` is `'asking'` (the store wants an answer, to an agreement say), `'queued'`, `'downloading'`, `'paused'`, `'finishing'`, `'installed'` or `'cancelled'`, the sizes are bytes. Shown on the game; `'installed'` makes the app scan again. |
 | `asks?(ref)` | Whether the store may ask something more after its small window, before it installs this game. |
 | `window?` | `{ process, title, dialogs?, closes? }`, or a function that resolves to it: the program name (without `.exe`) and exact title of the store's main window. The app places the store's window over its own during an install. `dialogs: true`: the store asks in a small window of its own, and its main window stays behind, comes to the front when the store is `'asking'`, and is closed once the install is accepted or the user stops. `closes: true`: the main window is closed once the download starts. Only say so if closing it leaves the store running. Windows that were open before are never touched. |
 
@@ -381,7 +382,7 @@ unregister function, and the store is removed when the extension is turned off.
 The app puts the lists together with the scan (`src/owned-games.js`): the same app id or
 folder is the same game, then the same name without case, accents, spaces, punctuation and
 trademark signs. Every game has `stores` (`[{ store, label, ref, access, installed,
-installDir, canUninstall }]`, usually empty), and one owned in several stores is listed
+installDir, canUninstall, update }]`, usually empty), and one owned in several stores is listed
 once. These entries aren't saved. When the user installs an owned game its id changes to
 its folder; the app moves its favorite, hidden mark, collections, name, genres and cover
 along, and emits `'game-moved'` so your extension can do the same.
@@ -2219,6 +2220,12 @@ it is, an estimate).
 - **Epic** (`epic-files.js`): the rewritten Epic Games Launcher (late 2026) keeps its
   library, catalog and installations in `%LOCALAPPDATA%\com.epicgames.eglv2`. The older
   launcher's files aren't read. The launcher's sign-in files are never opened.
+- **Updates**: Steam's manifest of a game says when it needs one (`StateFlags` has 2 and 4);
+  Epic's launcher only logs what its checks find, so Epic updates show after the launcher has
+  run and checked, and only those its last three logs tell of. Neither store has a link that
+  starts an update, so the app opens the game's page in the store, where the user presses
+  Update, and follows the download from there. An Epic `apps/` link without an action starts
+  the game.
 - Neither format is documented. What doesn't fit gives an error in the extension's
   settings, never a guessed list. The settings also say what was left out and why.
 

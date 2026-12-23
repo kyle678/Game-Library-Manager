@@ -217,6 +217,11 @@ async function libraryDirs(steamDir) {
   return dirs;
 }
 
+/** Installed (4), with an update to get (2), and not being uninstalled (2048). Steam may wait days with it. */
+function needsUpdate(app) {
+  return (Number(app.stateflags) & (2 | 4 | 2048)) === (2 | 4);
+}
+
 /**
  * What the manifest Steam keeps of an app says of its download: { state, total } (bytes to
  * download), or null when Steam has no manifest of it. How far it is isn't kept up to date there.
@@ -226,6 +231,7 @@ function downloadOf(manifestText) {
   if (!app || !app.appid) return null;
   const flags = Number(app.stateflags) || 0;
   if (flags === 4) return { state: 'installed' };
+  if (needsUpdate(app)) return { state: 'outdated' }; // also while the update downloads: the log tells
   const total = Number(app.bytestodownload) || 0;
   if (flags & 0x200) return { state: 'paused', total }; // 512: update paused
   if (total === 0) return { state: 'queued' };
@@ -241,20 +247,34 @@ async function downloadProgress(steamDir, appId) {
   return null;
 }
 
-/** Installed apps: Map of app id -> { dir, name }. */
-async function installedApps(steamDir) {
-  const apps = new Map();
+/** What Steam's manifests say of every app on this PC: [{ app, steamapps }]. */
+async function readManifests(steamDir) {
+  const manifests = [];
   for (const dir of await libraryDirs(steamDir)) {
     const steamapps = path.join(dir, 'steamapps');
     for (const file of await fsp.readdir(steamapps).catch(() => [])) {
       if (!/^appmanifest_\d+\.acf$/i.test(file)) continue;
       const app = parseVdf(await fsp.readFile(path.join(steamapps, file), 'utf8').catch(() => '')).appstate;
-      // StateFlags 4: fully installed. Anything else is still downloading or being removed.
-      if (!app || !app.installdir || !(Number(app.stateflags) & 4)) continue;
-      apps.set(Number(app.appid), { dir: path.join(steamapps, 'common', app.installdir), name: app.name || '' });
+      if (app) manifests.push({ app, steamapps });
     }
   }
+  return manifests;
+}
+
+/** Installed apps: Map of app id -> { dir, name }. */
+async function installedApps(steamDir) {
+  const apps = new Map();
+  for (const { app, steamapps } of await readManifests(steamDir)) {
+    // StateFlags 4: fully installed. Anything else is still downloading or being removed.
+    if (!app.installdir || !(Number(app.stateflags) & 4)) continue;
+    apps.set(Number(app.appid), { dir: path.join(steamapps, 'common', app.installdir), name: app.name || '' });
+  }
   return apps;
+}
+
+/** The ids of installed apps with an update waiting. */
+async function waitingUpdates(steamDir) {
+  return (await readManifests(steamDir)).filter(({ app }) => app.appid && needsUpdate(app)).map(({ app }) => String(app.appid));
 }
 
 async function readCache(file, what) {
@@ -300,4 +320,4 @@ async function readSteam(steamDir) {
   return { steamDir: dir, accountId, licenses, packages, apps, installed: await installedApps(dir) };
 }
 
-module.exports = { SteamFilesError, DEAD_LICENSE, parseVdf, parsePackages, parseLicenses, protobufFields, UniformRandomStream, installedApps, downloadOf, downloadProgress, currentAccount, readSteam };
+module.exports = { SteamFilesError, DEAD_LICENSE, parseVdf, parsePackages, parseLicenses, protobufFields, UniformRandomStream, installedApps, waitingUpdates, downloadOf, downloadProgress, currentAccount, readSteam };

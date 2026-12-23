@@ -111,7 +111,7 @@ settings. Bundled extensions:
 | Cover Art (SteamGridDB) | Finds covers for games that have none. |
 | Discord Rich Presence | Shows what you're playing on your Discord profile. |
 | Disk Cleanup Helper | Lists big games you haven't played in a while. Never deletes anything. |
-| Epic Library | Shows the Epic games you own that aren't installed, and installs or uninstalls them through the Epic Games Launcher. |
+| Epic Library | Shows the Epic games you own that aren't installed, and installs or uninstalls them through the Epic Games Launcher. Marks installed games that have an update, and opens them there to update. |
 | Game Notes | Notes per game, saved as you type. |
 | Game Streaming | Stream games from another PC running this app, with keyboard, mouse and controller, and per-game Stream Settings you can change before you play. |
 | Mod Manager | Add mods from a folder, files or a .zip and turn them on and off; replaced files are backed up. |
@@ -121,7 +121,7 @@ settings. Bundled extensions:
 | Phone Streaming | Play your games on your phone's browser on your home network, with the same per-game Stream Settings. |
 | Play Time Stats | Totals, most played games and hours per week. |
 | Remote Desktop | See and use another paired PC's whole desktop. |
-| Steam Library | Shows the Steam games you own that aren't installed, and installs or uninstalls them through Steam. Your Steam family's games are kept apart. |
+| Steam Library | Shows the Steam games you own that aren't installed, and installs or uninstalls them through Steam. Marks installed games that have an update, and opens them there to update. Your Steam family's games are kept apart. |
 
 Extensions are trusted local code with full access to your PC: only install
 ones you wrote or trust. **Install from folder…** in Settings → Extensions adds

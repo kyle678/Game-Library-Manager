@@ -1,8 +1,8 @@
 {
   "id": "epic-library",
   "name": "Epic Library",
-  "version": "1.0.0",
-  "description": "Shows the games you own in the Epic Games Store that aren't installed, and installs or uninstalls them through the Epic Games Launcher. Reads the launcher's own files on this PC, so there's no sign-in.",
+  "version": "1.1.0",
+  "description": "Shows the games you own in the Epic Games Store that aren't installed, and installs, updates or uninstalls them through the Epic Games Launcher. Reads the launcher's own files on this PC, so there's no sign-in.",
   "apiVersion": 1,
   "main": "main.js",
   "renderer": "renderer.js",

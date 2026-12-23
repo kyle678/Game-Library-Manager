@@ -2540,7 +2540,10 @@ body {
   color: var(--text-secondary);
 }
 
-/* A game being installed by its store's app */
+.update-actions { display: contents; }
+.update-actions .action-btn { grid-column: 1 / -1; }
+
+/* A game being installed or updated by its store's app */
 .install-progress {
   margin-bottom: 6px;
   font-size: 12px;

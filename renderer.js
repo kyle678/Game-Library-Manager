@@ -251,7 +251,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.api.onLibraryChanged(applyLibraryState);
   window.api.onStoresChanged(rescanForStores);
   window.api.onStoreInstalls(showStoreInstalls);
-  window.api.onStoreInstalled(({ name, label, removed }) => showNotification(removed ? `${name} was uninstalled` : name ? `${name} is installed` : `${label} finished installing`, 'success'));
+  window.api.onStoreUpdates(showStoreUpdates);
+  window.api.onStoreInstalled(({ name, label, removed, updated }) => showNotification(removed ? `${name} was uninstalled` : updated && name ? `${name} is up to date` : name ? `${name} is installed` : `${label} finished installing`, 'success'));
   window.api.storeInstalls().then(showStoreInstalls).catch(err => console.error('Store installs error:', err));
 
   window.api.onGameSize(({ id, size }) => {
@@ -979,6 +980,7 @@ function refreshOpenGame(before) {
   if (!now) closeModal();
   // Left alone when nothing changed, so an edit under way in the panel isn't lost.
   else if (now.id !== before.id || isInstalled(now) !== isInstalled(before) || now.missingReason !== before.missingReason) openGameDetail(now);
+  else renderModalUpdate(now);
 }
 
 /**
@@ -1194,6 +1196,15 @@ tileBadges.add({
         ? `Installed in a folder that isn't in Settings → Library & Data (${game.path})`
         : isOwnedOnly(game) ? 'You own it; it isn\'t installed on this PC.' : 'Not installed any more. Its play time and settings are kept.',
   }),
+});
+
+tileBadges.add({
+  id: 'update',
+  owner: 'app',
+  render(game) {
+    const names = updateChoices(game).map(c => c.name);
+    return names.length === 0 ? '' : { text: 'Update available', tone: 'warning', title: `${names.join(' and ')} has an update for this game.` };
+  },
 });
 
 // Which store a game that isn't installed is in, and on any game whether it's borrowed.
@@ -2150,10 +2161,13 @@ function renderGameDetail(game) {
       <div class="game-detail-actions">
         ${canLaunch ? `<button class="action-btn launch" data-action="launch"${launchTitle ? ` title="${escapeHtml(launchTitle)}"` : ''}>▶ ${launchLabel}</button>` : ''}
         ${(() => { const extra = extensionLaunchActionsHTML(game); return `<div class="ext-launch-actions" id="modalLaunchActions"${extra ? '' : ' hidden'}>${extra}</div>`; })()}
+        <div class="update-actions" id="modalUpdate">${updateActionsHTML(game)}</div>
         <button class="action-btn secondary" data-action="favorite">${favoriteLabel(game)}</button>
         <button class="action-btn secondary" data-action="open-folder">↗ Open Folder</button>
         <button class="action-btn secondary icon-only" data-action="more" title="More actions" aria-label="More actions">⋯</button>
       </div>
+
+      <div id="modalInstall">${installProgressHTML(game.id)}</div>
 
       ${statsHTML([
         [game.folderSize ? formatSize(game.folderSize) : '—', 'Size', 'game-detail-size'],
@@ -2200,6 +2214,37 @@ function installChoices(game) {
   return choices;
 }
 
+/** The stores that have an update waiting for this game: [{ id, name }]. */
+function updateChoices(game) {
+  return (game.stores || []).filter(s => s.installed && s.update).map(s => ({ id: s.store, name: s.label }));
+}
+
+function updateActionsHTML(game) {
+  return updateChoices(game).map(c => `<button class="action-btn secondary" data-action="store-update" data-store="${escapeHtml(c.id)}" title="Opens this game in ${escapeHtml(c.name)}: press Update there">⤓ Update in ${escapeHtml(c.name)}</button>`).join('');
+}
+
+function renderModalUpdate(game) {
+  const box = modalGameId === game.id && modalContent.querySelector('#modalUpdate');
+  if (box) box.innerHTML = updateActionsHTML(game);
+}
+
+/** The app looked again which games have an update waiting: [{ id, store }]. */
+function showStoreUpdates(list) {
+  const waiting = new Set(list.map(u => `${u.store}\n${u.id}`));
+  let changed = false;
+  for (const game of allGames) {
+    let own = false;
+    for (const s of game.stores || []) {
+      const update = waiting.has(`${s.store}\n${game.id}`);
+      if (Boolean(s.update) !== update) own = true;
+      s.update = update;
+    }
+    if (own) renderModalUpdate(game);
+    changed = changed || own;
+  }
+  if (changed) renderGames();
+}
+
 /** Can a store's app uninstall this game though it isn't in a scanned folder? */
 function uninstallableElsewhere(game) {
   return game.missingReason === 'not-scanned' && game.stores.some(s => s.installed && s.canUninstall);
@@ -2236,6 +2281,7 @@ function renderUninstalledGameDetail(game) {
       <div class="game-detail-actions">
         ${installChoices(game).map((c, i) => `<button class="action-btn ${i === 0 ? 'launch' : 'secondary'}" data-action="store-install" data-store="${escapeHtml(c.id)}" title="Opens ${escapeHtml(c.name)}'s own app to install this game">⤓ Install via ${escapeHtml(c.name)}</button>`).join('')}
         ${elsewhere && game.folderToAdd ? `<button class="action-btn launch" data-action="add-game-folder" title="${escapeHtml(game.folderToAdd)}">+ Add its folder to the library</button>` : ''}
+        <div class="update-actions" id="modalUpdate">${updateActionsHTML(game)}</div>
         <button class="action-btn secondary" data-action="favorite">${favoriteLabel(game)}</button>
         <button class="action-btn secondary icon-only" data-action="more" title="More actions" aria-label="More actions">⋯</button>
       </div>
@@ -2273,7 +2319,7 @@ function installProgressHTML(gameId) {
   if (!install) return '';
   const known = install.total !== null && install.done !== null;
   const percent = known ? Math.floor(install.done / install.total * 100) : null;
-  const what = { asking: `${install.label} needs your answer`, queued: `Waiting in ${install.label}`, downloading: 'Downloading', paused: 'Paused', finishing: 'Finishing', installed: 'Installed' }[install.state];
+  const what = { asking: `${install.label} needs your answer`, queued: `Waiting in ${install.label}`, downloading: 'Downloading', paused: 'Paused', finishing: 'Finishing', installed: install.update ? 'Updated' : 'Installed' }[install.state];
   const amount = known && install.state !== 'finishing' ? ` ${percent}%` : '';
   let numbers = '';
   if (install.total !== null && (install.state === 'downloading' || install.state === 'paused')) {
@@ -2332,6 +2378,20 @@ async function storeInstall(game, storeId) {
     else showNotification(`Opened ${choice.name} to install ${displayName(game)}`, 'info');
   } catch (err) {
     console.error('Store install error:', err);
+    showNotification(`Could not open ${choice.name}`, 'error');
+  }
+}
+
+/** Open a store's own app at an installed game that has an update; the user starts it there. */
+async function storeUpdate(game, storeId) {
+  const choice = updateChoices(game).find(c => c.id === storeId);
+  if (!choice) return;
+  try {
+    const result = await window.api.storeUpdate(game.id, storeId);
+    if (!result.success) showNotification(result.error || `Could not open ${choice.name}`, 'error');
+    else showNotification(`Opened ${displayName(game)} in ${choice.name}: press Update there`, 'info');
+  } catch (err) {
+    console.error('Store update error:', err);
     showNotification(`Could not open ${choice.name}`, 'error');
   }
 }
@@ -2457,6 +2517,9 @@ function handleModalAction(e) {
       break;
     case 'store-install':
       storeInstall(game, target.dataset.store);
+      break;
+    case 'store-update':
+      storeUpdate(game, target.dataset.store);
       break;
     case 'add-game-folder':
       addGameFolder(game);
@@ -3340,6 +3403,15 @@ for (const item of [
     when: game => installChoices(game).length > 0,
     // Owned in several stores: the game's window has a button for each.
     onClick: game => (installChoices(game).length === 1 ? storeInstall(game, installChoices(game)[0].id) : openGameDetail(game)),
+  },
+  {
+    id: 'store-update',
+    label: (game) => {
+      const choices = updateChoices(game);
+      return choices.length === 1 ? `Update in ${choices[0].name}` : 'Update…';
+    },
+    when: game => updateChoices(game).length > 0,
+    onClick: game => (updateChoices(game).length === 1 ? storeUpdate(game, updateChoices(game)[0].id) : openGameDetail(game)),
   },
   { id: 'details', label: 'Show details', onClick: game => openGameDetail(game) },
   {

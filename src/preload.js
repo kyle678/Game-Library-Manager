@@ -42,7 +42,14 @@ contextBridge.exposeInMainWorld('api', {
   runUninstaller: (gameId) => ipcRenderer.invoke('run-uninstaller', gameId),
   steamInstall: (gameId) => ipcRenderer.invoke('steam-install', gameId),
   storeInstall: (gameId, storeId) => ipcRenderer.invoke('store-install', gameId, storeId),
-  // Installs under way in the stores' own apps: [{ id, store, label, state, done, total, speed }].
+  storeUpdate: (gameId, storeId) => ipcRenderer.invoke('store-update', gameId, storeId),
+  // Which installed games have an update waiting: [{ id, store }], when that was read again.
+  onStoreUpdates: (callback) => {
+    const listener = (event, list) => callback(list);
+    ipcRenderer.on('store-updates', listener);
+    return () => ipcRenderer.removeListener('store-updates', listener);
+  },
+  // Installs and updates (update: true) under way in the stores' own apps: [{ id, store, label, state, done, total, speed }].
   storeInstalls: () => ipcRenderer.invoke('store-installs'),
   onStoreInstalls: (callback) => {
     const listener = (event, list) => callback(list);

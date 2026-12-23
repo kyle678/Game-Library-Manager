@@ -19,8 +19,12 @@ function parseLine(line, started = () => false) {
   if (text.startsWith('starting commit')) return entry({ state: 'finishing' });
   const state = /^state changed : (.*)$/.exec(text);
   // A download that isn't running is waiting its turn, or paused (by the user, or for another one).
-  if (state && !/Fully Installed|Update Running/.test(state[1])) return entry({ state: started(ref) ? 'paused' : 'queued' });
-  return null;
+  if (!state || /Update Running/.test(state[1])) return null;
+  if (/Fully Installed/.test(state[1])) {
+    // An installed game: only an update that was begun counts, not one that waits for its time.
+    if (!/Update Required/.test(state[1]) || !(started(ref) || /Update Queued/.test(state[1]))) return null;
+  }
+  return entry({ state: started(ref) ? 'paused' : 'queued' });
 }
 
 class SteamDownloads {
@@ -44,6 +48,7 @@ class SteamDownloads {
     const logged = this.downloads.progress(ref, from);
     if (!manifest) return await this._asking(steamDir, ref, from) ? { state: 'asking' } : null;
     if (manifest.state === 'installed') return manifest;
+    if (manifest.state === 'outdated') return logged; // null: the update hasn't been begun
     return logged || { state: manifest.state, total: manifest.total };
   }
 

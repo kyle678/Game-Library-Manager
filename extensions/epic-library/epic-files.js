@@ -52,8 +52,8 @@ async function readLibrary(dir) {
   return library.items;
 }
 
-/** Installed copies: Map of artifact id -> folder. The log's last line about an installation counts. */
-function parseInstallations(text) {
+/** Installed copies, from the log's last line about each installation. */
+function currentInstallations(text) {
   const byId = new Map();
   for (const line of text.split('\n')) {
     let entry;
@@ -64,11 +64,41 @@ function parseInstallations(text) {
     }
     if (entry && entry.installationId) byId.set(entry.installationId, entry);
   }
-  const installed = new Map();
-  for (const e of byId.values()) {
-    if (!e.deleted && e.complete === true && !e.parentInstallationId && e.artifactId && typeof e.dir === 'string') installed.set(e.artifactId, path.resolve(e.dir));
+  return [...byId.values()].filter(e => !e.deleted && !e.parentInstallationId && e.artifactId && typeof e.dir === 'string');
+}
+
+/** Installed copies: Map of artifact id -> folder. */
+function parseInstallations(text) {
+  return new Map(currentInstallations(text).filter(e => e.complete === true).map(e => [e.artifactId, path.resolve(e.dir)]));
+}
+
+/**
+ * Games with an update waiting, by ref. The launcher keeps no list of them, but it logs what
+ * each of its checks finds (every hour or so while it runs): the last one counts, unless the
+ * game has another version by now than the check saw.
+ * @param {string[]} logs the launcher's logs, oldest first
+ */
+function parseUpdates(logs, installationsText) {
+  const found = new Map(); // ref -> the installed version the update is for, or null when up to date
+  for (const log of logs) {
+    for (const line of log.split('\n')) {
+      const check = /\bcategory=Download\.(UpdateAvailable|UpdateCheckUpToDate)\b/.exec(line);
+      const ref = check && /\bapp_id="?([\w.-]+:[\w.-]+:[\w.-]+)/.exec(line);
+      if (!ref) continue;
+      const version = /\binstalled_version=(?:Some\()?(?:"([^"]*)"|([^\s)]+))/.exec(line);
+      found.set(ref[1], check[1] === 'UpdateAvailable' ? { version: version ? version[1] || version[2] : null } : null);
+    }
   }
-  return installed;
+  const versions = new Map(currentInstallations(installationsText).map(e => [`${e.namespace}:${e.itemId}:${e.artifactId}`, e.version]));
+  return [...found].filter(([ref, update]) => update && versions.has(ref) && (!update.version || !versions.get(ref) || update.version === versions.get(ref))).map(([ref]) => ref);
+}
+
+async function waitingUpdates(dir = launcherDir()) {
+  const logs = path.join(dir, 'logs');
+  // A new log each time the launcher starts; their names sort by date.
+  const names = (await fsp.readdir(logs).catch(() => [])).filter(n => /^EpicGamesLauncher_.*\.log$/i.test(n)).sort();
+  const read = file => fsp.readFile(file, 'utf8').catch(() => '');
+  return parseUpdates(await Promise.all(names.slice(-3).map(n => read(path.join(logs, n)))), await read(path.join(dir, 'installations.jsonl')));
 }
 
 /** { items, catalog: Map item id -> catalog item, installed }, or null when the launcher isn't there. */
@@ -137,4 +167,4 @@ function pictureUrl(details, kind) {
   return null;
 }
 
-module.exports = { EpicFilesError, readEpic, parseInstallations, ownedGames, pictureUrl };
+module.exports = { EpicFilesError, readEpic, parseInstallations, parseUpdates, waitingUpdates, ownedGames, pictureUrl };

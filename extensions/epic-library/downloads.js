@@ -11,7 +11,8 @@ const launcherDir = () => path.join(process.env.LOCALAPPDATA || '', 'com.epicgam
 
 const EVENTS = {
   'User.GameInstallRequested': f => (f.result === 'accepted' ? { state: 'queued', done: 0, total: null, size: null } : null),
-  'Download.Started': f => ({ state: 'downloading', total: Number(f.total_install_bytes) || null, size: Number(f.total_download_bytes) || null }),
+  // What an update writes isn't known: the size on disk may be the whole game's.
+  'Download.Started': f => ({ state: 'downloading', total: (!f.source || f.source === 'fresh_install') && Number(f.total_install_bytes) || null, size: Number(f.total_download_bytes) || null }),
   'Download.Paused': () => ({ state: 'paused' }),
   'Download.Resumed': () => ({ state: 'downloading' }),
   'Download.Ended': f => ({ state: f.result === 'completed' ? 'installed' : 'cancelled' }),

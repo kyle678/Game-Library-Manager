@@ -11,7 +11,7 @@
 // ===================================
 const fs = require('fs');
 const path = require('path');
-const { readSteam } = require('./steam-files');
+const { readSteam, waitingUpdates } = require('./steam-files');
 const { SteamDownloads } = require('./downloads');
 const { ownedGames, artworkUrls } = require('./owned');
 const { ImageStore } = require('../_stores/images');
@@ -87,6 +87,9 @@ function activate(context) {
   downloads = new SteamDownloads();
   ctx.stores.register({
     id: 'steam', label: 'Steam', games, image, installUrl: link('install'), uninstallUrl: link('uninstall'),
+    // Steam has no link that starts an update; this is the game's own page, with its Update button.
+    updateUrl: link('nav/games/details'),
+    updates: async () => (steam ? waitingUpdates(steam.steamDir) : []),
     progress: async (ref, since) => (steam ? downloads.progress(steam.steamDir, ref, since) : null),
     // The game has an agreement, which Steam shows in its big window after the small one.
     asks: ref => Boolean(steam && steam.apps.get(Number(ref)) && steam.apps.get(Number(ref)).eulas),

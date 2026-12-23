@@ -86,7 +86,7 @@ class StoreInstalls {
   }
 
   list() {
-    return [...this.installs.values()].filter(i => i.progress).map(i => ({ id: i.id, store: i.store, label: i.label, ...i.progress }));
+    return [...this.installs.values()].filter(i => i.progress).map(i => ({ id: i.id, store: i.store, label: i.label, ...(i.update ? { update: true } : {}), ...i.progress }));
   }
 
   /** Call right before opening the store's link. Never throws. */
@@ -120,9 +120,9 @@ class StoreInstalls {
     }
   }
 
-  /** Follow a game's download from now on. */
-  track({ id, store, label, ref, closeWhen = null }) {
-    this.current = { id, store, label, ref, since: Date.now(), closeWhen, progress: null, gone: 0, left: false, samples: [] };
+  /** Follow a game's download from now on: an install, or an update of an installed game. */
+  track({ id, store, label, ref, closeWhen = null, update = false }) {
+    this.current = { update, id, store, label, ref, since: Date.now(), closeWhen, progress: null, gone: 0, left: false, samples: [] };
     this.installs.set(`${store}:${ref}`, this.current);
     if (!this.timer) this.timer = setInterval(() => this.poll(), POLL_MS);
   }
