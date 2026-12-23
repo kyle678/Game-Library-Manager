@@ -218,6 +218,8 @@ static class GamePause
             Say("no guarded");
             return 0;
         }
+        // Its memory goes to Windows' cache and the page file, free for the next game. Coming back takes no longer.
+        foreach (Proc p in game) EmptyWorkingSet(p.Handle);
         Say("paused " + game.Count + " " + windows.Count);
 
         while (!asked.WaitOne(500))
@@ -371,6 +373,7 @@ static class GamePause
     [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr h, uint code);
+    [DllImport("psapi.dll")] static extern bool EmptyWorkingSet(IntPtr process);
     [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
     [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr h, out long created, out long exited, out long kernel, out long user);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, uint flags, StringBuilder name, ref int size);

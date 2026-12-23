@@ -22,6 +22,8 @@
  * emulators run as one process, and the exact path also covers a program that
  * restarts itself.
  *
+ * Time a game is paused (game-pause.js) doesn't count: setPaused() tells when.
+ *
  * Active sessions are checkpointed to the store on every poll, so if the app is
  * closed (or crashes) mid-game the session is resumed or finalized on next start.
  */
@@ -178,13 +180,18 @@ class PlaytimeTracker {
       this.sessions.set(gameId, {
         dir: s.dir, programs: normalizePrograms(s.programs), pids: normalizePids(s.pids), launch: cleanLaunch(s.launch),
         launchedAt: s.start, start: s.start, lastSeen: s.lastSeen || s.start, misses: MISSES_TO_END - 1,
+        pausedMs: s.pausedMs > 0 ? s.pausedMs : 0, pausedAt: null, // a pause never outlives the app
         resumed: true, // cleared the first time the game is seen running in this run
       });
     }
     if (this.sessions.size > 0) this._schedule(0);
   }
 
-  /** Stats for one game: { totalMs, sessions, lastPlayed, playingSince }. */
+  /**
+   * Stats for one game: { totalMs, sessions, lastPlayed, playingSince, pausedSince }.
+   * playingSince is moved up by the time it was paused, so now - playingSince is the time
+   * played (while paused: pausedSince - playingSince).
+   */
   stats(gameId) {
     const saved = this.store.get('playtime', {})[gameId] || { totalMs: 0, sessions: 0, lastPlayed: null };
     const active = this.sessions.get(gameId);
@@ -192,7 +199,8 @@ class PlaytimeTracker {
       totalMs: saved.totalMs || 0,
       sessions: saved.sessions || 0,
       lastPlayed: saved.lastPlayed || null,
-      playingSince: active && active.start ? active.start : null,
+      playingSince: active && active.start ? active.start + active.pausedMs : null,
+      pausedSince: active && active.start ? active.pausedAt : null,
     };
   }
 
@@ -209,7 +217,7 @@ class PlaytimeTracker {
     if (existing && existing.start) return; // already being played; keep that session
     this.sessions.set(game.id, {
       dir: normalizeDir(game.path), programs: normalizePrograms(programs), pids: normalizePids(pids), launch: cleanLaunch(launch),
-      launchedAt: Date.now(), start: null, lastSeen: null, misses: 0, resumed: false,
+      launchedAt: Date.now(), start: null, lastSeen: null, misses: 0, resumed: false, pausedMs: 0, pausedAt: null,
     });
     this._schedule(Math.min(5000, this.pollMs)); // first check soon so "Playing" shows quickly
   }
@@ -230,6 +238,35 @@ class PlaytimeTracker {
     return s ? [...s.programs] : [];
   }
 
+  /** The game was paused, or goes on: the time between doesn't count. */
+  setPaused(gameId, paused) {
+    const s = this.sessions.get(gameId);
+    if (!s || !s.start || Boolean(s.pausedAt) === paused) return;
+    const now = Date.now();
+    if (paused) {
+      s.pausedAt = now;
+    } else {
+      s.pausedMs += now - s.pausedAt;
+      s.pausedAt = null;
+    }
+    s.lastSeen = now; // it's there, and the time up to here has to be counted
+    this.checkpoint();
+    this.onUpdate({ id: gameId, ...this.stats(gameId) });
+  }
+
+  /** The game is known to have ended (it was closed while paused): no need to wait for the next polls. */
+  gone(gameId) {
+    const s = this.sessions.get(gameId);
+    if (!s || !s.start) return;
+    this._finish(gameId, s);
+    this.checkpoint();
+  }
+
+  /** Time paused in a session up to when the game was last seen. */
+  _pausedMs(s) {
+    return s.pausedMs + (s.pausedAt ? Math.max(0, s.lastSeen - s.pausedAt) : 0);
+  }
+
   /** Names of games currently being played (for the tray tooltip). */
   playingIds() {
     return [...this.sessions].filter(([, s]) => s.start).map(([id]) => id);
@@ -239,7 +276,7 @@ class PlaytimeTracker {
   checkpoint() {
     const active = {};
     for (const [gameId, s] of this.sessions) {
-      if (s.start) active[gameId] = { dir: s.dir, programs: s.programs, pids: s.pids, launch: s.launch, start: s.start, lastSeen: s.lastSeen };
+      if (s.start) active[gameId] = { dir: s.dir, programs: s.programs, pids: s.pids, launch: s.launch, start: s.start, lastSeen: s.lastSeen, pausedMs: this._pausedMs(s) };
     }
     this.store.set('playtimeActive', active);
   }
@@ -317,7 +354,7 @@ class PlaytimeTracker {
   }
 
   _finish(gameId, s) {
-    const duration = s.lastSeen - s.start;
+    const duration = s.lastSeen - s.start - this._pausedMs(s);
     if (duration < this.minSessionMs && Date.now() - s.launchedAt < this.startTimeoutMs) {
       // Probably a launcher stub that handed off to another launcher (EA app,
       // Ubisoft Connect...) which hasn't started the game yet: keep waiting.
@@ -325,6 +362,8 @@ class PlaytimeTracker {
       s.start = null;
       s.lastSeen = null;
       s.misses = 0;
+      s.pausedMs = 0;
+      s.pausedAt = null;
       this.onUpdate({ id: gameId, ...this.stats(gameId) });
       return;
     }

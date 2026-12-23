@@ -9,6 +9,7 @@ const GameScanner = require('./game-scanner');
 const { resolveGamesDir } = require('./game-scanner');
 const { STEAM_GENRES } = require('./steam-appinfo');
 const { StoreInstalls } = require('./store-installs');
+const { GamePause } = require('./game-pause');
 const PlaytimeTracker = require('./playtime-tracker');
 const backup = require('./library-backup');
 const launchCommand = require('./launch-command');
@@ -1094,6 +1095,42 @@ const storeInstalls = new StoreInstalls({
   },
 });
 
+// Games paused from the app. While it runs only: when it closes or crashes, they go on.
+const gamePause = new GamePause({
+  dir: () => path.join(app.getPath('userData'), 'helpers'),
+  onChange: (gameId, paused, ended) => {
+    if (!playtime) return;
+    playtime.setPaused(gameId, paused);
+    if (ended) playtime.gone(gameId);
+  },
+});
+
+async function pauseGame(game) {
+  if (!playtime || !playtime.playingIds().includes(game.id)) return { success: false, error: 'Only a game started from the app that is running now can be paused' };
+  const programs = playtime.programs(game.id);
+  const refusal = await gamePause.refusal(game, programs);
+  if (refusal) return { success: false, error: refusal };
+  const warned = store.get('pauseWarned', []);
+  if (!warned.includes(game.id)) {
+    const name = (store.get('gamesMetadata', {})[game.id] || {}).customName || game.name;
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: 'Pause Game',
+      message: `Have you saved in ${name}?`,
+      detail: 'Pausing freezes the game until you resume it. If the PC restarts or the game crashes while it\'s paused, '
+        + 'everything since your last save is lost, and a few games may not survive a pause.\n\n'
+        + 'Anything online disconnects. The game keeps its video memory, so a second big game may run slower.\n\n'
+        + 'This is asked once for each game.',
+      buttons: ['Cancel', 'I\'ve saved, pause it'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response !== 1) return { success: false, canceled: true };
+    store.set('pauseWarned', [...warned, game.id]);
+  }
+  return gamePause.pause(game, programs);
+}
+
 /** Opens a store's own app at a game: action 'install', 'update' or 'uninstall'. */
 async function openStore(entry, action, game) {
   const url = extensions && entry ? extensions.storeUrl(entry.store, action, entry.ref) : null;
@@ -1211,6 +1248,8 @@ async function beforeLaunch(game, launch) {
  * after placeholders; program and cwd are null for Steam).
  */
 async function launchGame(game, exePath = null, { noElevation = false, remember = true, requestedExtension = null } = {}) {
+  // Playing a paused game (a shortcut, a stream) is going on with it.
+  if (gamePause.isPaused(game.id)) return { ...await gamePause.resume(game.id), ...launchInfo(game) };
   const target = exePath || resolveLaunchTarget(game);
   if (!target) return { success: false, error: 'No executable found for this game' };
 
@@ -1375,6 +1414,30 @@ function registerIPCHandlers() {
     const game = getGame(gameId);
     if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
     return launchGame(game, exePath);
+  });
+
+  ipcMain.handle('pause-game', async (event, gameId) => {
+    const game = getGame(gameId);
+    return game ? pauseGame(game) : { success: false, error: 'Game not found. Try rescanning.' };
+  });
+  ipcMain.handle('resume-game', async (event, gameId) => gamePause.resume(gameId));
+
+  // Force close a paused game (asks first).
+  ipcMain.handle('close-paused-game', async (event, gameId) => {
+    const game = getKnownGame(gameId);
+    if (!game || !gamePause.isPaused(game.id)) return { success: false, error: 'The game isn\'t paused' };
+    const name = (store.get('gamesMetadata', {})[game.id] || {}).customName || game.name;
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: 'Force Close',
+      message: `Force close ${name}?`,
+      detail: 'Anything since your last save is lost. To save first, resume the game.',
+      buttons: ['Cancel', 'Force close'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response !== 1) return { success: false, canceled: true };
+    return gamePause.close(game.id);
   });
 
   // Choose what the Launch button starts, without starting it.
@@ -2759,7 +2822,7 @@ if (!app.requestSingleInstanceLock()) {
     if (store.get('libraryFormat') !== LIBRARY_FORMAT) store.set('libraryFormat', LIBRARY_FORMAT);
     playtime = new PlaytimeTracker(store, (update) => {
       const game = getKnownGame(update.id);
-      if (game) game.playtime = { totalMs: update.totalMs, sessions: update.sessions, lastPlayed: update.lastPlayed, playingSince: update.playingSince };
+      if (game) game.playtime = { totalMs: update.totalMs, sessions: update.sessions, lastPlayed: update.lastPlayed, playingSince: update.playingSince, pausedSince: update.pausedSince };
       sendToRenderer('playtime', update);
       onTrackingChanged();
       notifyPlayingChanged();
@@ -2774,6 +2837,7 @@ if (!app.requestSingleInstanceLock()) {
       canQuit: () => !playtime.isTracking(),
       quit: () => { quitting = true; app.quit(); },
     });
+    gamePause.rescue().catch(err => console.error('Could not bring back a paused game:', err));
     createExtensionHost();
     adoptInstallerAccent();
     const gameId = launchArgFrom(process.argv);
@@ -2794,6 +2858,7 @@ app.on('before-quit', () => {
   quitting = true;
   hideTray();
   storeInstalls.stop();
+  gamePause.stop(); // paused games go on
   if (playtime) playtime.stop();
   if (extensions) extensions.shutdown().catch(err => console.error('Extension shutdown failed:', err));
 });

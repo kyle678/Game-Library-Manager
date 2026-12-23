@@ -1638,6 +1638,16 @@ body {
   font-weight: 600;
 }
 
+.game-card.is-paused {
+  outline: 2px solid var(--accent-orange);
+  outline-offset: -2px;
+}
+
+.game-card.is-paused .game-playtime {
+  color: var(--accent-orange);
+  font-weight: 600;
+}
+
 /* ===================================
    Collections
    =================================== */
@@ -2141,7 +2151,7 @@ body {
   border-color: var(--accent);
 }
 
-.game-card.selected:not(.is-playing) {
+.game-card.selected:not(.is-playing, .is-paused) {
   outline: 1px solid var(--accent);
 }
 
@@ -2538,6 +2548,17 @@ body {
 
 .game-detail-status.not-installed {
   color: var(--text-secondary);
+}
+
+.play-actions { display: contents; }
+.play-actions .action-btn { grid-column: 1 / -1; }
+
+.pause-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-muted);
 }
 
 .update-actions { display: contents; }

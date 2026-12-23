@@ -26,6 +26,9 @@ contextBridge.exposeInMainWorld('api', {
   accentSet: (color) => ipcRenderer.invoke('accent-set', color),
   scanGames: (force = false) => ipcRenderer.invoke('scan-games', force),
   launchGame: (gameId, exePath = null) => ipcRenderer.invoke('launch-game', gameId, exePath),
+  pauseGame: (gameId) => ipcRenderer.invoke('pause-game', gameId),
+  resumeGame: (gameId) => ipcRenderer.invoke('resume-game', gameId),
+  closePausedGame: (gameId) => ipcRenderer.invoke('close-paused-game', gameId),
   setLaunchTarget: (gameId, target) => ipcRenderer.invoke('set-launch-target', gameId, target),
   // Custom launch command { program, args, startIn } and launch arguments; checked in the main process.
   saveLaunchCommand: (gameId, command) => ipcRenderer.invoke('save-launch-command', gameId, command),

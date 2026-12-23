@@ -282,6 +282,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       sessions: update.sessions,
       lastPlayed: update.lastPlayed,
       playingSince: update.playingSince,
+      pausedSince: update.pausedSince,
     };
     updatePlaytimeDisplay(game);
     if (sortedBy('playtime') || sortedBy('last-played')) renderGames();
@@ -1285,7 +1286,7 @@ function createGameCard(game, badges = tileBadges.list()) {
     </div>
   `;
 
-  if (game.playtime && game.playtime.playingSince) card.classList.add('is-playing');
+  if (playState(game)) card.classList.add(`is-${playState(game)}`);
   if (!isInstalled(game)) card.classList.add('is-uninstalled');
   if (game.id === modalGameId) card.classList.add('selected');
 
@@ -2127,6 +2128,54 @@ function statsHTML(cards) {
       </div>`;
 }
 
+/** Whether a game started from the app runs: '' (no), 'playing' or 'paused'. */
+function playState(game) {
+  const pt = game.playtime;
+  return !pt || !pt.playingSince ? '' : pt.pausedSince ? 'paused' : 'playing';
+}
+
+/** The panel's main button: Launch, Pause while the game runs, Resume and Force close while it's paused. */
+function playActionsHTML(game) {
+  const state = playState(game);
+  if (state === 'paused') {
+    return `<button class="action-btn launch" data-action="resume-game">▶ Resume</button>
+      <p class="pause-note">Paused. It resumes by itself when Game Library Manager closes. Restarting the PC loses what you haven't saved.</p>
+      <button class="action-btn danger" data-action="close-paused-game">✕ Force close</button>`;
+  }
+  if (state === 'playing') {
+    return '<button class="action-btn launch" data-action="pause-game" title="Freezes the game until you resume it. Save first.">❚❚ Pause</button>';
+  }
+  if (!game.launchTarget) return '';
+  const custom = game.launchTarget === 'custom' && game.customCommand;
+  const label = game.launchTarget === 'steam'
+    ? 'Play via Steam'
+    : custom
+      ? `Launch with ${escapeHtml(fileNameOf(custom.program))} <span class="launch-custom-tag">Custom</span>`
+      : `Launch ${escapeHtml(fileNameOf(game.launchTarget))}`;
+  const title = custom ? `Custom command: ${custom.program}${custom.args ? ` ${custom.args}` : ''}` : '';
+  return `<button class="action-btn launch" data-action="launch"${title ? ` title="${escapeHtml(title)}"` : ''}>▶ ${label}</button>`;
+}
+
+/** Pause, resume or force close (the main process asks what has to be asked). */
+async function changePause(game, change, button) {
+  const { call, done, failed } = {
+    pause: { call: window.api.pauseGame, done: `Paused ${displayName(game)}`, failed: 'Could not pause the game' },
+    resume: { call: window.api.resumeGame, done: `Resumed ${displayName(game)}`, failed: 'Could not resume the game' },
+    close: { call: window.api.closePausedGame, done: `Closed ${displayName(game)}`, failed: 'Could not close the game' },
+  }[change];
+  button.disabled = true;
+  try {
+    const result = await call(game.id);
+    if (result.success) showNotification(done, 'success');
+    else if (!result.canceled) showNotification(result.error || failed, 'error');
+  } catch (err) {
+    console.error(`${failed}:`, err);
+    showNotification(failed, 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function renderGameDetail(game) {
   if (!isInstalled(game)) {
     renderUninstalledGameDetail(game);
@@ -2134,19 +2183,9 @@ function renderGameDetail(game) {
   }
   const name = displayName(game);
   const isSteam = game.source === 'steam';
-  const canLaunch = Boolean(game.launchTarget);
   // What's typed in an open custom command form survives the panel being drawn again.
   const formDraft = launchFormGameId === game.id && document.getElementById('launchCommandForm')
     ? launchCommandFormValues() : null;
-  const custom = game.launchTarget === 'custom' && game.customCommand;
-  const launchLabel = game.launchTarget === 'steam'
-    ? 'Play via Steam'
-    : custom
-      ? `Launch with ${escapeHtml(fileNameOf(custom.program))} <span class="launch-custom-tag">Custom</span>`
-      : `Launch ${game.launchTarget ? escapeHtml(fileNameOf(game.launchTarget)) : 'Game'}`;
-  const launchTitle = custom
-    ? `Custom command: ${custom.program}${custom.args ? ` ${custom.args}` : ''}`
-    : '';
 
   modalContent.innerHTML = `
     <div class="game-detail-header">
@@ -2159,7 +2198,7 @@ function renderGameDetail(game) {
 
     <div class="game-detail-body">
       <div class="game-detail-actions">
-        ${canLaunch ? `<button class="action-btn launch" data-action="launch"${launchTitle ? ` title="${escapeHtml(launchTitle)}"` : ''}>▶ ${launchLabel}</button>` : ''}
+        <div class="play-actions" id="modalPlay" data-state="${playState(game)}">${playActionsHTML(game)}</div>
         ${(() => { const extra = extensionLaunchActionsHTML(game); return `<div class="ext-launch-actions" id="modalLaunchActions"${extra ? '' : ' hidden'}>${extra}</div>`; })()}
         <div class="update-actions" id="modalUpdate">${updateActionsHTML(game)}</div>
         <button class="action-btn secondary" data-action="favorite">${favoriteLabel(game)}</button>
@@ -2444,6 +2483,15 @@ function handleModalAction(e) {
   switch (target.dataset.action) {
     case 'launch':
       launchGame(game);
+      break;
+    case 'pause-game':
+      changePause(game, 'pause', target);
+      break;
+    case 'resume-game':
+      changePause(game, 'resume', target);
+      break;
+    case 'close-paused-game':
+      changePause(game, 'close', target);
       break;
     case 'launch-exe':
       launchGame(game, game.executables[Number(target.dataset.index)]);
@@ -3545,6 +3593,9 @@ function formatPlaytime(ms) {
 }
 
 function playtimeLabel(game) {
+  if (playState(game) === 'paused') {
+    return '\u275A\u275A Paused \u00B7 ' + formatPlaytime(Date.now() - game.playtime.pausedSince);
+  }
   if (game.playtime && game.playtime.playingSince) {
     return 'Playing \u00B7 ' + formatPlaytime(Date.now() - game.playtime.playingSince);
   }
@@ -3568,9 +3619,15 @@ function updatePlaytimeDisplay(game) {
   if (card) {
     const ptEl = card.querySelector('.game-playtime');
     if (ptEl) ptEl.textContent = playtimeLabel(game);
-    card.classList.toggle('is-playing', Boolean(game.playtime && game.playtime.playingSince));
+    card.classList.toggle('is-playing', playState(game) === 'playing');
+    card.classList.toggle('is-paused', playState(game) === 'paused');
   }
   if (modalGameId === game.id) {
+    const play = modalContent.querySelector('#modalPlay');
+    if (play && play.dataset.state !== playState(game)) {
+      play.dataset.state = playState(game);
+      play.innerHTML = playActionsHTML(game);
+    }
     const modalPt = modalContent.querySelector('.game-detail-playtime');
     if (modalPt) modalPt.textContent = playtimeLabel(game) || '\u2014';
     const modalLp = modalContent.querySelector('.game-detail-lastplayed');

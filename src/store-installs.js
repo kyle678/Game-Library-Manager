@@ -7,8 +7,8 @@
  */
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
-const { execFile, spawn } = require('child_process');
+const { spawn } = require('child_process');
+const { buildCsHelper } = require('./cs-helper');
 
 const SOURCE = path.join(__dirname, 'store-window.cs');
 const POLL_MS = 1000;
@@ -18,32 +18,7 @@ const DECIDE_MS = 4000; // after the store's small window went: time for the ins
 const SPEED_MS = 6000; // the speed shown is the average of this long, so it doesn't jump about
 const STATES = ['asking', 'queued', 'downloading', 'paused', 'finishing', 'installed', 'cancelled'];
 
-/** Builds the helper once per version of its source; resolves to the exe. */
-async function buildHelper(dir) {
-  const source = fs.readFileSync(SOURCE, 'utf8');
-  const version = crypto.createHash('sha1').update(source).digest('hex').slice(0, 10);
-  const exe = path.join(dir, `glm-store-window-${version}.exe`);
-  if (fs.existsSync(exe)) return exe;
-  const csc = path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-  if (!fs.existsSync(csc)) throw new Error('The .NET Framework C# compiler (csc.exe) was not found');
-  fs.mkdirSync(dir, { recursive: true });
-  for (const name of fs.readdirSync(dir)) {
-    if (/^glm-store-window-.*\.(exe|cs|tmp)$/i.test(name)) try { fs.unlinkSync(path.join(dir, name)); } catch { /* in use */ }
-  }
-  const cs = path.join(dir, `glm-store-window-${version}.cs`);
-  const tmp = `${exe}.${process.pid}.tmp`;
-  fs.writeFileSync(cs, `\ufeff${source}`);
-  try {
-    await new Promise((resolve, reject) => {
-      execFile(csc, ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', `/out:${tmp}`, cs], { windowsHide: true, timeout: 60000 },
-        (err, stdout) => (err ? reject(new Error(`Could not build the store window helper: ${String(stdout).trim() || err.message}`)) : resolve()));
-    });
-    fs.renameSync(tmp, exe);
-  } finally {
-    for (const file of [cs, tmp]) try { fs.unlinkSync(file); } catch { /* already gone */ }
-  }
-  return exe;
-}
+const buildHelper = dir => buildCsHelper(dir, SOURCE, 'glm-store-window');
 
 /** What a store's progress() gave, checked: { state, done, total } (bytes, or null when unknown), or null. */
 function cleanProgress(value) {

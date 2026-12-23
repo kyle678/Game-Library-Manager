@@ -47,6 +47,12 @@ stays on your own network: no accounts and no cloud service in between.
   added, in either direction; filter by genre, folder or search; favorites,
   hidden games and your own collections.
 - **Play time** for every game started from the app.
+- **Pause a game and play another.** While a game runs, its panel has a
+  **Pause** button: the game is frozen, uses no processor or graphics time and
+  gives its memory back (not its video memory) until you press **Resume**. Save
+  first, as a restart of the PC loses a paused game. Closing the app resumes it.
+  Needs Windows 11, and leaves out games with anti-cheat or running as
+  administrator.
 - **Save backups.** Finds a game's save folders, backs them up and restores
   them, or backs them up automatically when you close the game.
 - **Covers and details** from Steam, your own images, or SteamGridDB.
