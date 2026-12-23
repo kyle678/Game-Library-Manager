@@ -218,8 +218,8 @@ async function libraryDirs(steamDir) {
 }
 
 /**
- * How an app's download is doing, from the manifest Steam keeps of it:
- * { state, done, total } (bytes), or null when Steam has no manifest of it.
+ * What the manifest Steam keeps of an app says of its download: { state, total } (bytes to
+ * download), or null when Steam has no manifest of it. How far it is isn't kept up to date there.
  */
 function downloadOf(manifestText) {
   const app = parseVdf(manifestText).appstate;
@@ -227,10 +227,9 @@ function downloadOf(manifestText) {
   const flags = Number(app.stateflags) || 0;
   if (flags === 4) return { state: 'installed' };
   const total = Number(app.bytestodownload) || 0;
-  const done = Number(app.bytesdownloaded) || 0;
-  if (flags & 0x200) return { state: 'paused', done, total }; // 512: update paused
+  if (flags & 0x200) return { state: 'paused', total }; // 512: update paused
   if (total === 0) return { state: 'queued' };
-  return { state: done >= total ? 'finishing' : 'downloading', done, total };
+  return { state: 'downloading', total };
 }
 
 async function downloadProgress(steamDir, appId) {

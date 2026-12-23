@@ -110,6 +110,7 @@ class StoreInstalls {
     let changed = false;
     try {
       for (const [key, install] of [...this.installs]) {
+        if (install.finished) continue;
         const progress = cleanProgress(await this.o.progress(install.store, install.ref, install.since).catch(() => null));
         if (this.installs.get(key) !== install) continue;
         if (!progress) {
@@ -121,8 +122,12 @@ class StoreInstalls {
         install.gone = 0;
         if (install.closeWhenStarted) { install.closeWhenStarted = false; this.closeStore(); }
         if (progress.state === 'installed' || progress.state === 'cancelled') {
-          this.installs.delete(key);
-          if (progress.state === 'installed') this.o.onInstalled(install);
+          if (progress.state === 'installed') {
+            // Shown as installed until the library has been scanned again.
+            install.progress = progress;
+            install.finished = true;
+            this.o.onInstalled(install);
+          } else this.installs.delete(key);
           changed = true;
         } else if (JSON.stringify(progress) !== JSON.stringify(install.progress)) {
           install.progress = progress;
@@ -132,8 +137,15 @@ class StoreInstalls {
     } finally {
       this.polling = false;
     }
-    if (this.installs.size === 0) { clearInterval(this.timer); this.timer = null; }
+    if (![...this.installs.values()].some(i => !i.finished)) { clearInterval(this.timer); this.timer = null; }
     if (changed) this.o.onChange(this.list());
+  }
+
+  /** The library was scanned: finished installs show as games now. */
+  scanned() {
+    const finished = [...this.installs].filter(([, i]) => i.finished);
+    for (const [key] of finished) this.installs.delete(key);
+    if (finished.length > 0) this.o.onChange(this.list());
   }
 
   /** Close the store's main window, if this install opened it. */

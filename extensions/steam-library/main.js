@@ -11,7 +11,8 @@
 // ===================================
 const fs = require('fs');
 const path = require('path');
-const { readSteam, downloadProgress } = require('./steam-files');
+const { readSteam } = require('./steam-files');
+const { SteamDownloads } = require('./downloads');
 const { ownedGames, artworkUrls } = require('./owned');
 const { ImageStore } = require('../_stores/images');
 
@@ -19,6 +20,7 @@ const LOCAL_ART = { cover: ['library_600x900.jpg', 'library_capsule.jpg'], hero:
 
 let ctx = null;
 let images = null;
+let downloads = null;
 let steam = null; // the last read
 let status = null; // what the settings section shows
 
@@ -82,9 +84,10 @@ function activate(context) {
     ctx.stores.refresh();
     return settings;
   });
+  downloads = new SteamDownloads();
   ctx.stores.register({
     id: 'steam', label: 'Steam', games, image, installUrl: link('install'), uninstallUrl: link('uninstall'),
-    progress: async ref => (steam ? downloadProgress(steam.steamDir, ref) : null),
+    progress: async (ref, since) => (steam ? downloads.progress(steam.steamDir, ref, since) : null),
     // Steam asks in a small window of its own. Closing the big one leaves Steam running in the tray.
     window: { process: 'steamwebhelper', title: 'Steam', dialogs: true },
   });
@@ -92,6 +95,8 @@ function activate(context) {
 
 function deactivate() {
   images.cancelAll();
+  if (downloads) downloads.stop();
+  downloads = null;
   ctx = null;
   steam = null;
   status = null;

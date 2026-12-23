@@ -293,6 +293,7 @@ async function scanAllFolders() {
   gamesById = new Map(games.map(g => [g.id, g]));
   missingById = new Map(missing.map(g => [g.id, g]));
   console.log(`Scanned ${games.length} games from ${config.folders.length} folder(s); ${missing.length} remembered game(s) not installed`);
+  storeInstalls.scanned();
   return { games: [...games, ...missing], noFolders: config.folders.length === 0, missingFolders, storeErrors };
 }
 

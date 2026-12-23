@@ -2205,7 +2205,9 @@ it), custom launch commands, launch arguments and full screen shortcuts.
 The games owned in each store that aren't installed (examples of
 [`ctx.stores`](#stores)). Off by default. No sign-in, and nothing is written to the
 stores' folders; the only network use is downloading covers, kept in `ctx.dataPath\images\`.
-Both share `extensions/_stores/` (images, and telling test servers from games).
+Both share `extensions/_stores/` (images, telling test servers from games, and following a
+download: the store's log says when it runs, and what its program has written to disk how far
+it is, an estimate).
 
 - **Steam** (`steam-files.js`): the license list in
   `userdata\<account>\config\licensecache` says who owns each license, the account or a

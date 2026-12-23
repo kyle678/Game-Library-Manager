@@ -5,14 +5,16 @@ const os = require('os');
 const path = require('path');
 const { StoreInstalls, cleanProgress } = require('../src/store-installs');
 const { downloadOf } = require('../extensions/steam-library/steam-files');
-const { DownloadLog } = require('../extensions/epic-library/downloads');
+const { EpicDownloads } = require('../extensions/epic-library/downloads');
+const { SteamDownloads } = require('../extensions/steam-library/downloads');
+
+const fakeMeter = () => ({ value: null, written() { return this.value; }, stop() {} });
 
 const manifest = (flags, done, total) => `"AppState"\n{\n"appid" "10"\n"StateFlags" "${flags}"\n"installdir" "Game"\n"BytesToDownload" "${total}"\n"BytesDownloaded" "${done}"\n}`;
 
 test('Steam: a download is read from its manifest', () => {
-  assert.deepEqual(downloadOf(manifest(1026, 25, 100)), { state: 'downloading', done: 25, total: 100 });
-  assert.deepEqual(downloadOf(manifest(1026, 100, 100)), { state: 'finishing', done: 100, total: 100 });
-  assert.deepEqual(downloadOf(manifest(514, 25, 100)), { state: 'paused', done: 25, total: 100 });
+  assert.deepEqual(downloadOf(manifest(1026, 25, 100)), { state: 'downloading', total: 100 });
+  assert.deepEqual(downloadOf(manifest(514, 25, 100)), { state: 'paused', total: 100 });
   assert.deepEqual(downloadOf(manifest(1026, 0, 0)), { state: 'queued' });
   assert.deepEqual(downloadOf(manifest(4, 100, 100)), { state: 'installed' });
   assert.equal(downloadOf(''), null);
@@ -21,26 +23,66 @@ test('Steam: a download is read from its manifest', () => {
 test('Epic: the launcher log tells when an install starts and ends', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glm-epic-'));
   t.after(() => fs.rmSync(dir, { recursive: true }));
+  const meter = fakeMeter();
   const file = path.join(dir, 'EpicGamesLauncher_2026-12-21_08-46-56.log');
   const line = (time, event, extra) => `2026-12-21T08:${time}Z EVENT eglv2_lib::telemetry::track: src\\telemetry\\mod.rs:400: event ${event} category=${event} app_name="App" item_id="item" namespace_id="ns" ${extra}\n`;
-  const log = new DownloadLog(dir);
+  const log = new EpicDownloads(dir, meter);
   const since = Date.parse('2026-12-21T08:00:00Z');
   const at = () => log.progress('ns:item:App', since);
 
   assert.equal(await at(), null);
   fs.writeFileSync(file, line('01:00.1', 'User.GameInstallRequested', 'result="accepted"'));
   assert.equal((await at()).state, 'queued');
-  const started = line('01:01.1', 'Download.Started', 'total_download_bytes=500.0');
+  const started = line('01:01.1', 'Download.Started', 'total_download_bytes=300.0 total_install_bytes=500.0');
   fs.appendFileSync(file, started.slice(0, 90)); // half a line
   assert.equal((await at()).state, 'queued');
   fs.appendFileSync(file, started.slice(90));
   assert.deepEqual(await at(), { state: 'downloading', total: 500, done: null });
+  meter.value = 1000;
+  await at();
+  meter.value = 1200;
+  assert.deepEqual(await at(), { state: 'downloading', total: 500, done: 200 });
   fs.appendFileSync(file, line('02:00.1', 'Download.Paused', ''));
-  assert.deepEqual(await at(), { state: 'paused', total: 500, done: null });
+  meter.value = 1300; // written for something else
+  assert.deepEqual(await at(), { state: 'paused', total: 500, done: 200 });
   fs.appendFileSync(file, line('03:00.1', 'Download.Ended', 'result="completed"'));
   assert.equal((await at()).state, 'installed');
   assert.equal(await log.progress('ns:item:App', Date.parse('2026-12-21T09:00:00Z')), null); // an earlier install
   assert.equal(await log.progress('ns:other:App', since), null);
+});
+
+test('Steam: progress comes from its log and what it writes', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glm-steam-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  fs.mkdirSync(path.join(dir, 'steamapps'));
+  fs.mkdirSync(path.join(dir, 'logs'));
+  const acf = path.join(dir, 'steamapps', 'appmanifest_10.acf');
+  const log = path.join(dir, 'logs', 'content_log.txt');
+  const say = (time, text) => fs.appendFileSync(log, `[2026-12-22 23:${time}] AppID 10 ${text}\r\n`);
+  const meter = fakeMeter();
+  const steam = new SteamDownloads(meter);
+  const at = () => steam.progress(dir, '10', new Date('2026-12-22T23:00:00').getTime());
+
+  meter.value = 5000;
+  assert.equal(await at(), null); // no manifest yet
+  fs.writeFileSync(acf, manifest(2, 0, 0));
+  say('01:00', 'state changed : Update Required,Update Queued,Update Running,');
+  say('01:01', 'update started : download 0/300, store 0/0, reuse 0/0, delta 0/0, stage 0/1000 ');
+  fs.writeFileSync(acf, manifest(1026, 0, 300));
+  meter.value = 5100;
+  assert.deepEqual(await at(), { state: 'downloading', done: 100, total: 1000 });
+  say('02:00', 'state changed : Update Required,Update Queued,Update Started, (Suspended)');
+  meter.value = 5900;
+  assert.deepEqual(await at(), { state: 'paused', done: 100, total: 1000 });
+  say('03:00', 'update started : download 60/300, store 0/0, reuse 0/0, delta 0/0, stage 200/1000 ');
+  meter.value = 6000;
+  assert.deepEqual(await at(), { state: 'downloading', done: 300, total: 1000 });
+  meter.value = 9000;
+  assert.equal((await at()).done, 990);
+  say('04:00', 'starting commit from "a" to "b" : 1 updated');
+  assert.equal((await at()).state, 'finishing');
+  fs.writeFileSync(acf, manifest(4, 300, 300));
+  assert.deepEqual(await at(), { state: 'installed' });
 });
 
 test('an install is followed until it is installed or gone', async () => {
@@ -58,6 +100,9 @@ test('an install is followed until it is installed or gone', async () => {
   now = { state: 'installed' };
   await installs.poll();
   assert.deepEqual(done, ['a']);
+  assert.equal(lists.at(-1)[0].state, 'installed');
+  assert.equal(installs.timer, null);
+  installs.scanned();
   assert.deepEqual(lists.at(-1), []);
 
   installs.track({ id: 'b', store: 's', label: 'S', ref: '2' });

@@ -911,13 +911,14 @@ function rescanForStores() {
   clearTimeout(storesTimer);
   storesTimer = setTimeout(() => {
     if (scanning) rescanForStores();
-    else if (libraryLoaded) scanGames();
+    else if (libraryLoaded) scanGames(false, { quiet: true });
   }, 400);
 }
 
-async function scanGames(force = false) {
+async function scanGames(force = false, { quiet = false } = {}) {
   if (scanning) return;
   scanning = true;
+  const open = modalGameId === null ? null : allGames.find(g => g.id === modalGameId);
   showLoading();
 
   try {
@@ -952,7 +953,7 @@ async function scanGames(force = false) {
 
     if (result.missingFolders && result.missingFolders.length > 0) {
       showNotification(`Folder not found: ${result.missingFolders.join(', ')}`, 'error');
-    } else if (!result.noFolders) {
+    } else if (!result.noFolders && !quiet) {
       const installed = allGames.filter(isInstalled).length;
       showNotification(`Found ${installed} game${installed === 1 ? '' : 's'}`, 'success');
     }
@@ -965,8 +966,19 @@ async function scanGames(force = false) {
     libraryLoaded = true;
     hideLoading();
     renderGames();
+    if (open) refreshOpenGame(open);
     extensionsOnGamesChanged();
   }
+}
+
+/** After a scan: the open panel shows the game as it is now. An owned game has a new id once it's installed. */
+function refreshOpenGame(before) {
+  if (modalGameId !== before.id) return;
+  const sameCopy = g => (g.stores || []).some(s => (before.stores || []).some(b => b.store === s.store && b.ref === s.ref));
+  const now = allGames.find(g => g.id === before.id) || allGames.find(sameCopy);
+  if (!now) closeModal();
+  // Left alone when nothing changed, so an edit under way in the panel isn't lost.
+  else if (now.id !== before.id || isInstalled(now) !== isInstalled(before) || now.missingReason !== before.missingReason) openGameDetail(now);
 }
 
 /**
@@ -2260,7 +2272,7 @@ function installProgressHTML(gameId) {
   if (!install) return '';
   const known = install.total !== null && install.done !== null;
   const percent = known ? Math.floor(install.done / install.total * 100) : null;
-  const what = { queued: `Waiting in ${install.label}`, downloading: 'Downloading', paused: 'Paused', finishing: 'Finishing' }[install.state];
+  const what = { queued: `Waiting in ${install.label}`, downloading: 'Downloading', paused: 'Paused', finishing: 'Finishing', installed: 'Installed' }[install.state];
   const amount = known && install.state !== 'finishing' ? ` ${percent}%` : '';
   const title = install.total === null ? install.label
     : known ? `${formatSize(install.done)} of ${formatSize(install.total)} from ${install.label}` : `${formatSize(install.total)} from ${install.label}`;

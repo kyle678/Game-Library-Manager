@@ -11,7 +11,7 @@
 // ===================================
 const path = require('path');
 const { readEpic, ownedGames, pictureUrl } = require('./epic-files');
-const { DownloadLog, closesToTray } = require('./downloads');
+const { EpicDownloads, closesToTray } = require('./downloads');
 const { ImageStore } = require('../_stores/images');
 
 let ctx = null;
@@ -58,7 +58,7 @@ function activate(context) {
     ctx.stores.refresh();
     return settings;
   });
-  downloads = new DownloadLog();
+  downloads = new EpicDownloads();
   ctx.stores.register({
     id: 'epic', label: 'Epic', games, image, installUrl: link('install'), uninstallUrl: link('uninstall'),
     progress: (ref, since) => downloads.progress(ref, since),
@@ -69,6 +69,7 @@ function activate(context) {
 
 function deactivate() {
   images.cancelAll();
+  if (downloads) downloads.stop();
   downloads = null;
   ctx = null;
   epic = null;

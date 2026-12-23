@@ -1,18 +1,17 @@
 /**
  * How an install in the Epic Games Launcher is doing, from the launcher's own log: it notes
- * when an install is accepted, starts, is paused, goes on and ends. How far a download is
- * isn't in there, only its size.
+ * when an install is accepted, starts, is paused, goes on and ends (see _stores/download-meter.js).
  */
 const fs = require('fs');
 const path = require('path');
+const { LogTail, WriteMeter, Downloads } = require('../_stores/download-meter');
 
 const fsp = fs.promises;
 const launcherDir = () => path.join(process.env.LOCALAPPDATA || '', 'com.epicgames.eglv2');
-const FIRST_READ = 4 * 1024 * 1024; // of a log already there
 
 const EVENTS = {
-  'User.GameInstallRequested': f => (f.result === 'accepted' ? { state: 'queued' } : null),
-  'Download.Started': f => ({ state: 'downloading', total: Number(f.total_download_bytes) || null }),
+  'User.GameInstallRequested': f => (f.result === 'accepted' ? { state: 'queued', done: 0, total: null } : null),
+  'Download.Started': f => ({ state: 'downloading', total: Number(f.total_install_bytes) || null }),
   'Download.Paused': () => ({ state: 'paused' }),
   'Download.Resumed': () => ({ state: 'downloading' }),
   'Download.Ended': f => ({ state: f.result === 'completed' ? 'installed' : 'cancelled' }),
@@ -31,51 +30,27 @@ function parseLine(line) {
   return { ref: `${fields.namespace_id}:${fields.item_id}:${fields.app_name}`, at, change };
 }
 
-class DownloadLog {
-  constructor(dir = path.join(launcherDir(), 'logs')) {
+class EpicDownloads {
+  constructor(dir = path.join(launcherDir(), 'logs'), meter = new WriteMeter('EpicGamesLauncher.exe')) {
     this.dir = dir;
-    this.file = null;
-    this.offset = 0;
-    this.rest = Buffer.alloc(0);
-    this.installs = new Map(); // ref -> { state, total, at }
+    this.tail = new LogTail();
+    this.downloads = new Downloads(meter);
   }
 
   async progress(ref, since) {
-    await this._read();
-    const install = this.installs.get(ref);
-    return install && install.at >= since ? { state: install.state, total: install.total, done: null } : null;
-  }
-
-  /** Read what was added since the last time. The launcher starts a new log each time it starts. */
-  async _read() {
+    // The launcher starts a new log each time it starts; their names sort by date.
     const names = (await fsp.readdir(this.dir).catch(() => [])).filter(n => /^EpicGamesLauncher_.*\.log$/i.test(n)).sort();
-    if (names.length === 0) return;
-    const file = path.join(this.dir, names[names.length - 1]);
-    const handle = await fsp.open(file, 'r');
-    try {
-      const { size } = await handle.stat();
-      if (file !== this.file || size < this.offset) {
-        this.file = file;
-        this.offset = Math.max(0, size - FIRST_READ);
-        this.rest = Buffer.alloc(0);
+    if (names.length > 0) {
+      for (const line of await this.tail.lines(path.join(this.dir, names[names.length - 1]))) {
+        const entry = parseLine(line);
+        if (entry) this.downloads.note(entry.ref, entry.at, entry.change);
       }
-      const buf = Buffer.alloc(Math.min(size - this.offset, FIRST_READ));
-      const { bytesRead } = await handle.read(buf, 0, buf.length, this.offset);
-      this.offset += bytesRead;
-      const data = Buffer.concat([this.rest, buf.subarray(0, bytesRead)]);
-      const end = data.lastIndexOf(10) + 1; // an unfinished last line waits for the next read
-      this.rest = data.subarray(end);
-      for (const line of data.toString('utf8', 0, end).split('\n')) this._line(line);
-    } finally {
-      await handle.close();
     }
+    return this.downloads.progress(ref, since);
   }
 
-  _line(line) {
-    const entry = parseLine(line);
-    if (!entry) return;
-    const known = this.installs.get(entry.ref);
-    this.installs.set(entry.ref, { total: (known && known.total) || null, ...entry.change, at: entry.at });
+  stop() {
+    this.downloads.stop();
   }
 }
 
@@ -90,4 +65,4 @@ async function closesToTray() {
   }
 }
 
-module.exports = { DownloadLog, parseLine, closesToTray };
+module.exports = { EpicDownloads, parseLine, closesToTray };
