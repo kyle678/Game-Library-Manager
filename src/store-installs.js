@@ -15,6 +15,7 @@ const POLL_MS = 1000;
 const GIVE_UP_MS = 15 * 60 * 1000; // no download began: the user closed the store's window
 const GONE_POLLS = 5; // a download that isn't there this many times was cancelled
 const DECIDE_MS = 4000; // after the store's small window went: time for the install to show up
+const SPEED_MS = 6000; // the speed shown is the average of this long, so it doesn't jump about
 const STATES = ['asking', 'queued', 'downloading', 'paused', 'finishing', 'installed', 'cancelled'];
 
 /** Builds the helper once per version of its source; resolves to the exe. */
@@ -51,6 +52,17 @@ function cleanProgress(value) {
   const total = size(value.total) || null;
   const done = total && size(value.done) !== null ? Math.min(value.done, total) : null;
   return { state: value.state, done, total };
+}
+
+/** Bytes a second over the last few seconds, or null when it can't be told yet. */
+function speedOf(install, progress, now) {
+  const samples = install.samples;
+  if (progress.state !== 'downloading' || progress.done === null) { samples.length = 0; return null; }
+  if (samples.length > 0 && progress.done < samples[samples.length - 1].done) samples.length = 0;
+  samples.push({ at: now, done: progress.done });
+  while (samples.length > 2 && now - samples[1].at >= SPEED_MS) samples.shift();
+  const time = now - samples[0].at;
+  return time >= 1500 ? Math.round((progress.done - samples[0].done) / time * 1000) : null;
 }
 
 class StoreInstalls {
@@ -109,7 +121,7 @@ class StoreInstalls {
 
   /** Follow a game's download from now on. */
   track({ id, store, label, ref, closeWhen = null }) {
-    this.current = { id, store, label, ref, since: Date.now(), closeWhen, progress: null, gone: 0, left: false };
+    this.current = { id, store, label, ref, since: Date.now(), closeWhen, progress: null, gone: 0, left: false, samples: [] };
     this.installs.set(`${store}:${ref}`, this.current);
     if (!this.timer) this.timer = setInterval(() => this.poll(), POLL_MS);
   }
@@ -140,6 +152,7 @@ class StoreInstalls {
           continue;
         }
         install.gone = 0;
+        progress.speed = speedOf(install, progress, Date.now());
         // Only once the install is certain: before that, the store may still have something to ask.
         const started = progress.state !== 'asking' && !(install.closeWhen === 'downloading' && progress.state === 'queued');
         if (started && install.closeWhen) {
@@ -213,4 +226,4 @@ class StoreInstalls {
   }
 }
 
-module.exports = { StoreInstalls, buildHelper, cleanProgress };
+module.exports = { StoreInstalls, buildHelper, cleanProgress, speedOf };

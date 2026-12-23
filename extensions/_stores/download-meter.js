@@ -87,7 +87,8 @@ class WriteMeter {
 
 /**
  * Downloads by the store's id for the game: note() what the log says, ask with progress().
- * A change is { state, done?, total? }; total is what the download writes to disk in all.
+ * A change is { state, done?, total?, size? }: total is what the download writes to disk in
+ * all, size what comes over the network (packed, so less).
  */
 class Downloads {
   constructor(meter) {
@@ -97,10 +98,13 @@ class Downloads {
   }
 
   note(ref, at, change) {
-    this.games.set(ref, { done: 0, total: null, ...this.games.get(ref), ...change, at });
+    this.games.set(ref, { done: 0, total: null, size: null, ...this.games.get(ref), ...change, at });
   }
 
-  /** What is known of a download noted since then: { state, done, total }, or null. */
+  /**
+   * What is known of a download noted since then: { state, done, total }, or null. In bytes
+   * downloaded, as the stores show it, when its size is known.
+   */
   progress(ref, since) {
     const now = this.meter.written();
     const before = this.seen.get(ref);
@@ -113,7 +117,8 @@ class Downloads {
       if (counted) game.known = true;
     }
     const known = game.total && (game.known || game.done > 0);
-    return { state: game.state, done: known ? Math.min(game.done, game.total * 0.99) : null, total: game.total };
+    const total = game.size || game.total;
+    return { state: game.state, done: known ? Math.round(Math.min(game.done / game.total, 0.99) * total) : null, total };
   }
 
   stop() {

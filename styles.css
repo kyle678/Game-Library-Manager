@@ -2560,6 +2560,15 @@ body {
 .install-progress progress::-webkit-progress-bar { background: var(--border-color); }
 .install-progress progress::-webkit-progress-value { background: var(--accent); }
 .install-progress.is-unknown progress { display: none; }
+.install-progress .install-numbers {
+  display: block;
+  margin-top: 4px;
+  overflow: hidden;
+  font-size: 0.9em;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* On a tile: over the bottom of the cover, so the row keeps its height */
 .games-grid .install-progress {
@@ -2575,7 +2584,7 @@ body {
 
 .games-list .install-progress {
   flex-shrink: 0;
-  width: 110px;
+  width: 170px;
   margin: 0 14px 0 0;
 }
 

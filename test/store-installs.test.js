@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { StoreInstalls, cleanProgress } = require('../src/store-installs');
+const { StoreInstalls, cleanProgress, speedOf } = require('../src/store-installs');
 const { downloadOf } = require('../extensions/steam-library/steam-files');
 const { EpicDownloads } = require('../extensions/epic-library/downloads');
 const { SteamDownloads } = require('../extensions/steam-library/downloads');
@@ -37,14 +37,14 @@ test('Epic: the launcher log tells when an install starts and ends', async (t) =
   fs.appendFileSync(file, started.slice(0, 90)); // half a line
   assert.equal((await at()).state, 'queued');
   fs.appendFileSync(file, started.slice(90));
-  assert.deepEqual(await at(), { state: 'downloading', total: 500, done: null });
+  assert.deepEqual(await at(), { state: 'downloading', total: 300, done: null });
   meter.value = 1000;
   await at();
   meter.value = 1200;
-  assert.deepEqual(await at(), { state: 'downloading', total: 500, done: 200 });
+  assert.deepEqual(await at(), { state: 'downloading', total: 300, done: 120 });
   fs.appendFileSync(file, line('02:00.1', 'Download.Paused', ''));
   meter.value = 1300; // written for something else
-  assert.deepEqual(await at(), { state: 'paused', total: 500, done: 200 });
+  assert.deepEqual(await at(), { state: 'paused', total: 300, done: 120 });
   fs.appendFileSync(file, line('03:00.1', 'Download.Ended', 'result="completed"'));
   assert.equal((await at()).state, 'installed');
   assert.equal(await log.progress('ns:item:App', Date.parse('2026-12-21T09:00:00Z')), null); // an earlier install
@@ -70,15 +70,15 @@ test('Steam: progress comes from its log and what it writes', async (t) => {
   say('01:01', 'update started : download 0/300, store 0/0, reuse 0/0, delta 0/0, stage 0/1000 ');
   fs.writeFileSync(acf, manifest(1026, 0, 300));
   meter.value = 5100;
-  assert.deepEqual(await at(), { state: 'downloading', done: 100, total: 1000 });
+  assert.deepEqual(await at(), { state: 'downloading', done: 30, total: 300 });
   say('02:00', 'state changed : Update Required,Update Queued,Update Started, (Suspended)');
   meter.value = 5900;
-  assert.deepEqual(await at(), { state: 'paused', done: 100, total: 1000 });
+  assert.deepEqual(await at(), { state: 'paused', done: 30, total: 300 });
   say('03:00', 'update started : download 60/300, store 0/0, reuse 0/0, delta 0/0, stage 200/1000 ');
   meter.value = 6000;
-  assert.deepEqual(await at(), { state: 'downloading', done: 300, total: 1000 });
+  assert.deepEqual(await at(), { state: 'downloading', done: 90, total: 300 });
   meter.value = 9000;
-  assert.equal((await at()).done, 990);
+  assert.equal((await at()).done, 297);
   say('04:00', 'starting commit from "a" to "b" : 1 updated');
   assert.equal((await at()).state, 'finishing');
   fs.writeFileSync(acf, manifest(4, 300, 300));
@@ -96,7 +96,7 @@ test('an install is followed until it is installed or gone', async () => {
   now = { state: 'downloading', done: 5, total: 10 };
   await installs.poll();
   await installs.poll();
-  assert.deepEqual(lists, [[{ id: 'a', store: 's', label: 'S', state: 'downloading', done: 5, total: 10 }]]);
+  assert.deepEqual(lists, [[{ id: 'a', store: 's', label: 'S', state: 'downloading', done: 5, total: 10, speed: null }]]);
   now = { state: 'installed' };
   await installs.poll();
   assert.deepEqual(done, ['a']);
@@ -183,6 +183,21 @@ test('the store stays open while it asks, and closes once the install is accepte
   epic.now = { state: 'downloading' };
   await epic.installs.poll();
   assert.deepEqual(epic.said, ['close']);
+});
+
+test('the speed is the average of the last seconds, and starts again after a pause', () => {
+  const install = { samples: [] };
+  const at = (s, done, state = 'downloading') => speedOf(install, { state, done }, s * 1000);
+  assert.equal(at(0, 0), null);
+  assert.equal(at(2, 200), 100);
+  assert.equal(at(4, 800), 200);
+  for (let s = 5; s <= 12; s++) at(s, 800 + (s - 4) * 50);
+  assert.equal(at(13, 1250), 50); // the fast start is out of the average
+  for (let s = 14; s <= 20; s++) at(s, 1250);
+  assert.equal(at(21, 1250), 0); // stalled
+  assert.equal(at(22, 1250, 'paused'), null);
+  assert.equal(at(60, 1250), null);
+  assert.equal(at(62, 1450), 100);
 });
 
 test('progress from a store is checked', () => {

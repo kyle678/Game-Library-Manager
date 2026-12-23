@@ -2263,7 +2263,7 @@ function renderUninstalledGameDetail(game) {
   `;
 }
 
-// Installs under way in the stores' own apps: game id -> { store, label, state, done, total }.
+// Installs under way in the stores' own apps: game id -> { store, label, state, done, total, speed }.
 const storeInstalls = new Map();
 
 /** The progress line of a game being installed, or ''. */
@@ -2274,11 +2274,18 @@ function installProgressHTML(gameId) {
   const percent = known ? Math.floor(install.done / install.total * 100) : null;
   const what = { asking: `${install.label} needs your answer`, queued: `Waiting in ${install.label}`, downloading: 'Downloading', paused: 'Paused', finishing: 'Finishing', installed: 'Installed' }[install.state];
   const amount = known && install.state !== 'finishing' ? ` ${percent}%` : '';
-  const title = install.total === null ? install.label
-    : known ? `${formatSize(install.done)} of ${formatSize(install.total)} from ${install.label}` : `${formatSize(install.total)} from ${install.label}`;
+  let numbers = '';
+  if (install.total !== null && (install.state === 'downloading' || install.state === 'paused')) {
+    // One decimal always, so the text doesn't change width all the time.
+    const short = bytes => formatSize(bytes).replace(/^[\d.]+/, n => Number(n).toFixed(1));
+    numbers = known ? `${short(install.done)} of ${short(install.total)}` : short(install.total);
+    if (typeof install.speed === 'number') numbers += ` · ${short(install.speed)}/s`;
+  }
+  const title = numbers ? `${numbers} from ${install.label}` : install.label;
   return `<div class="install-progress${known ? '' : ' is-unknown'}" title="${escapeHtml(title)}">
     <span>${escapeHtml(what + amount)}</span>
     <progress max="100" ${known ? `value="${percent}"` : ''} aria-label="${escapeHtml(what)}"></progress>
+    ${numbers ? `<span class="install-numbers">${escapeHtml(numbers)}</span>` : ''}
   </div>`;
 }
 

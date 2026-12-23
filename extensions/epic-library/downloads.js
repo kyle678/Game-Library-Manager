@@ -10,8 +10,8 @@ const fsp = fs.promises;
 const launcherDir = () => path.join(process.env.LOCALAPPDATA || '', 'com.epicgames.eglv2');
 
 const EVENTS = {
-  'User.GameInstallRequested': f => (f.result === 'accepted' ? { state: 'queued', done: 0, total: null } : null),
-  'Download.Started': f => ({ state: 'downloading', total: Number(f.total_install_bytes) || null }),
+  'User.GameInstallRequested': f => (f.result === 'accepted' ? { state: 'queued', done: 0, total: null, size: null } : null),
+  'Download.Started': f => ({ state: 'downloading', total: Number(f.total_install_bytes) || null, size: Number(f.total_download_bytes) || null }),
   'Download.Paused': () => ({ state: 'paused' }),
   'Download.Resumed': () => ({ state: 'downloading' }),
   'Download.Ended': f => ({ state: f.result === 'completed' ? 'installed' : 'cancelled' }),

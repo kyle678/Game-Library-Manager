@@ -13,9 +13,9 @@ function parseLine(line, started = () => false) {
   if (!m) return null;
   const [, date, time, ref, text] = m;
   const entry = change => ({ ref, at: new Date(`${date}T${time}`).getTime(), change });
-  // done and total: what is unpacked to disk, out of the whole game.
-  const start = /^update started : .*\bstage (\d+)\/(\d+)/.exec(text);
-  if (start) return entry({ state: 'downloading', done: Number(start[1]), total: Number(start[2]) || null });
+  // size: what is downloaded. done and total: what is unpacked to disk, out of the whole game.
+  const start = /^update started : download \d+\/(\d+),.*\bstage (\d+)\/(\d+)/.exec(text);
+  if (start) return entry({ state: 'downloading', size: Number(start[1]) || null, done: Number(start[2]), total: Number(start[3]) || null });
   if (text.startsWith('starting commit')) return entry({ state: 'finishing' });
   const state = /^state changed : (.*)$/.exec(text);
   // A download that isn't running is waiting its turn, or paused (by the user, or for another one).
