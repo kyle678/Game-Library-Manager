@@ -10,6 +10,7 @@ const TILE_MAX = 320;
 const TILE_DEFAULT = 200;
 const UNCATEGORIZED = '__uncategorized__';
 const HIDDEN_VIEW = 'hidden';
+const PAUSED_VIEW = 'paused';
 
 let allGames = [];
 let currentView = 'all';
@@ -277,6 +278,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.api.onPlaytime((update) => {
     const game = allGames.find(g => g.id === update.id);
     if (!game) return;
+    const wasPaused = playState(game) === 'paused';
     game.playtime = {
       totalMs: update.totalMs,
       sessions: update.sessions,
@@ -286,7 +288,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       pausedMemory: update.pausedMemory,
     };
     updatePlaytimeDisplay(game);
-    if (sortedBy('playtime') || sortedBy('last-played')) renderGames();
+    const pauseChanged = wasPaused !== (playState(game) === 'paused');
+    if (pauseChanged) updatePausedNav();
+    if (sortedBy('playtime') || sortedBy('last-played') || (pauseChanged && currentView === PAUSED_VIEW)) renderGames();
     extensionsOnGamesChanged();
   });
   setInterval(refreshPlayingTimers, 30000);
@@ -1039,8 +1043,10 @@ function libraryGames() {
   return filterValues.get(UNINSTALLED_FILTER) === 'both' ? allGames : allGames.filter(g => !isInstalled(g));
 }
 
-/** Games shown in the library: everything except hidden games, or only those in the Hidden view. */
+/** Games shown in the library: everything except hidden games, or only those in the Hidden view.
+ * The Paused view has every paused game, hidden or not, so none is forgotten. */
 function viewableGames() {
+  if (currentView === PAUSED_VIEW) return pausedGames();
   return currentView === HIDDEN_VIEW
     ? libraryGames().filter(g => hiddenGames.has(g.id))
     : libraryGames().filter(g => !hiddenGames.has(g.id));
@@ -1048,6 +1054,17 @@ function viewableGames() {
 
 function hiddenCount() {
   return libraryGames().filter(g => hiddenGames.has(g.id)).length;
+}
+
+function pausedGames() {
+  return allGames.filter(g => playState(g) === 'paused');
+}
+
+function updatePausedNav() {
+  const count = pausedGames().length;
+  const label = document.getElementById('pausedCount');
+  label.textContent = count;
+  label.hidden = count === 0;
 }
 
 function updateHiddenNav() {
@@ -1110,6 +1127,7 @@ function renderGames() {
   updateTotalSize();
   renderCollectionsList();
   updateHiddenNav();
+  updatePausedNav();
 
   // The Recently Played view is always ordered by recency.
   filtered = sortGames(filtered, currentView === 'recent' ? 'recent-view' : currentSort);
@@ -1172,6 +1190,9 @@ function showEmptyState(searchTerm) {
     } else if (currentView === HIDDEN_VIEW) {
       title.textContent = 'No Hidden Games';
       message.textContent = 'Games you hide from a game\'s window are kept here, out of the rest of your library.';
+    } else if (currentView === PAUSED_VIEW) {
+      title.textContent = 'No Paused Games';
+      message.textContent = 'Pause a running game from its window and it waits here until you resume it.';
     } else if (currentView === 'favorites') {
       title.textContent = 'No Favorites Yet';
       message.textContent = 'Click the ☆ on a game to add it to your favorites.';
@@ -1279,6 +1300,7 @@ function createGameCard(game, badges = tileBadges.list()) {
       ${installProgressHTML(game.id)}
       <div class="game-name" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
       ${badgesHTML(game, badges)}
+      ${currentView === PAUSED_VIEW ? '<button class="game-resume-btn">▶ Resume</button>' : ''}
       <div class="game-meta">
         <span class="game-size">${sizeStr}</span>
         <span class="game-playtime">${escapeHtml(playtimeLabel(game))}</span>
@@ -1295,8 +1317,11 @@ function createGameCard(game, badges = tileBadges.list()) {
   if (cached) applyCover(card, cached);
 
   card.addEventListener('click', (e) => {
-    if (!e.target.closest('.game-fav-btn')) openGameDetail(game);
+    if (!e.target.closest('.game-fav-btn, .game-resume-btn')) openGameDetail(game);
   });
+
+  const resumeBtn = card.querySelector('.game-resume-btn');
+  if (resumeBtn) resumeBtn.addEventListener('click', () => changePause(game, 'resume', resumeBtn));
 
   const favBtn = card.querySelector('.game-fav-btn');
   favBtn.addEventListener('click', (e) => {

@@ -50,7 +50,7 @@ stays on your own network: no accounts and no cloud service in between.
 - **Pause a game and play another.** While a game runs, its panel has a
   **Pause** button: the game is frozen, uses no processor or graphics time and
   gives its memory back, usually its video memory too, until you press
-  **Resume**. Save first, as a restart of the PC loses a paused game. Closing
+  **Resume**. Paused games are listed under **Paused** in the sidebar. Save first, as a restart of the PC loses a paused game. Closing
   the app resumes it. Needs Windows 11, and leaves out games with anti-cheat or
   running as administrator.
 - **Save backups.** Finds a game's save folders, backs them up and restores

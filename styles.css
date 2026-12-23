@@ -1844,9 +1844,46 @@ body {
   font-size: 12px;
 }
 
-/* Hidden games nav entry: count on the right like collections */
+/* Paused and Hidden nav entries: count on the right like collections */
+#pausedNavBtn .collection-count,
 #hiddenNavBtn .collection-count {
   margin-left: auto;
+}
+
+#pausedNavBtn .nav-icon {
+  font-size: 9px;
+}
+
+#pausedNavBtn .collection-count {
+  color: var(--accent-orange);
+  font-weight: 600;
+}
+
+/* Resume on a game's tile, in the Paused view */
+.game-resume-btn {
+  align-self: flex-start;
+  margin: 4px 0;
+  padding: 5px 10px;
+  background: var(--accent);
+  border: none;
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.games-list .game-resume-btn {
+  align-self: center;
+  margin: 0 16px;
+}
+
+.game-resume-btn:hover {
+  filter: brightness(1.1);
+}
+
+.game-resume-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 /* Library data export / import */
