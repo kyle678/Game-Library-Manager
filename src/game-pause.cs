@@ -1,4 +1,4 @@
-// Pauses a running game: hides its windows and freezes its processes, until told to go on.
+// Pauses a running game: minimizes its windows and freezes its processes, until told to go on.
 //
 //   glm-game-pause.exe check <game folder> [program outside it ...]    only says whether it could
 //   glm-game-pause.exe pause <record file> <game folder> [program ...]
@@ -9,8 +9,11 @@
 // when it crashes or is killed, Windows lets the game go on. It ends when stdin closes, which
 // happens when the app closes or crashes. Older Windows can't do this, so there it refuses.
 //
-// Hidden windows don't come back by themselves, so they are written to the record file first.
-// "rescue" shows them again; the app runs it when this program ended without cleaning up.
+// The windows are only minimized, never hidden: hiding its window leaves a Unity game in fullscreen
+// stuck for good, also without a freeze. Their taskbar buttons are taken away, since clicking one
+// makes Windows say the game isn't responding and offer to end it. Which windows these are is
+// written to the record file first: "rescue" brings them back, and the app runs it when this
+// program ended without doing so.
 //
 // Writes one line at a time:
 //   ok <processes>                  (check)
@@ -39,7 +42,7 @@ static class GamePause
     static readonly Regex Others = new Regex(@"^(chrome|msedge|msedgewebview2|firefox|brave|opera|vivaldi|explorer|dwm|csrss|winlogon|sihost|svchost|steam|steamservice|steamwebhelper|gameoverlayui(64)?|EpicGamesLauncher|EpicWebHelper|Discord|GameBar|WerFault|Game Library Manager|glm-.*)\.exe$", RegexOptions.IgnoreCase);
 
     static readonly ManualResetEvent closed = new ManualResetEvent(false), asked = new ManualResetEvent(false);
-    static volatile bool end;
+    static volatile bool end, wanted;   // wanted: the user asked for the game, so it comes to the front
 
     static int Main(string[] args)
     {
@@ -73,7 +76,7 @@ static class GamePause
     /// <summary>What runs from the game's folder, its command's program, and what those started.</summary>
     static List<Proc> Family(string folder, string[] programs)
     {
-        string inside = folder.TrimEnd('\\') + "\\";
+        string inside = Path.GetFullPath(folder).TrimEnd('\\') + "\\";
         var all = new Dictionary<uint, Proc>();
         IntPtr snapshot = CreateToolhelp32Snapshot(2, 0);
         var e = new PROCESSENTRY32 { Size = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32)) };
@@ -185,15 +188,14 @@ static class GamePause
         Save(record, windows);
         // Minimized first: a game in exclusive fullscreen gives the screen, the mouse and its resolution back.
         // This needs the game itself, so it comes before the freeze.
-        foreach (Win w in windows) if (!w.Minimized) ShowWindowAsync(w.Handle, 7);   // SW_SHOWMINNOACTIVE
-        Until(3000, () => windows.All(w => IsIconic(w.Handle) || !IsWindow(w.Handle)));
-        foreach (Win w in windows) ShowWindowAsync(w.Handle, 0);
-        if (!Until(3000, () => windows.All(w => !IsWindowVisible(w.Handle))))
+        foreach (Win w in windows) if (!w.Minimized) ShowWindowAsync(w.Handle, 6);   // SW_MINIMIZE: another window gets the keyboard
+        if (!Until(3000, () => windows.All(w => IsIconic(w.Handle) || !IsWindowVisible(w.Handle))))
         {
             ShowAgain(windows, record);
             Say("no window");
             return 0;
         }
+        Buttons(windows, false);
         Thread.Sleep(300);   // it may let go of the sound and the like when it loses the screen
 
         bool all = true;
@@ -250,7 +252,7 @@ static class GamePause
         while ((line = Console.In.ReadLine()) != null)
         {
             if (line == "close") { end = true; break; }
-            if (line == "resume") break;
+            if (line == "resume") { wanted = true; break; }
         }
         asked.Set();   // also when the app is gone
     }
@@ -289,15 +291,26 @@ static class GamePause
 
     static void ShowAgain(List<Win> windows, string record)
     {
+        Buttons(windows, true);
+        // Switching from a fullscreen game to the app has often minimized it already.
+        if (wanted && windows.Count > 0 && windows.All(w => w.Minimized)) windows[0].Minimized = false;
         for (int i = windows.Count - 1; i >= 0; i--)   // the top one last
-        {
-            Win w = windows[i];
-            ShowWindowAsync(w.Handle, 7);
-            if (!w.Minimized) ShowWindowAsync(w.Handle, 9);   // SW_RESTORE: maximized again if it was
-        }
+            if (!windows[i].Minimized) ShowWindowAsync(windows[i].Handle, 9);   // SW_RESTORE: maximized again if it was
         Win top = windows.FirstOrDefault(w => !w.Minimized);
-        if (top != null && Until(3000, () => IsWindowVisible(top.Handle) && !IsIconic(top.Handle))) SetForegroundWindow(top.Handle);
+        if (top != null && Until(3000, () => !IsIconic(top.Handle))) SetForegroundWindow(top.Handle);
         Forget(record);
+    }
+
+    /// <summary>Puts the taskbar buttons back, or takes them away. Explorer does this, so a frozen game isn't in the way.</summary>
+    static void Buttons(List<Win> windows, bool show)
+    {
+        try
+        {
+            var bar = (ITaskbarList)new TaskbarList();
+            bar.HrInit();
+            foreach (Win w in windows) if (show) bar.AddTab(w.Handle); else bar.DeleteTab(w.Handle);
+        }
+        catch (COMException) { /* no taskbar: Alt+Tab still has it */ }
     }
 
     static void Rescue(string record)
@@ -314,7 +327,7 @@ static class GamePause
             var p = new Proc { Pid = pid };
             About(p);
             GetWindowThreadProcessId(new IntPtr(handle), out now);
-            if (now == pid && p.Started == started && !IsWindowVisible(new IntPtr(handle))) windows.Add(new Win { Handle = new IntPtr(handle), Pid = pid, Minimized = s[3] == "1" });
+            if (now == pid && p.Started == started) windows.Add(new Win { Handle = new IntPtr(handle), Pid = pid, Minimized = s[3] == "1" });
         }
         ShowAgain(windows, record);
         Say("rescued " + windows.Count);
@@ -347,6 +360,9 @@ static class GamePause
         public uint Flags;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Exe;
     }
+    [ComImport, Guid("56FDF344-FD6D-11d0-958A-006097C9A090")] class TaskbarList { }
+    [ComImport, Guid("56FDF342-FD6D-11d0-958A-006097C9A090"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface ITaskbarList { void HrInit(); void AddTab(IntPtr hwnd); void DeleteTab(IntPtr hwnd); }
     delegate bool EnumProc(IntPtr hwnd, IntPtr l);
     [DllImport("ntdll.dll")] static extern int NtCreateProcessStateChange(out IntPtr state, uint access, IntPtr attributes, IntPtr process, ulong reserved);
     [DllImport("ntdll.dll")] static extern int NtChangeProcessState(IntPtr state, IntPtr process, int change, IntPtr info, IntPtr size, ulong reserved);
@@ -366,7 +382,6 @@ static class GamePause
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint what);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int how);
