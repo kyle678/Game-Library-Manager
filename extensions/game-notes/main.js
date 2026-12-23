@@ -133,6 +133,20 @@ function activate(context) {
     if (error) throw new Error(error);
   });
 
+  // An owned game was installed and has a new id: its notes go with it.
+  ctx.on('game-moved', ({ from, to }) => queued(from, () => queued(to, async () => {
+    const entry = ctx && readIndex()[from];
+    if (!entry || readIndex()[to]) return; // notes on the installed game win; the old ones stay on disk
+    const file = fileName(to);
+    await fs.promises.rename(path.join(notesDir(), entry.file), path.join(notesDir(), file));
+    if (!ctx) return;
+    const index = readIndex();
+    index[to] = { ...entry, file };
+    delete index[from];
+    ctx.storage.set('index', index);
+    ctx.ipc.send('changed', pageIndex(index));
+  })).catch(err => ctx && ctx.log.error('Could not move notes:', err)));
+
   ctx.on('game-removed', ({ id }) => {
     const index = readIndex();
     if (!index[id]) return;

@@ -8,7 +8,8 @@
     "start": "electron .",
     "dev": "electron . --dev",
     "build": "node scripts/make-icons.js && electron-builder",
-    "icons": "node scripts/make-icons.js"
+    "icons": "node scripts/make-icons.js",
+    "test": "node --test test/*.test.js"
   },
   "author": "",
   "license": "MIT",

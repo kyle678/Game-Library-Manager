@@ -8,6 +8,7 @@ const Store = require('electron-store');
 const GameScanner = require('./game-scanner');
 const { resolveGamesDir } = require('./game-scanner');
 const { STEAM_GENRES } = require('./steam-appinfo');
+const { StoreInstalls } = require('./store-installs');
 const PlaytimeTracker = require('./playtime-tracker');
 const backup = require('./library-backup');
 const launchCommand = require('./launch-command');
@@ -17,6 +18,7 @@ const accent = require('./accent-icon');
 const { ExtensionHost } = require('./extensions/host');
 const { createExtensionLibrary } = require('./extensions/library');
 const updater = require('./updater');
+const { mergeOwned, libraryFolderFor, moveSavedData, isOwnedId } = require('./owned-games');
 
 // Project root is one level above src/. In an installed build this is inside
 // the read-only app.asar archive, so nothing may be written here.
@@ -230,11 +232,6 @@ function sendToRenderer(channel, payload) {
 
 async function scanAllFolders() {
   const config = loadConfig();
-  if (config.folders.length === 0) {
-    gamesById = new Map();
-    missingById = new Map();
-    return { games: [], noFolders: true, missingFolders: [] };
-  }
 
   const games = [];
   const missingFolders = [];
@@ -281,6 +278,7 @@ async function scanAllFolders() {
   }
 
   const missing = rememberGames(games, config.folders, unreachable);
+  const storeErrors = await addOwnedGames(games, missing);
   for (const game of missing) game.playtime = playtime.stats(game.id);
 
   const customCovers = store.get('customCovers', {});
@@ -295,7 +293,36 @@ async function scanAllFolders() {
   gamesById = new Map(games.map(g => [g.id, g]));
   missingById = new Map(missing.map(g => [g.id, g]));
   console.log(`Scanned ${games.length} games from ${config.folders.length} folder(s); ${missing.length} remembered game(s) not installed`);
-  return { games: [...games, ...missing], noFolders: false, missingFolders };
+  storeInstalls.scanned();
+  return { games: [...games, ...missing], noFolders: config.folders.length === 0, missingFolders, storeErrors };
+}
+
+/**
+ * Adds the games owned in a store that aren't in the library to `missing`, and notes on
+ * the others which stores they are in (see owned-games.js). Nothing of this is saved.
+ * Returns the stores that couldn't be read: [{ label, error }].
+ */
+async function addOwnedGames(games, missing) {
+  const stores = extensions ? await extensions.ownedGames() : [];
+  const { owned, moves } = mergeOwned(games, missing, stores);
+  // The store's own app uninstalls its games, rather than an uninstaller found in the folder.
+  for (const game of games) {
+    if (game.stores.some(s => s.installed && s.canUninstall)) game.hasUninstaller = true;
+  }
+  // Installed, but not in a library folder: the folder that would put that right.
+  for (const game of owned) if (game.missingReason === 'not-scanned') game.folderToAdd = libraryFolderFor(game.path);
+  missing.push(...owned);
+
+  const moved = moveSavedData(store, moves);
+  if (moved.length > 0) {
+    // Tell the page (it keeps its own copy) and extensions.
+    if (extensionLibrary) {
+      const state = extensionLibrary.state();
+      sendToRenderer('library-changed', { favorites: state.favorites, hiddenGames: state.hidden, collections: state.collections });
+    }
+    if (extensions) for (const move of moved) extensions.emit('game-moved', move);
+  }
+  return stores.filter(s => s.error).map(({ label, error }) => ({ label, error }));
 }
 
 // -----------------------------------------------------------------
@@ -1046,6 +1073,57 @@ function shellExecuteWithArgs(file, args, cwd, spawnError, { asAdmin = false } =
   });
 }
 
+// Installs begun from the app, in the stores' own apps.
+const storeInstalls = new StoreInstalls({
+  dir: () => path.join(app.getPath('userData'), 'helpers'),
+  appWindow: () => {
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return null;
+    const handle = mainWindow.getNativeWindowHandle();
+    return handle.length === 8 ? handle.readBigUInt64LE(0) : BigInt(handle.readUInt32LE(0));
+  },
+  progress: async (storeId, ref, since) => (extensions ? extensions.storeProgress(storeId, ref, since) : null),
+  asks: async (storeId, ref) => (extensions ? extensions.storeAsks(storeId, ref) : false),
+  onChange: list => sendToRenderer('store-installs', list),
+  onInstalled: ({ id, label }) => {
+    const game = missingById.get(id);
+    sendToRenderer('store-installed', { name: game ? game.name : '', label });
+    sendToRenderer('stores-changed'); // scan again: it's in its folder now
+  },
+});
+
+/** Opens a store's own app at a game: action 'install' or 'uninstall'. */
+async function openStore(entry, action, game) {
+  const url = extensions && entry ? extensions.storeUrl(entry.store, action, entry.ref) : null;
+  if (!url) return { success: false, error: 'That store isn\'t available. Check Settings → Extensions.' };
+  try {
+    const windows = await extensions.storeWindow(entry.store).catch(() => null);
+    // A store with small windows of its own shows one for uninstalling too.
+    const follow = windows && (action === 'install' || windows.dialogs || windows.closes);
+    await storeInstalls.before(follow ? windows : null);
+    await shell.openExternal(url);
+    if (action === 'uninstall') followRemoval(game, entry);
+    if (action === 'install') {
+      storeInstalls.track({ id: game.id, store: entry.store, label: entry.label, ref: entry.ref, closeWhen: !windows ? null : windows.dialogs ? 'accepted' : windows.closes ? 'downloading' : null });
+    }
+    return { success: true, via: entry.label };
+  } catch (err) {
+    return { success: false, error: `Could not open ${entry.label}: ${err.message}` };
+  }
+}
+
+/** After an uninstall was asked of a store: when the game has gone, scan again. */
+function followRemoval(game, entry) {
+  const dir = entry.installDir || game.path;
+  if (!dir) return;
+  const manifest = entry.store === 'steam' ? path.join(path.dirname(path.dirname(dir)), `appmanifest_${entry.ref}.acf`) : null;
+  const file = manifest && fs.existsSync(manifest) ? manifest : dir;
+  if (!fs.existsSync(file)) return;
+  storeInstalls.trackRemoval(file, () => {
+    sendToRenderer('store-installed', { name: game.name, label: entry.label, removed: true });
+    sendToRenderer('stores-changed');
+  });
+}
+
 async function openSteamUrl(url) {
   try {
     await shell.openExternal(url);
@@ -1181,7 +1259,13 @@ async function loadCoverImage(gameId, kind = 'cover') {
     const suggested = await extensions.metadataImage(game.id, kind);
     if (suggested) return { dataUrl: suggested };
   }
-  const imagePath = kind === 'hero' ? game.heroImage : game.coverImage;
+  let imagePath = kind === 'hero' ? game.heroImage : game.coverImage;
+  if (!imagePath && !game.installed && extensions) {
+    for (const s of game.stores || []) {
+      imagePath = await extensions.storeImage(s.store, s.ref, kind);
+      if (imagePath) break;
+    }
+  }
   if (!imagePath) return { error: 'No image' };
   if (!game.installed && !IMAGE_MIME_TYPES[path.extname(imagePath).toLowerCase()]) return { error: 'No image' };
 
@@ -1214,6 +1298,18 @@ function registerIPCHandlers() {
 
   ipcMain.handle('get-config', async () => {
     return { folders: loadConfig().folders };
+  });
+
+  // The folder an owned game was installed in, when it isn't a library folder yet.
+  ipcMain.handle('add-game-folder', async (event, gameId) => {
+    const game = typeof gameId === 'string' ? missingById.get(gameId) : null;
+    if (!game || !game.folderToAdd) return { success: false, error: 'That folder can\'t be added from here. Use Settings → Library & Data.' };
+    const config = loadConfig();
+    if (!config.folders.some(f => samePath(f, game.folderToAdd))) {
+      config.folders.push(game.folderToAdd);
+      saveConfig(config);
+    }
+    return { success: true, folder: game.folderToAdd };
   });
 
   ipcMain.handle('add-folder', async () => {
@@ -1406,13 +1502,32 @@ function registerIPCHandlers() {
   });
 
   ipcMain.handle('run-uninstaller', async (event, gameId) => {
-    const game = getGame(gameId);
-    if (!game) return { success: false, error: 'Game not found. Try rescanning.' };
+    const game = getKnownGame(gameId);
+    const storeCopy = game && (game.stores || []).find(s => s.installed && s.canUninstall);
+    if (!game || (!game.installed && !storeCopy)) return { success: false, error: 'Game not found. Try rescanning.' };
+
+    if (storeCopy && storeCopy.store !== 'steam') {
+      // Not every store asks before it uninstalls, so the app does.
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: 'Uninstall Game',
+        message: `Uninstall "${game.name}" with ${storeCopy.label}?`,
+        detail: `${storeCopy.label} opens and removes the game from this PC. You still own it and can install it again.`,
+        buttons: ['Cancel', 'Uninstall'],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (response !== 1) return { success: false, canceled: true };
+      return openStore(storeCopy, 'uninstall', game);
+    }
+    // Steam asks itself, in its own small window.
+    if (storeCopy) return openStore(storeCopy, 'uninstall', game);
 
     if (game.appid) {
       // Steam shows its own confirmation dialog.
       const result = await openSteamUrl(`steam://uninstall/${game.appid}`);
-      return { ...result, viaSteam: true };
+      if (result.success) followRemoval(game, { store: 'steam', label: 'Steam', ref: String(game.appid) });
+      return { ...result, via: 'Steam' };
     }
 
     if (!game.uninstallerPath || !fs.existsSync(game.uninstallerPath)) {
@@ -1440,10 +1555,20 @@ function registerIPCHandlers() {
     return openSteamUrl(`steam://install/${game.appid}`);
   });
 
+  // The store's own app, at installing a game that isn't installed.
+  ipcMain.handle('store-install', async (event, gameId, storeId) => {
+    const game = typeof gameId === 'string' ? missingById.get(gameId) : null;
+    const entry = game && (game.stores || []).find(s => s.store === storeId && !s.installed);
+    if (!entry) return { success: false, error: 'That game can\'t be installed from there. Try rescanning.' };
+    return openStore(entry, 'install', game);
+  });
+  ipcMain.handle('store-installs', () => storeInstalls.list());
+
   // Remove a game that isn't installed from the library for good (asks first).
   ipcMain.handle('forget-game', async (event, gameId) => {
     const game = typeof gameId === 'string' ? missingById.get(gameId) : null;
     if (!game) return { success: false, error: getGame(gameId) ? 'This game is installed' : 'Game not found' };
+    if (isOwnedId(game.id)) return { success: false, error: 'You own this game, so it stays in the list. Hide it instead.' };
     const name = (store.get('gamesMetadata', {})[game.id] || {}).customName || game.name;
     const { response } = await dialog.showMessageBox(mainWindow, {
       type: 'warning',
@@ -2484,6 +2609,7 @@ function createExtensionHost() {
       return (result && result.dataUrl) || null;
     },
     appGameSettings: appGameSettings(),
+    onStoresChanged: () => sendToRenderer('stores-changed'),
   });
 
   protocol.handle(EXT_SCHEME, async (request) => {
@@ -2632,6 +2758,7 @@ if (!app.requestSingleInstanceLock()) {
 app.on('before-quit', () => {
   quitting = true;
   hideTray();
+  storeInstalls.stop();
   if (playtime) playtime.stop();
   if (extensions) extensions.shutdown().catch(err => console.error('Extension shutdown failed:', err));
 });

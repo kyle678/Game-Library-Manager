@@ -41,11 +41,31 @@ contextBridge.exposeInMainWorld('api', {
   loadExeIcon: (gameId) => ipcRenderer.invoke('load-exe-icon', gameId),
   runUninstaller: (gameId) => ipcRenderer.invoke('run-uninstaller', gameId),
   steamInstall: (gameId) => ipcRenderer.invoke('steam-install', gameId),
+  storeInstall: (gameId, storeId) => ipcRenderer.invoke('store-install', gameId, storeId),
+  // Installs under way in the stores' own apps: [{ id, store, label, state, done, total, speed }].
+  storeInstalls: () => ipcRenderer.invoke('store-installs'),
+  onStoreInstalls: (callback) => {
+    const listener = (event, list) => callback(list);
+    ipcRenderer.on('store-installs', listener);
+    return () => ipcRenderer.removeListener('store-installs', listener);
+  },
+  onStoreInstalled: (callback) => {
+    const listener = (event, info) => callback(info);
+    ipcRenderer.on('store-installed', listener);
+    return () => ipcRenderer.removeListener('store-installed', listener);
+  },
+  // A store extension was turned on or off, or its list changed: scan again.
+  onStoresChanged: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('stores-changed', listener);
+    return () => ipcRenderer.removeListener('stores-changed', listener);
+  },
   forgetGame: (gameId) => ipcRenderer.invoke('forget-game', gameId),
   getAllMetadata: () => ipcRenderer.invoke('get-all-metadata'),
   editGameMetadata: (gameId, metadata) => ipcRenderer.invoke('edit-game-metadata', gameId, metadata),
   // Config management
   getConfig: () => ipcRenderer.invoke('get-config'),
+  addGameFolder: (gameId) => ipcRenderer.invoke('add-game-folder', gameId),
   addFolder: () => ipcRenderer.invoke('add-folder'),
   removeFolder: (folderPath) => ipcRenderer.invoke('remove-folder', folderPath),
   // Genres suggested by extensions (ctx.genres): [{ id, suggestion | null }]

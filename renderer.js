@@ -249,6 +249,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // An extension changed favorites, hidden games or collections (ctx.library).
   window.api.onLibraryChanged(applyLibraryState);
+  window.api.onStoresChanged(rescanForStores);
+  window.api.onStoreInstalls(showStoreInstalls);
+  window.api.onStoreInstalled(({ name, label, removed }) => showNotification(removed ? `${name} was uninstalled` : name ? `${name} is installed` : `${label} finished installing`, 'success'));
+  window.api.storeInstalls().then(showStoreInstalls).catch(err => console.error('Store installs error:', err));
 
   window.api.onGameSize(({ id, size }) => {
     const game = allGames.find(g => g.id === id);
@@ -901,9 +905,20 @@ async function removeFolder(folderPath) {
 // Game Scanning
 // ===================================
 
-async function scanGames(force = false) {
+let storesTimer = null;
+/** A store extension was turned on or off, or its list changed: scan again, once, when the page is ready. */
+function rescanForStores() {
+  clearTimeout(storesTimer);
+  storesTimer = setTimeout(() => {
+    if (scanning) rescanForStores();
+    else if (libraryLoaded) scanGames(false, { quiet: true });
+  }, 400);
+}
+
+async function scanGames(force = false, { quiet = false } = {}) {
   if (scanning) return;
   scanning = true;
+  const open = modalGameId === null ? null : allGames.find(g => g.id === modalGameId);
   showLoading();
 
   try {
@@ -938,10 +953,11 @@ async function scanGames(force = false) {
 
     if (result.missingFolders && result.missingFolders.length > 0) {
       showNotification(`Folder not found: ${result.missingFolders.join(', ')}`, 'error');
-    } else if (!result.noFolders) {
+    } else if (!result.noFolders && !quiet) {
       const installed = allGames.filter(isInstalled).length;
       showNotification(`Found ${installed} game${installed === 1 ? '' : 's'}`, 'success');
     }
+    for (const { label, error } of result.storeErrors || []) showNotification(`${label}: ${error}`, 'error');
   } catch (err) {
     console.error('Scan error:', err);
     showNotification('Error scanning games', 'error');
@@ -950,8 +966,19 @@ async function scanGames(force = false) {
     libraryLoaded = true;
     hideLoading();
     renderGames();
+    if (open) refreshOpenGame(open);
     extensionsOnGamesChanged();
   }
+}
+
+/** After a scan: the open panel shows the game as it is now. An owned game has a new id once it's installed. */
+function refreshOpenGame(before) {
+  if (modalGameId !== before.id) return;
+  const sameCopy = g => (g.stores || []).some(s => (before.stores || []).some(b => b.store === s.store && b.ref === s.ref));
+  const now = allGames.find(g => g.id === before.id) || allGames.find(sameCopy);
+  if (!now) closeModal();
+  // Left alone when nothing changed, so an edit under way in the panel isn't lost.
+  else if (now.id !== before.id || isInstalled(now) !== isInstalled(before) || now.missingReason !== before.missingReason) openGameDetail(now);
 }
 
 /**
@@ -966,7 +993,7 @@ function migrateStoredIds() {
     if (!byFolderName.has(key)) byFolderName.set(key, []);
     byFolderName.get(key).push(game.id);
   }
-  const isLegacy = (entry) => typeof entry === 'string' && !/[\\/]/.test(entry);
+  const isLegacy = (entry) => typeof entry === 'string' && !/[\\/]/.test(entry) && !entry.startsWith('owned:');
   const convert = (entry) => (isLegacy(entry) && byFolderName.get(entry.toLowerCase())) || [entry];
 
   if ([...favorites].some(isLegacy)) {
@@ -992,14 +1019,20 @@ function isInstalled(game) {
   return game.installed !== false;
 }
 
-/** Is the "Show uninstalled" filter on? */
-function showingUninstalled() {
-  return filterValues.get(UNINSTALLED_FILTER) === true;
+/** Is it a game owned in a store that was never found on this PC (not one that was uninstalled)? */
+function isOwnedOnly(game) {
+  return game.source === 'store';
 }
 
-/** The games the library can show: installed ones, plus uninstalled ones while that filter is on. */
+/** Does the "Show" filter include games that aren't installed? */
+function showingUninstalled() {
+  return isFilterOn(libraryFilters.get(UNINSTALLED_FILTER), filterValues.get(UNINSTALLED_FILTER));
+}
+
+/** The games the library can show: what the "Show" filter says, installed ones unless it's on. */
 function libraryGames() {
-  return showingUninstalled() ? allGames : allGames.filter(isInstalled);
+  if (!showingUninstalled()) return allGames.filter(isInstalled);
+  return filterValues.get(UNINSTALLED_FILTER) === 'both' ? allGames : allGames.filter(g => !isInstalled(g));
 }
 
 /** Games shown in the library: everything except hidden games, or only those in the Hidden view. */
@@ -1114,7 +1147,7 @@ function showEmptyState(searchTerm) {
     const uninstalled = allGames.length;
     title.textContent = 'No Games Found';
     message.textContent = uninstalled > 0
-      ? `No installed games were found in your folders. ${uninstalled} uninstalled game${uninstalled === 1 ? ' is' : 's are'} kept in your library: turn on "Show uninstalled" above to see ${uninstalled === 1 ? 'it' : 'them'}.`
+      ? `No installed games were found in your folders. ${uninstalled} game${uninstalled === 1 ? '' : 's'} you have aren't installed: choose "Not installed" under Show above to see ${uninstalled === 1 ? 'it' : 'them'}.`
       : 'No games were found in your folders. Check them in Settings, or scan again.';
     button.textContent = 'Scan Games';
   } else {
@@ -1157,9 +1190,33 @@ tileBadges.add({
     tone: 'muted',
     title: game.missingReason === 'library-offline'
       ? `Its library folder can't be reached right now (${game.library})`
-      : 'Not installed any more. Its play time and settings are kept.',
+      : game.missingReason === 'not-scanned'
+        ? `Installed in a folder that isn't in Settings → Library & Data (${game.path})`
+        : isOwnedOnly(game) ? 'You own it; it isn\'t installed on this PC.' : 'Not installed any more. Its play time and settings are kept.',
   }),
 });
+
+// Which store a game that isn't installed is in, and on any game whether it's borrowed.
+tileBadges.add({
+  id: 'store',
+  owner: 'app',
+  render(game) {
+    const stores = game.stores || [];
+    if (!isInstalled(game)) {
+      return stores.length === 0 ? '' : { text: stores.map(storeName).join(' + '), tone: 'info', title: `In your library on ${stores.map(storeName).join(' and ')}` };
+    }
+    const copy = stores.find(s => s.installed);
+    if (!copy || copy.access === 'own') return '';
+    return copy.access === 'family'
+      ? { text: storeName(copy), tone: 'info', title: 'Shared by a family member; you don\'t own it yourself.' }
+      : { text: `No ${copy.label} license`, tone: 'warning', title: `It's installed, but your ${copy.label} account has no license for it any more, so it may not start.` };
+  },
+});
+
+/** A store's name on a game: "Steam", or "Steam family" for a borrowed copy. */
+function storeName(entry) {
+  return entry.access === 'family' ? `${entry.label} family` : entry.label;
+}
 
 /**
  * The badges on a tile or list row, from tileBadges. render(game) returns text,
@@ -1206,6 +1263,7 @@ function createGameCard(game, badges = tileBadges.list()) {
   card.innerHTML = `
     <div class="game-cover">${coverPlaceholderHTML(name)}</div>
     <div class="game-info">
+      ${installProgressHTML(game.id)}
       <div class="game-name" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
       ${badgesHTML(game, badges)}
       <div class="game-meta">
@@ -1316,10 +1374,10 @@ function hasSuggestedImage(game, kind) {
 
 async function loadCover(game) {
   try {
-    if (game.coverImage || hasSuggestedImage(game, 'cover')) {
+    if (game.coverImage || isOwnedOnly(game) || hasSuggestedImage(game, 'cover')) {
       const result = await window.api.loadCoverImage(game.id, 'cover');
       if (result.dataUrl) return { src: result.dataUrl, kind: 'cover' };
-      console.warn(`Cover failed for ${game.name}:`, result.error);
+      if (game.coverImage) console.warn(`Cover failed for ${game.name}:`, result.error);
     }
     if (game.executables.length > 0) {
       const result = await window.api.loadExeIcon(game.id);
@@ -1334,7 +1392,7 @@ async function loadCover(game) {
 async function loadHero(game) {
   if (heroCache.has(game.id)) return heroCache.get(game.id);
   let src = null;
-  if (game.heroImage || hasSuggestedImage(game, 'hero')) {
+  if (game.heroImage || isOwnedOnly(game) || hasSuggestedImage(game, 'hero')) {
     try {
       const result = await window.api.loadCoverImage(game.id, 'hero');
       src = result.dataUrl || null;
@@ -1695,8 +1753,8 @@ function showPanelMoreMenu(game, button) {
     ...coverItems,
     { label: coverItems.length > 0 ? 'Use a picture from this PC…' : 'Change cover…', onSelect: () => chooseCover(game) },
     game.customCover ? { label: 'Reset cover', onSelect: () => resetCover(game) } : null,
-    installed && game.hasUninstaller ? { label: 'Uninstall…', separatorBefore: true, onSelect: () => runUninstaller(game) } : null,
-    !installed ? { label: 'Remove from library…', separatorBefore: true, onSelect: () => forgetGame(game) } : null,
+    (installed && game.hasUninstaller) || uninstallableElsewhere(game) ? { label: 'Uninstall…', separatorBefore: true, onSelect: () => runUninstaller(game) } : null,
+    !installed && !isOwnedOnly(game) ? { label: 'Remove from library…', separatorBefore: true, onSelect: () => forgetGame(game) } : null,
   ].filter(Boolean);
   showPopupMenu({ items, anchor: button, label: `${displayName(game)}: more actions`, className: 'panel-more-menu' });
 }
@@ -2035,7 +2093,8 @@ function detailsSectionHTML(game, extraRows = '') {
   const rows = [
     ['Folder', game.path],
     ['Library', game.libraryLabel || game.library || ''],
-    ['Source', game.source === 'steam' ? `Steam${game.appid ? ` (app ${game.appid})` : ''}` : 'Game folder'],
+    isOwnedOnly(game) ? null : ['Source', game.source === 'steam' ? `Steam${game.appid ? ` (app ${game.appid})` : ''}` : 'Game folder'],
+    (game.stores || []).length > 0 ? ['Stores', game.stores.map(s => storeName(s) + (s.installed ? ' (installed)' : '')).join(', ')] : null,
     installed ? ['Executables', String(game.executables.length)] : null,
   ].filter(r => r && r[1]);
   return panelSectionHTML({
@@ -2129,7 +2188,21 @@ function renderGameDetail(game) {
 
 /** Why a remembered game isn't installed, for its tile badge and panel. */
 function uninstalledLabel(game) {
-  return game.missingReason === 'library-offline' ? 'Offline' : 'Uninstalled';
+  return { 'library-offline': 'Offline', 'not-installed': 'Not installed', 'not-scanned': 'Installed elsewhere' }[game.missingReason] || 'Uninstalled';
+}
+
+/** The stores a game that isn't installed can be installed from: [{ id, name }]. */
+function installChoices(game) {
+  if (isInstalled(game) || game.missingReason === 'library-offline' || game.missingReason === 'not-scanned') return [];
+  const choices = (game.stores || []).filter(s => !s.installed && s.access !== 'none').map(s => ({ id: s.store, name: storeName(s) }));
+  // A remembered Steam game can be installed without the Steam Library extension too.
+  if (choices.length === 0 && game.appid && !isOwnedOnly(game)) choices.push({ id: 'steam', name: 'Steam' });
+  return choices;
+}
+
+/** Can a store's app uninstall this game though it isn't in a scanned folder? */
+function uninstallableElsewhere(game) {
+  return game.missingReason === 'not-scanned' && game.stores.some(s => s.installed && s.canUninstall);
 }
 
 /**
@@ -2139,11 +2212,15 @@ function uninstalledLabel(game) {
  */
 function renderUninstalledGameDetail(game) {
   const name = displayName(game);
-  const isSteam = game.source === 'steam';
+  const stores = (game.stores || []).map(storeName);
+  if (stores.length === 0 && game.source === 'steam') stores.push('Steam');
+  const elsewhere = game.missingReason === 'not-scanned';
   const offline = game.missingReason === 'library-offline';
   const lastSeen = game.lastSeen ? new Date(game.lastSeen).toLocaleDateString() : null;
   const note = offline
     ? `Its library folder can't be reached right now: ${game.library}. Connect the drive and rescan, and it's back.`
+    : elsewhere ? `It's installed in ${game.path}, which isn't in one of your library folders. ${game.folderToAdd ? `Add ${game.folderToAdd} to play it from here. Everything in that folder will show as a game.` : 'Add the folder it\'s in under Settings → Library & Data to play it from here.'}`
+    : isOwnedOnly(game) ? 'You own this game. The store\'s own app installs it, and it shows here once that has finished. To play it from here, its folder must be one of your library folders.'
     : `It wasn't found in ${game.libraryLabel || game.library} at the last scan${lastSeen ? ` (last seen installed on ${lastSeen})` : ''}. Install it again to the same folder and it becomes installed again, with its play time and settings.`;
 
   modalContent.innerHTML = `
@@ -2151,20 +2228,23 @@ function renderUninstalledGameDetail(game) {
       <div class="placeholder-bg"><span>▦</span></div>
       <div class="game-detail-overlay">
         <h2 class="game-detail-title">${escapeHtml(name)}</h2>
-        <span class="game-detail-status not-installed">${offline ? '○ Library offline' : '○ Not installed'}${isSteam ? ' · Steam' : ''}${hiddenGames.has(game.id) ? ' · Hidden' : ''}</span>
+        <span class="game-detail-status not-installed">${offline ? '○ Library offline' : elsewhere ? '○ Installed elsewhere' : '○ Not installed'}${stores.map(s => ` · ${escapeHtml(s)}`).join('')}${hiddenGames.has(game.id) ? ' · Hidden' : ''}</span>
       </div>
     </div>
 
     <div class="game-detail-body">
       <div class="game-detail-actions">
-        ${isSteam && game.appid && !offline ? '<button class="action-btn launch" data-action="steam-install" title="Open Steam\'s install dialog for this game">⤓ Install via Steam</button>' : ''}
+        ${installChoices(game).map((c, i) => `<button class="action-btn ${i === 0 ? 'launch' : 'secondary'}" data-action="store-install" data-store="${escapeHtml(c.id)}" title="Opens ${escapeHtml(c.name)}'s own app to install this game">⤓ Install via ${escapeHtml(c.name)}</button>`).join('')}
+        ${elsewhere && game.folderToAdd ? `<button class="action-btn launch" data-action="add-game-folder" title="${escapeHtml(game.folderToAdd)}">+ Add its folder to the library</button>` : ''}
         <button class="action-btn secondary" data-action="favorite">${favoriteLabel(game)}</button>
         <button class="action-btn secondary icon-only" data-action="more" title="More actions" aria-label="More actions">⋯</button>
       </div>
 
+      <div id="modalInstall">${installProgressHTML(game.id)}</div>
+
       <p class="setting-hint uninstalled-note">${escapeHtml(note)}</p>
 
-      ${statsHTML([
+      ${isOwnedOnly(game) ? '' : statsHTML([
         [game.folderSize ? formatSize(game.folderSize) : '—', 'Last Size', 'game-detail-size'],
         [playtimeLabel(game) || '\u2014', 'Play Time', 'game-detail-playtime'],
         [lastPlayedLabel(game), 'Last Played', 'game-detail-lastplayed'],
@@ -2184,14 +2264,75 @@ function renderUninstalledGameDetail(game) {
   `;
 }
 
-async function steamInstall(game) {
+// Installs under way in the stores' own apps: game id -> { store, label, state, done, total, speed }.
+const storeInstalls = new Map();
+
+/** The progress line of a game being installed, or ''. */
+function installProgressHTML(gameId) {
+  const install = storeInstalls.get(gameId);
+  if (!install) return '';
+  const known = install.total !== null && install.done !== null;
+  const percent = known ? Math.floor(install.done / install.total * 100) : null;
+  const what = { asking: `${install.label} needs your answer`, queued: `Waiting in ${install.label}`, downloading: 'Downloading', paused: 'Paused', finishing: 'Finishing', installed: 'Installed' }[install.state];
+  const amount = known && install.state !== 'finishing' ? ` ${percent}%` : '';
+  let numbers = '';
+  if (install.total !== null && (install.state === 'downloading' || install.state === 'paused')) {
+    // One decimal always, so the text doesn't change width all the time.
+    const short = bytes => formatSize(bytes).replace(/^[\d.]+/, n => Number(n).toFixed(1));
+    numbers = known ? `${short(install.done)} of ${short(install.total)}` : short(install.total);
+    if (typeof install.speed === 'number') numbers += ` · ${short(install.speed)}/s`;
+  }
+  const title = numbers ? `${numbers} from ${install.label}` : install.label;
+  return `<div class="install-progress${known ? '' : ' is-unknown'}" title="${escapeHtml(title)}">
+    <span>${escapeHtml(what + amount)}</span>
+    <progress max="100" ${known ? `value="${percent}"` : ''} aria-label="${escapeHtml(what)}"></progress>
+    ${numbers ? `<span class="install-numbers">${escapeHtml(numbers)}</span>` : ''}
+  </div>`;
+}
+
+/** Show the installs under way, on their tiles and in the open panel, without drawing the library again. */
+function showStoreInstalls(list) {
+  const changed = new Set([...storeInstalls.keys(), ...list.map(i => i.id)]);
+  storeInstalls.clear();
+  for (const install of list) storeInstalls.set(install.id, install);
+  for (const id of changed) {
+    const html = installProgressHTML(id);
+    const info = cardElements.has(id) && cardElements.get(id).querySelector('.game-info');
+    if (info) {
+      const old = info.querySelector('.install-progress');
+      if (old) old.remove();
+      info.insertAdjacentHTML('afterbegin', html);
+    }
+    const panel = modalGameId === id && modalContent.querySelector('#modalInstall');
+    if (panel) panel.innerHTML = html;
+  }
+}
+
+/** Make the folder a store installed this game in a library folder, and scan it. */
+async function addGameFolder(game) {
   try {
-    const result = await window.api.steamInstall(game.id);
-    if (!result.success) showNotification(result.error || 'Could not open Steam', 'error');
-    else showNotification('Opened Steam\'s install dialog. Rescan once it has finished installing.', 'info');
+    const result = await window.api.addGameFolder(game.id);
+    if (!result.success) { showNotification(result.error, 'error'); return; }
+    showNotification(`Added ${result.folder}`, 'success');
+    rescanForStores();
   } catch (err) {
-    console.error('Steam install error:', err);
-    showNotification('Could not open Steam', 'error');
+    console.error('Add folder error:', err);
+    showNotification('Could not add the folder', 'error');
+  }
+}
+
+/** Open a store's own app at installing the game. */
+async function storeInstall(game, storeId) {
+  const choice = installChoices(game).find(c => c.id === storeId);
+  if (!choice) return;
+  try {
+    const known = (game.stores || []).some(s => s.store === storeId);
+    const result = known ? await window.api.storeInstall(game.id, storeId) : await window.api.steamInstall(game.id);
+    if (!result.success) showNotification(result.error || `Could not open ${choice.name}`, 'error');
+    else showNotification(`Opened ${choice.name} to install ${displayName(game)}`, 'info');
+  } catch (err) {
+    console.error('Store install error:', err);
+    showNotification(`Could not open ${choice.name}`, 'error');
   }
 }
 
@@ -2314,8 +2455,11 @@ function handleModalAction(e) {
     case 'uninstall':
       runUninstaller(game);
       break;
-    case 'steam-install':
-      steamInstall(game);
+    case 'store-install':
+      storeInstall(game, target.dataset.store);
+      break;
+    case 'add-game-folder':
+      addGameFolder(game);
       break;
     case 'forget-game':
       forgetGame(game);
@@ -2472,8 +2616,8 @@ async function runUninstaller(game) {
       return;
     }
     closeModal();
-    showNotification(result.viaSteam
-      ? 'Opened Steam\'s uninstall dialog — rescan once it finishes'
+    showNotification(result.via
+      ? `Opened ${result.via} to uninstall it`
       : 'Uninstaller started — rescan once it finishes', 'info');
   } catch (err) {
     console.error('Uninstaller error:', err);
@@ -2860,6 +3004,7 @@ libraryFilters.add({
   options(games) {
     const folders = new Map();
     for (const game of games) {
+      if (!game.library) continue; // owned in a store, not in any folder
       const entry = folders.get(game.library) || { label: game.libraryLabel, count: 0 };
       entry.count++;
       folders.set(game.library, entry);
@@ -2873,27 +3018,59 @@ libraryFilters.add({
   test: (game, value) => game.library === value,
 });
 
-// Uninstalled games are left out of the library unless this is on. Its test
-// keeps every game: libraryGames() does the work, because a toggle filter can
-// only narrow the list. Shown only when there are uninstalled games.
+// Games that aren't installed (uninstalled ones, and ones owned in a store) are left
+// out of the library unless this says otherwise. 'all' is every filter's "off" value, so
+// here it means the usual view: installed games. libraryGames() does the work, because
+// a filter's test can only narrow the list. Shown only when there are games that aren't installed.
 const UNINSTALLED_FILTER = 'uninstalled';
 libraryFilters.add({
   id: UNINSTALLED_FILTER,
   owner: 'app',
-  label: 'Show uninstalled',
-  type: 'toggle',
-  title: 'Also show games that are no longer installed (or whose drive isn\'t connected). They keep their play time, collections and notes.',
+  label: 'Show',
+  type: 'select',
+  title: 'Installed games, games that aren\'t installed (uninstalled, on a drive that isn\'t connected, or owned in a store), or both.',
+  options() {
+    const games = allGames.filter(g => !hiddenGames.has(g.id));
+    const installed = games.filter(isInstalled).length;
+    return [
+      ['all', `Installed (${installed})`],
+      ['not-installed', `Not installed (${games.length - installed})`],
+      ['both', `Both (${games.length})`],
+    ];
+  },
   test: () => true,
 });
 
-/** Show the "Show uninstalled" toggle only when there are uninstalled games, with their count. */
+// Which store a game is in. Shown only when a store extension found games.
+const STORE_FILTER = 'store';
+const storeKey = s => `${s.store}${s.access === 'family' ? ':family' : ''}`;
+libraryFilters.add({
+  id: STORE_FILTER,
+  owner: 'app',
+  label: 'Store',
+  type: 'select',
+  options(games) {
+    const stores = new Map();
+    for (const game of games) {
+      for (const s of game.stores || []) {
+        const entry = stores.get(storeKey(s)) || { label: storeName(s), count: 0 };
+        entry.count++;
+        stores.set(storeKey(s), entry);
+      }
+    }
+    return [['all', 'All stores'], ...[...stores].sort((a, b) => compareText(a[1].label, b[1].label)).map(([key, { label, count }]) => [key, `${label} (${count})`])];
+  },
+  test: (game, value) => (game.stores || []).some(s => storeKey(s) === value),
+});
+
+/** Show the "Show" and "Store" filters only when they have something to choose. */
 function updateUninstalledToggle() {
   const group = document.querySelector(`#filterGroups [data-filter-id="${UNINSTALLED_FILTER}"]`);
   if (!group) return;
-  const count = allGames.filter(g => !isInstalled(g) && !hiddenGames.has(g.id)).length;
-  group.style.display = count > 0 || showingUninstalled() ? '' : 'none';
-  const button = group.querySelector('.filter-toggle');
-  if (button) button.textContent = `Show uninstalled (${count})`;
+  const any = allGames.some(g => !isInstalled(g) && !hiddenGames.has(g.id));
+  group.style.display = any || showingUninstalled() ? '' : 'none';
+  const storeGroup = document.querySelector(`#filterGroups [data-filter-id="${STORE_FILTER}"]`);
+  if (storeGroup) storeGroup.style.display = allGames.some(g => (g.stores || []).length > 0) ? '' : 'none';
 }
 
 function compareText(a, b) {
@@ -2964,6 +3141,7 @@ function setupFilterBar() {
     const group = e.target.closest('[data-filter-id]');
     if (!group || !e.target.matches('select')) return;
     filterValues.set(group.dataset.filterId, e.target.value);
+    if (group.dataset.filterId === UNINSTALLED_FILTER) populateFilters(); // the genre and folder counts change
     renderGames();
   });
   box.addEventListener('click', (e) => {
@@ -2973,7 +3151,6 @@ function setupFilterBar() {
     const on = filterValues.get(group.dataset.filterId) !== true;
     filterValues.set(group.dataset.filterId, on);
     button.setAttribute('aria-pressed', String(on));
-    if (group.dataset.filterId === UNINSTALLED_FILTER) populateFilters(); // the genre and folder counts change
     renderGames();
   });
   libraryFilters.onChange(() => {
@@ -3043,7 +3220,7 @@ function genresRowHTML(game) {
   if (game.customGenres) {
     source = '<span class="genre-source">(edited)</span>';
   } else if (fromSteam) {
-    source = '<span class="genre-source">(from Steam)</span>';
+    source = `<span class="genre-source">(from ${isOwnedOnly(game) ? 'the store' : 'Steam'})</span>`;
   } else if (game.genreSuggestion && game.genreSuggestion.notAGame) {
     source = `<span class="genre-source">(${escapeHtml(game.genreSuggestion.source)} thinks this isn't a game)</span>`;
     if (!hiddenGames.has(game.id)) source += '<button class="link-btn" data-action="toggle-hidden">◌ Hide it</button>';
@@ -3155,10 +3332,14 @@ function setupToolbarButtons() {
 for (const item of [
   { id: 'launch', label: 'Launch', when: game => isInstalled(game) && Boolean(game.launchTarget), onClick: game => launchGame(game) },
   {
-    id: 'steam-install',
-    label: 'Install via Steam',
-    when: game => !isInstalled(game) && Boolean(game.appid) && game.missingReason !== 'library-offline',
-    onClick: game => steamInstall(game),
+    id: 'store-install',
+    label: (game) => {
+      const choices = installChoices(game);
+      return choices.length === 1 ? `Install via ${choices[0].name}` : 'Install…';
+    },
+    when: game => installChoices(game).length > 0,
+    // Owned in several stores: the game's window has a button for each.
+    onClick: game => (installChoices(game).length === 1 ? storeInstall(game, installChoices(game)[0].id) : openGameDetail(game)),
   },
   { id: 'details', label: 'Show details', onClick: game => openGameDetail(game) },
   {
@@ -3181,7 +3362,7 @@ for (const item of [
       if (modalGameId === game.id) applyLibraryButtons(game);
     },
   },
-  { id: 'forget', label: 'Remove from library…', when: game => !isInstalled(game), onClick: game => forgetGame(game) },
+  { id: 'forget', label: 'Remove from library…', when: game => !isInstalled(game) && !isOwnedOnly(game), onClick: game => forgetGame(game) },
 ]) {
   gameMenuItems.add({ ...item, owner: 'app' });
 }

@@ -1,0 +1,129 @@
+/**
+ * Following a download made by a store's own app. The stores write no running figure
+ * anywhere, but they do log when a download starts, stops and ends, and how much it will
+ * write to disk; and Windows counts what a program has written. Together: how far it is.
+ *
+ * An estimate: the count includes the little a store writes for itself (a percent or two),
+ * so it stops at 99% until the log says the download is done.
+ */
+const fs = require('fs');
+const { spawn } = require('child_process');
+
+const fsp = fs.promises;
+const FIRST_READ = 4 * 1024 * 1024; // of a log that is already there
+const IDLE_MS = 10000;
+
+/** Gives the lines added to a log since the last time, also when it is replaced by a new one. */
+class LogTail {
+  constructor() {
+    this.file = null;
+    this.offset = 0;
+    this.rest = Buffer.alloc(0);
+  }
+
+  async lines(file) {
+    const handle = await fsp.open(file, 'r').catch(() => null);
+    if (!handle) return [];
+    try {
+      const { size } = await handle.stat();
+      if (file !== this.file || size < this.offset) {
+        this.offset = file !== this.file ? Math.max(0, size - FIRST_READ) : 0;
+        this.file = file;
+        this.rest = Buffer.alloc(0);
+      }
+      const buf = Buffer.alloc(Math.min(size - this.offset, FIRST_READ));
+      const { bytesRead } = await handle.read(buf, 0, buf.length, this.offset);
+      this.offset += bytesRead;
+      const data = Buffer.concat([this.rest, buf.subarray(0, bytesRead)]);
+      const end = data.lastIndexOf(10) + 1; // an unfinished last line waits for the next time
+      this.rest = data.subarray(end);
+      return data.toString('utf8', 0, end).split(/\r?\n/).filter(Boolean);
+    } finally {
+      await handle.close();
+    }
+  }
+}
+
+/** What a program has written since it started, in bytes. Runs only while it is being asked. */
+class WriteMeter {
+  constructor(program) {
+    this.program = program; // 'steam.exe'
+    this.child = null;
+    this.value = null;
+    this.idle = null;
+  }
+
+  /** The latest count, or null when it isn't known (yet). */
+  written() {
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => this.stop(), IDLE_MS);
+    if (!this.child) this._start();
+    return this.value;
+  }
+
+  _start() {
+    // Ends with the app, whatever happens to it.
+    const script = `while (Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue) {
+      $sum = (Get-CimInstance Win32_Process -Filter "Name='${this.program}'" -Property WriteTransferCount | Measure-Object WriteTransferCount -Sum).Sum
+      [Console]::Out.WriteLine([string][uint64]$sum); Start-Sleep -Milliseconds 1000 }`;
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    this.child = child;
+    child.stdout.on('data', (chunk) => {
+      const last = String(chunk).trim().split(/\s+/).pop();
+      if (this.child === child && /^\d+$/.test(last)) this.value = Number(last);
+    });
+    const gone = () => { if (this.child === child) { this.child = null; this.value = null; } };
+    child.on('error', gone);
+    child.on('exit', gone);
+  }
+
+  stop() {
+    clearTimeout(this.idle);
+    if (this.child) this.child.kill();
+    this.child = null;
+    this.value = null;
+  }
+}
+
+/**
+ * Downloads by the store's id for the game: note() what the log says, ask with progress().
+ * A change is { state, done?, total?, size? }: total is what the download writes to disk in
+ * all, size what comes over the network (packed, so less).
+ */
+class Downloads {
+  constructor(meter) {
+    this.meter = meter;
+    this.games = new Map(); // ref -> { state, done, total, at }
+    this.seen = new Map(); // ref -> the count when last asked
+  }
+
+  note(ref, at, change) {
+    this.games.set(ref, { done: 0, total: null, size: null, ...this.games.get(ref), ...change, at });
+  }
+
+  /**
+   * What is known of a download noted since then: { state, done, total }, or null. In bytes
+   * downloaded, as the stores show it, when its size is known.
+   */
+  progress(ref, since) {
+    const now = this.meter.written();
+    const before = this.seen.get(ref);
+    if (now !== null) this.seen.set(ref, now);
+    const game = this.games.get(ref);
+    if (!game || game.at < since) return null;
+    const counted = now !== null && before !== undefined;
+    if (game.state === 'downloading') {
+      if (counted && now > before) game.done += now - before;
+      if (counted) game.known = true;
+    }
+    const known = game.total && (game.known || game.done > 0);
+    const total = game.size || game.total;
+    return { state: game.state, done: known ? Math.round(Math.min(game.done / game.total, 0.99) * total) : null, total };
+  }
+
+  stop() {
+    this.meter.stop();
+  }
+}
+
+module.exports = { LogTail, WriteMeter, Downloads };

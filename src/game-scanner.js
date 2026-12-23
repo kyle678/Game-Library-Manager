@@ -149,11 +149,10 @@ class GameScanner {
       }
     }
 
-    // Genres come from the Steam client's appinfo cache, next to librarycache.
+    // Genres come from the Steam client's app details, next to librarycache.
     const appIds = [...this.steamManifests.values()].map(m => m.appid);
     for (const cacheDir of this.steamCacheDirs) {
-      const appinfo = path.join(path.dirname(cacheDir), 'appinfo.vdf');
-      const genres = await loadSteamGenres(appinfo, appIds);
+      const genres = await loadSteamGenres(path.dirname(cacheDir), appIds);
       if (genres.size > 0) {
         this.steamGenres = genres;
         break;
