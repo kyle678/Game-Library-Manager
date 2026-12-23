@@ -209,13 +209,43 @@ async function currentAccount(steamDir) {
   return Number(BigInt(id) & 0xffffffffn);
 }
 
-/** Installed apps: Map of app id -> { dir, name }. */
-async function installedApps(steamDir) {
+/** Steam's library folders, its own first. */
+async function libraryDirs(steamDir) {
   const text = await fsp.readFile(path.join(steamDir, 'steamapps', 'libraryfolders.vdf'), 'utf8').catch(() => '');
   const dirs = new Set([steamDir]);
   for (const entry of Object.values(parseVdf(text).libraryfolders || {})) if (entry && entry.path) dirs.add(path.resolve(entry.path));
+  return dirs;
+}
+
+/**
+ * How an app's download is doing, from the manifest Steam keeps of it:
+ * { state, done, total } (bytes), or null when Steam has no manifest of it.
+ */
+function downloadOf(manifestText) {
+  const app = parseVdf(manifestText).appstate;
+  if (!app || !app.appid) return null;
+  const flags = Number(app.stateflags) || 0;
+  if (flags === 4) return { state: 'installed' };
+  const total = Number(app.bytestodownload) || 0;
+  const done = Number(app.bytesdownloaded) || 0;
+  if (flags & 0x200) return { state: 'paused', done, total }; // 512: update paused
+  if (total === 0) return { state: 'queued' };
+  return { state: done >= total ? 'finishing' : 'downloading', done, total };
+}
+
+async function downloadProgress(steamDir, appId) {
+  for (const dir of await libraryDirs(steamDir)) {
+    const text = await fsp.readFile(path.join(dir, 'steamapps', `appmanifest_${appId}.acf`), 'utf8').catch(() => null);
+    const progress = text && downloadOf(text);
+    if (progress) return progress;
+  }
+  return null;
+}
+
+/** Installed apps: Map of app id -> { dir, name }. */
+async function installedApps(steamDir) {
   const apps = new Map();
-  for (const dir of dirs) {
+  for (const dir of await libraryDirs(steamDir)) {
     const steamapps = path.join(dir, 'steamapps');
     for (const file of await fsp.readdir(steamapps).catch(() => [])) {
       if (!/^appmanifest_\d+\.acf$/i.test(file)) continue;
@@ -271,4 +301,4 @@ async function readSteam(steamDir) {
   return { steamDir: dir, accountId, licenses, packages, apps, installed: await installedApps(dir) };
 }
 
-module.exports = { SteamFilesError, DEAD_LICENSE, parseVdf, parsePackages, parseLicenses, protobufFields, UniformRandomStream, installedApps, currentAccount, readSteam };
+module.exports = { SteamFilesError, DEAD_LICENSE, parseVdf, parsePackages, parseLicenses, protobufFields, UniformRandomStream, installedApps, downloadOf, downloadProgress, currentAccount, readSteam };

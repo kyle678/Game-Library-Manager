@@ -250,6 +250,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   // An extension changed favorites, hidden games or collections (ctx.library).
   window.api.onLibraryChanged(applyLibraryState);
   window.api.onStoresChanged(rescanForStores);
+  window.api.onStoreInstalls(showStoreInstalls);
+  window.api.onStoreInstalled(({ name, label }) => showNotification(name ? `${name} is installed` : `${label} finished installing`, 'success'));
+  window.api.storeInstalls().then(showStoreInstalls).catch(err => console.error('Store installs error:', err));
 
   window.api.onGameSize(({ id, size }) => {
     const game = allGames.find(g => g.id === id);
@@ -1248,6 +1251,7 @@ function createGameCard(game, badges = tileBadges.list()) {
   card.innerHTML = `
     <div class="game-cover">${coverPlaceholderHTML(name)}</div>
     <div class="game-info">
+      ${installProgressHTML(game.id)}
       <div class="game-name" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
       ${badgesHTML(game, badges)}
       <div class="game-meta">
@@ -2204,7 +2208,7 @@ function renderUninstalledGameDetail(game) {
   const note = offline
     ? `Its library folder can't be reached right now: ${game.library}. Connect the drive and rescan, and it's back.`
     : elsewhere ? `It's installed in ${game.path}, which isn't one of your library folders. Add the folder it's in under Settings → Library & Data to play it from here.`
-    : isOwnedOnly(game) ? 'You own this game. The store\'s own app installs it; rescan once that has finished. To play it from here, its folder must be one of your library folders.'
+    : isOwnedOnly(game) ? 'You own this game. The store\'s own app installs it, and it shows here once that has finished. To play it from here, its folder must be one of your library folders.'
     : `It wasn't found in ${game.libraryLabel || game.library} at the last scan${lastSeen ? ` (last seen installed on ${lastSeen})` : ''}. Install it again to the same folder and it becomes installed again, with its play time and settings.`;
 
   modalContent.innerHTML = `
@@ -2222,6 +2226,8 @@ function renderUninstalledGameDetail(game) {
         <button class="action-btn secondary" data-action="favorite">${favoriteLabel(game)}</button>
         <button class="action-btn secondary icon-only" data-action="more" title="More actions" aria-label="More actions">⋯</button>
       </div>
+
+      <div id="modalInstall">${installProgressHTML(game.id)}</div>
 
       <p class="setting-hint uninstalled-note">${escapeHtml(note)}</p>
 
@@ -2245,6 +2251,43 @@ function renderUninstalledGameDetail(game) {
   `;
 }
 
+// Installs under way in the stores' own apps: game id -> { store, label, state, done, total }.
+const storeInstalls = new Map();
+
+/** The progress line of a game being installed, or ''. */
+function installProgressHTML(gameId) {
+  const install = storeInstalls.get(gameId);
+  if (!install) return '';
+  const known = install.total !== null && install.done !== null;
+  const percent = known ? Math.floor(install.done / install.total * 100) : null;
+  const what = { queued: `Waiting in ${install.label}`, downloading: 'Downloading', paused: 'Paused', finishing: 'Finishing' }[install.state];
+  const amount = known && install.state !== 'finishing' ? ` ${percent}%` : '';
+  const title = install.total === null ? install.label
+    : known ? `${formatSize(install.done)} of ${formatSize(install.total)} from ${install.label}` : `${formatSize(install.total)} from ${install.label}`;
+  return `<div class="install-progress${known ? '' : ' is-unknown'}" title="${escapeHtml(title)}">
+    <span>${escapeHtml(what + amount)}</span>
+    <progress max="100" ${known ? `value="${percent}"` : ''} aria-label="${escapeHtml(what)}"></progress>
+  </div>`;
+}
+
+/** Show the installs under way, on their tiles and in the open panel, without drawing the library again. */
+function showStoreInstalls(list) {
+  const changed = new Set([...storeInstalls.keys(), ...list.map(i => i.id)]);
+  storeInstalls.clear();
+  for (const install of list) storeInstalls.set(install.id, install);
+  for (const id of changed) {
+    const html = installProgressHTML(id);
+    const info = cardElements.has(id) && cardElements.get(id).querySelector('.game-info');
+    if (info) {
+      const old = info.querySelector('.install-progress');
+      if (old) old.remove();
+      info.insertAdjacentHTML('afterbegin', html);
+    }
+    const panel = modalGameId === id && modalContent.querySelector('#modalInstall');
+    if (panel) panel.innerHTML = html;
+  }
+}
+
 /** Open a store's own app at installing the game. */
 async function storeInstall(game, storeId) {
   const choice = installChoices(game).find(c => c.id === storeId);
@@ -2253,7 +2296,7 @@ async function storeInstall(game, storeId) {
     const known = (game.stores || []).some(s => s.store === storeId);
     const result = known ? await window.api.storeInstall(game.id, storeId) : await window.api.steamInstall(game.id);
     if (!result.success) showNotification(result.error || `Could not open ${choice.name}`, 'error');
-    else showNotification(`Opened ${choice.name} to install ${displayName(game)}. Rescan once it has finished.`, 'info');
+    else showNotification(`Opened ${choice.name} to install ${displayName(game)}`, 'info');
   } catch (err) {
     console.error('Store install error:', err);
     showNotification(`Could not open ${choice.name}`, 'error');

@@ -894,9 +894,11 @@ class ExtensionHost {
         /**
          * Add a game store, so games owned there show in the library even when they
          * aren't installed: { id, label, games(), installUrl(ref), uninstallUrl?(ref),
-         * image?(ref, kind) }. games() is asked at every scan and resolves to
+         * image?(ref, kind), progress?(ref, since), window? }. games() is asked at every scan and resolves to
          * [{ ref, name, genres?, access?, installed?, installDir? }]; the URLs open the
-         * store's own app; image() resolves to an image file's path, or null.
+         * store's own app; image() resolves to an image file's path, or null; progress()
+         * says how an install begun since then is doing, as { state, done?, total? } or null;
+         * window is { process, title, dialogs?, closes? }, the store's window (see README).
          * Removed when the extension is turned off. Returns an unregister function.
          */
         register(def) {
@@ -1022,6 +1024,20 @@ class ExtensionHost {
     const url = typeof make === 'function' ? make.call(store, ref) : null;
     // Only links that belong to a store's app: never a web page, a file or a script.
     return typeof url === 'string' && /^(?!https?:|file:|javascript:|data:)[a-z][a-z0-9+.-]{2,}:\/\//i.test(url) ? url : null;
+  }
+
+  /** How an install through a store is doing: { state, done?, total? }, or null when nothing is known. */
+  async storeProgress(storeId, ref, since) {
+    const store = this._store(storeId);
+    return store && typeof store.progress === 'function' ? store.progress(ref, since) : null;
+  }
+
+  /** The store's window, for keeping it in place during an install: { process, title, dialogs, closes }, or null. */
+  async storeWindow(storeId) {
+    const store = this._store(storeId);
+    const w = store && (typeof store.window === 'function' ? await store.window() : store.window);
+    if (!w || !/^[\w .-]{1,64}$/.test(w.process || '') || typeof w.title !== 'string' || !w.title) return null;
+    return { process: w.process, title: w.title.slice(0, 200), dialogs: w.dialogs === true, closes: w.closes === true };
   }
 
   /** A store's cover or banner for a game, as a file path, or null. */

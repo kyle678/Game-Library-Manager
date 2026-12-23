@@ -42,6 +42,18 @@ contextBridge.exposeInMainWorld('api', {
   runUninstaller: (gameId) => ipcRenderer.invoke('run-uninstaller', gameId),
   steamInstall: (gameId) => ipcRenderer.invoke('steam-install', gameId),
   storeInstall: (gameId, storeId) => ipcRenderer.invoke('store-install', gameId, storeId),
+  // Installs under way in the stores' own apps: [{ id, store, label, state, done, total }].
+  storeInstalls: () => ipcRenderer.invoke('store-installs'),
+  onStoreInstalls: (callback) => {
+    const listener = (event, list) => callback(list);
+    ipcRenderer.on('store-installs', listener);
+    return () => ipcRenderer.removeListener('store-installs', listener);
+  },
+  onStoreInstalled: (callback) => {
+    const listener = (event, info) => callback(info);
+    ipcRenderer.on('store-installed', listener);
+    return () => ipcRenderer.removeListener('store-installed', listener);
+  },
   // A store extension was turned on or off, or its list changed: scan again.
   onStoresChanged: (callback) => {
     const listener = () => callback();

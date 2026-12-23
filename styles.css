@@ -2540,6 +2540,50 @@ body {
   color: var(--text-secondary);
 }
 
+/* A game being installed by its store's app */
+.install-progress {
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.install-progress progress {
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-top: 4px;
+  border: 0;
+  appearance: none;
+  background: var(--border-color);
+}
+
+.install-progress progress::-webkit-progress-bar { background: var(--border-color); }
+.install-progress progress::-webkit-progress-value { background: var(--accent); }
+.install-progress.is-unknown progress { display: none; }
+
+/* On a tile: over the bottom of the cover, so the row keeps its height */
+.games-grid .install-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  margin-top: -9px; /* .game-info's padding */
+  margin-bottom: 0;
+  transform: translateY(-100%);
+  padding: 6px 10px 8px;
+  background: rgba(10, 11, 13, 0.88);
+}
+
+.games-list .install-progress {
+  flex-shrink: 0;
+  width: 110px;
+  margin: 0 14px 0 0;
+}
+
+#modalInstall .install-progress {
+  margin-bottom: 14px;
+  font-size: 14px;
+}
+
 .uninstalled-note {
   margin: 0 0 16px;
 }

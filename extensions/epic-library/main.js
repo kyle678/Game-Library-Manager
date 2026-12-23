@@ -11,10 +11,12 @@
 // ===================================
 const path = require('path');
 const { readEpic, ownedGames, pictureUrl } = require('./epic-files');
+const { DownloadLog, closesToTray } = require('./downloads');
 const { ImageStore } = require('../_stores/images');
 
 let ctx = null;
 let images = null;
+let downloads = null;
 let epic = null; // the last read
 let status = null; // what the settings section shows
 
@@ -56,11 +58,18 @@ function activate(context) {
     ctx.stores.refresh();
     return settings;
   });
-  ctx.stores.register({ id: 'epic', label: 'Epic', games, image, installUrl: link('install'), uninstallUrl: link('uninstall') });
+  downloads = new DownloadLog();
+  ctx.stores.register({
+    id: 'epic', label: 'Epic', games, image, installUrl: link('install'), uninstallUrl: link('uninstall'),
+    progress: (ref, since) => downloads.progress(ref, since),
+    // Epic asks in its main window. Closed once the install is accepted, if closing only hides it.
+    window: async () => ({ process: 'EpicGamesLauncher', title: 'Epic Games Launcher', closes: await closesToTray() }),
+  });
 }
 
 function deactivate() {
   images.cancelAll();
+  downloads = null;
   ctx = null;
   epic = null;
   status = null;

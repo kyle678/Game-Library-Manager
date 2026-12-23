@@ -8,6 +8,7 @@ const Store = require('electron-store');
 const GameScanner = require('./game-scanner');
 const { resolveGamesDir } = require('./game-scanner');
 const { STEAM_GENRES } = require('./steam-appinfo');
+const { StoreInstalls } = require('./store-installs');
 const PlaytimeTracker = require('./playtime-tracker');
 const backup = require('./library-backup');
 const launchCommand = require('./launch-command');
@@ -1069,12 +1070,36 @@ function shellExecuteWithArgs(file, args, cwd, spawnError, { asAdmin = false } =
   });
 }
 
+// Installs begun from the app, in the stores' own apps.
+const storeInstalls = new StoreInstalls({
+  dir: () => path.join(app.getPath('userData'), 'helpers'),
+  appWindow: () => {
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return null;
+    const handle = mainWindow.getNativeWindowHandle();
+    return handle.length === 8 ? handle.readBigUInt64LE(0) : BigInt(handle.readUInt32LE(0));
+  },
+  progress: async (storeId, ref, since) => (extensions ? extensions.storeProgress(storeId, ref, since) : null),
+  onChange: list => sendToRenderer('store-installs', list),
+  onInstalled: ({ id, label }) => {
+    const game = missingById.get(id);
+    sendToRenderer('store-installed', { name: game ? game.name : '', label });
+    sendToRenderer('stores-changed'); // scan again: it's in its folder now
+  },
+});
+
 /** Opens a store's own app at a game: action 'install' or 'uninstall'. */
-async function openStore(entry, action) {
+async function openStore(entry, action, game) {
   const url = extensions && entry ? extensions.storeUrl(entry.store, action, entry.ref) : null;
   if (!url) return { success: false, error: 'That store isn\'t available. Check Settings → Extensions.' };
   try {
+    const windows = await extensions.storeWindow(entry.store).catch(() => null);
+    // A store with small windows of its own shows one for uninstalling too.
+    const follow = windows && (action === 'install' || windows.dialogs);
+    await storeInstalls.before(follow ? windows : null);
     await shell.openExternal(url);
+    if (action === 'install') {
+      storeInstalls.track({ id: game.id, store: entry.store, label: entry.label, ref: entry.ref, closeWhenStarted: Boolean(windows && windows.closes) });
+    }
     return { success: true, via: entry.label };
   } catch (err) {
     return { success: false, error: `Could not open ${entry.label}: ${err.message}` };
@@ -1463,8 +1488,10 @@ function registerIPCHandlers() {
         cancelId: 0,
       });
       if (response !== 1) return { success: false, canceled: true };
-      return openStore(storeCopy, 'uninstall');
+      return openStore(storeCopy, 'uninstall', game);
     }
+    // Steam asks itself, in its own small window.
+    if (storeCopy) return openStore(storeCopy, 'uninstall', game);
 
     if (game.appid) {
       // Steam shows its own confirmation dialog.
@@ -1502,8 +1529,9 @@ function registerIPCHandlers() {
     const game = typeof gameId === 'string' ? missingById.get(gameId) : null;
     const entry = game && (game.stores || []).find(s => s.store === storeId && !s.installed);
     if (!entry) return { success: false, error: 'That game can\'t be installed from there. Try rescanning.' };
-    return openStore(entry, 'install');
+    return openStore(entry, 'install', game);
   });
+  ipcMain.handle('store-installs', () => storeInstalls.list());
 
   // Remove a game that isn't installed from the library for good (asks first).
   ipcMain.handle('forget-game', async (event, gameId) => {
@@ -2699,6 +2727,7 @@ if (!app.requestSingleInstanceLock()) {
 app.on('before-quit', () => {
   quitting = true;
   hideTray();
+  storeInstalls.stop();
   if (playtime) playtime.stop();
   if (extensions) extensions.shutdown().catch(err => console.error('Extension shutdown failed:', err));
 });

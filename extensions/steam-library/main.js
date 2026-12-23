@@ -11,7 +11,7 @@
 // ===================================
 const fs = require('fs');
 const path = require('path');
-const { readSteam } = require('./steam-files');
+const { readSteam, downloadProgress } = require('./steam-files');
 const { ownedGames, artworkUrls } = require('./owned');
 const { ImageStore } = require('../_stores/images');
 
@@ -82,7 +82,12 @@ function activate(context) {
     ctx.stores.refresh();
     return settings;
   });
-  ctx.stores.register({ id: 'steam', label: 'Steam', games, image, installUrl: link('install'), uninstallUrl: link('uninstall') });
+  ctx.stores.register({
+    id: 'steam', label: 'Steam', games, image, installUrl: link('install'), uninstallUrl: link('uninstall'),
+    progress: async ref => (steam ? downloadProgress(steam.steamDir, ref) : null),
+    // Steam asks in a small window of its own. Closing the big one leaves Steam running in the tray.
+    window: { process: 'steamwebhelper', title: 'Steam', dialogs: true },
+  });
 }
 
 function deactivate() {

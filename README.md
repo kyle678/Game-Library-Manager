@@ -38,7 +38,7 @@ stays on your own network: no accounts and no cloud service in between.
   subfolder. Games you uninstall stay in the library, marked as not installed.
 - **Games you own but haven't installed**, from Steam and Epic, with their
   covers: choose **Not installed** under **Show**, and install one through its
-  store. A game you own in both shows once. No sign-in: the lists come from the
+  store, with the store's window over the app and the download shown on the game. A game you own in both shows once. No sign-in: the lists come from the
   stores' own files on your PC.
 - **Emulators are first-class.** Give a game a custom launch command (yuzu with
   `-f -g "{folder}\game.nsp"`, for example) and it launches, tracks play time
