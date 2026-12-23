@@ -88,6 +88,8 @@ function activate(context) {
   ctx.stores.register({
     id: 'steam', label: 'Steam', games, image, installUrl: link('install'), uninstallUrl: link('uninstall'),
     progress: async (ref, since) => (steam ? downloads.progress(steam.steamDir, ref, since) : null),
+    // The game has an agreement, which Steam shows in its big window after the small one.
+    asks: ref => Boolean(steam && steam.apps.get(Number(ref)) && steam.apps.get(Number(ref)).eulas),
     // Steam asks in a small window of its own. Closing the big one leaves Steam running in the tray.
     window: { process: 'steamwebhelper', title: 'Steam', dialogs: true },
   });

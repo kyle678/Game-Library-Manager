@@ -14,7 +14,8 @@ const SOURCE = path.join(__dirname, 'store-window.cs');
 const POLL_MS = 1000;
 const GIVE_UP_MS = 15 * 60 * 1000; // no download began: the user closed the store's window
 const GONE_POLLS = 5; // a download that isn't there this many times was cancelled
-const STATES = ['queued', 'downloading', 'paused', 'finishing', 'installed', 'cancelled'];
+const DECIDE_MS = 4000; // after the store's small window went: time for the install to show up
+const STATES = ['asking', 'queued', 'downloading', 'paused', 'finishing', 'installed', 'cancelled'];
 
 /** Builds the helper once per version of its source; resolves to the exe. */
 async function buildHelper(dir) {
@@ -58,6 +59,7 @@ class StoreInstalls {
    * @param {() => string} o.dir where the helper is built
    * @param {() => bigint|null} o.appWindow the app's window handle
    * @param {(store: string, ref: string, since: number) => Promise<object|null>} o.progress
+   * @param {(store: string, ref: string) => Promise<boolean>} o.asks may the store ask something first (an agreement)?
    * @param {(list: object[]) => void} o.onChange the installs under way, after any change
    * @param {(install: object) => void} o.onInstalled
    */
@@ -65,6 +67,7 @@ class StoreInstalls {
     this.o = o;
     this.installs = new Map(); // `${store}:${ref}` -> install
     this.helper = null;
+    this.current = null; // the install whose windows the helper keeps
     this.timer = null;
     this.polling = false;
   }
@@ -76,6 +79,7 @@ class StoreInstalls {
   /** Call right before opening the store's link. Never throws. */
   async before(windows) {
     this.stopHelper();
+    this.current = null;
     if (!windows || process.platform !== 'win32') return;
     try {
       const app = this.o.appWindow();
@@ -89,7 +93,12 @@ class StoreInstalls {
       await new Promise((resolve, reject) => {
         child.once('error', reject);
         child.once('exit', resolve);
-        child.stdout.once('data', resolve);
+        child.stdout.on('data', (chunk) => {
+          resolve();
+          if (this.helper !== child) return;
+          if (/gone/.test(chunk)) this.dialogGone();
+          if (/left/.test(chunk) && this.current) this.current.left = true;
+        });
         setTimeout(resolve, 3000);
       });
     } catch (err) {
@@ -99,8 +108,9 @@ class StoreInstalls {
   }
 
   /** Follow a game's download from now on. */
-  track({ id, store, label, ref, closeWhenStarted }) {
-    this.installs.set(`${store}:${ref}`, { id, store, label, ref, since: Date.now(), closeWhenStarted, progress: null, gone: 0 });
+  track({ id, store, label, ref, closeWhen = null }) {
+    this.current = { id, store, label, ref, since: Date.now(), closeWhen, progress: null, gone: 0, left: false };
+    this.installs.set(`${store}:${ref}`, this.current);
     if (!this.timer) this.timer = setInterval(() => this.poll(), POLL_MS);
   }
 
@@ -111,7 +121,17 @@ class StoreInstalls {
     try {
       for (const [key, install] of [...this.installs]) {
         if (install.finished) continue;
-        const progress = cleanProgress(await this.o.progress(install.store, install.ref, install.since).catch(() => null));
+        let progress = cleanProgress(await this.o.progress(install.store, install.ref, install.since).catch(() => null));
+        if (progress && progress.state === 'asking') {
+          this.showStore(install);
+          // Closed without an answer: no longer shown on the game, but still followed for a
+          // while, in case the answer comes later.
+          if (install.left) {
+            if (install.progress) { install.progress = null; changed = true; }
+            progress = null;
+          }
+          if (Date.now() - install.since > GIVE_UP_MS) progress = null;
+        }
         if (this.installs.get(key) !== install) continue;
         if (!progress) {
           install.gone++;
@@ -120,7 +140,12 @@ class StoreInstalls {
           continue;
         }
         install.gone = 0;
-        if (install.closeWhenStarted) { install.closeWhenStarted = false; this.closeStore(); }
+        // Only once the install is certain: before that, the store may still have something to ask.
+        const started = progress.state !== 'asking' && !(install.closeWhen === 'downloading' && progress.state === 'queued');
+        if (started && install.closeWhen) {
+          install.closeWhen = null;
+          if (this.current === install) this.closeStore();
+        }
         if (progress.state === 'installed' || progress.state === 'cancelled') {
           if (progress.state === 'installed') {
             // Shown as installed until the library has been scanned again.
@@ -148,6 +173,27 @@ class StoreInstalls {
     if (finished.length > 0) this.o.onChange(this.list());
   }
 
+  /** The store's small window went: the user went on, is asked something in the big one, or stopped. */
+  dialogGone() {
+    const install = this.current;
+    if (!install) { this.closeStore(); return; } // uninstalling: nothing follows
+    setTimeout(async () => {
+      if (this.current !== install || !install.closeWhen || install.progress) return;
+      const asks = await this.o.asks(install.store, install.ref).catch(() => true);
+      if (this.current !== install || !install.closeWhen || install.progress) return;
+      // When in doubt it is shown: a question behind the app would never be answered.
+      if (asks) this.showStore(install);
+      else this.closeStore();
+    }, DECIDE_MS);
+  }
+
+  /** Put the store's main window over the app, once: it has a question. */
+  showStore(install) {
+    if (this.current !== install || install.shown || !this.helper) return;
+    install.shown = true;
+    this.helper.stdin.write('show\n');
+  }
+
   /** Close the store's main window, if this install opened it. */
   closeStore() {
     if (this.helper) this.helper.stdin.write('close\n');
@@ -160,6 +206,7 @@ class StoreInstalls {
 
   stop() {
     this.stopHelper();
+    this.current = null;
     clearInterval(this.timer);
     this.timer = null;
     this.installs.clear();

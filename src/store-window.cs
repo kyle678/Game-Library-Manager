@@ -8,8 +8,12 @@
 // "main": the install steps are in the store's main window (Epic), which is placed over the app.
 //
 // Writes "ready" once it knows which windows were open already: those are never touched.
-// The main window is closed (to the tray, which both stores do) when the last small window
-// has gone, or when "close" arrives on stdin. Ends by itself, and when stdin closes.
+// Writes "gone" when the last small window has gone (the app then says what's next: it can't
+// be told from here whether the user went on, is asked something else, or stopped), and "left"
+// when the user closed the main window. Reads from stdin:
+//   show    the store asks something in its main window: put that over the app
+//   close   done: close the main window (to the tray, which both stores do) and end
+// Ends too when stdin closes.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -33,6 +37,7 @@ static class StoreWindow
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO i);
@@ -45,7 +50,7 @@ static class StoreWindow
     static IntPtr app;
     static string process, mainTitle;
     static readonly Dictionary<uint, bool> ours = new Dictionary<uint, bool>();
-    static volatile bool closeAsked, ended;
+    static volatile bool closeAsked, showAsked, ended;
 
     static bool OfStore(IntPtr h)
     {
@@ -92,6 +97,8 @@ static class StoreWindow
         SetWindowPos(h, IntPtr.Zero, x, y, 0, 0, NOSIZE | NOACTIVATE | ASYNC);
     }
 
+    static void Say(string word) { Console.Out.WriteLine(word); Console.Out.Flush(); }
+
     static void CloseAll(HashSet<IntPtr> mains)
     {
         foreach (var h in mains) if (IsWindow(h) && IsWindowVisible(h)) PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
@@ -111,19 +118,22 @@ static class StoreWindow
         var input = new Thread(() =>
         {
             string line;
-            while ((line = Console.In.ReadLine()) != null) if (line.Trim() == "close") closeAsked = true;
+            while ((line = Console.In.ReadLine()) != null)
+            {
+                if (line.Trim() == "close") closeAsked = true;
+                if (line.Trim() == "show") showAsked = true;
+            }
             ended = true;
         });
         input.IsBackground = true;
         input.Start();
-        Console.Out.WriteLine("ready");
-        Console.Out.Flush();
+        Say("ready");
 
         var mains = new HashSet<IntPtr>();       // opened since, by this install
         var placed = new Dictionary<IntPtr, int>(); // window over the app -> its size when placed
         var started = DateTime.UtcNow;
         var lastSeen = started;                   // when a small window was last open
-        bool hadDialog = false, closed = false;
+        bool hadDialog = false, saidGone = false, saidLeft = false, shown = false;
         RECT appWas = new RECT();
         GetWindowRect(app, out appWas);
 
@@ -142,7 +152,7 @@ static class StoreWindow
                 if (before.Contains(h)) continue;
                 bool main = IsMain(h);
                 bool over = dialogs ? !main && IsDialog(h) : main;
-                if (main && mains.Add(h) && dialogs) SetWindowPos(h, app, 0, 0, 0, 0, NOSIZE | NOMOVE | NOACTIVATE | ASYNC);
+                if (main && mains.Add(h) && dialogs && !shown) SetWindowPos(h, app, 0, 0, 0, 0, NOSIZE | NOMOVE | NOACTIVATE | ASYNC);
                 if (!over) continue;
                 if (dialogs) dialogOpen = true;
                 RECT r;
@@ -155,10 +165,26 @@ static class StoreWindow
                 else if (appInFront && dialogs) SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, NOSIZE | NOMOVE | NOACTIVATE | ASYNC);
             }
 
-            if (dialogOpen) { hadDialog = true; lastSeen = now; closed = false; }
+            if (dialogOpen) { hadDialog = true; lastSeen = now; saidGone = false; }
             // A moment's wait: a second step (an agreement) can follow the first.
-            if (hadDialog && !dialogOpen && !closed && now - lastSeen > TimeSpan.FromSeconds(1)) { CloseAll(mains); mains.Clear(); closed = true; }
-            if (hadDialog && now - lastSeen > TimeSpan.FromSeconds(20)) break;
+            if (hadDialog && !dialogOpen && !saidGone && now - lastSeen > TimeSpan.FromSeconds(1)) { Say("gone"); saidGone = true; }
+            if (showAsked && !shown && !dialogOpen)
+            {
+                shown = true;
+                foreach (var h in mains)
+                {
+                    if (!IsWindow(h) || !IsWindowVisible(h)) continue;
+                    if (!IsZoomed(h)) Center(h);
+                    SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, NOSIZE | NOMOVE | ASYNC);
+                    SetForegroundWindow(h);
+                }
+            }
+            if (mains.Count > 0 && !saidLeft)
+            {
+                bool any = false;
+                foreach (var h in mains) if (IsWindow(h) && IsWindowVisible(h)) any = true;
+                if (!any && !dialogOpen) { Say("left"); saidLeft = true; }
+            }
             if (dialogs && !hadDialog && now - started > TimeSpan.FromSeconds(IDLE_SECONDS)) break;
             if (closeAsked) { CloseAll(mains); break; }
             Thread.Sleep(dialogOpen || now - started > TimeSpan.FromSeconds(20) ? 100 : 30);

@@ -894,7 +894,8 @@ class ExtensionHost {
         /**
          * Add a game store, so games owned there show in the library even when they
          * aren't installed: { id, label, games(), installUrl(ref), uninstallUrl?(ref),
-         * image?(ref, kind), progress?(ref, since), window? }. games() is asked at every scan and resolves to
+         * image?(ref, kind), progress?(ref, since),
+         * asks?(ref), window? }. games() is asked at every scan and resolves to
          * [{ ref, name, genres?, access?, installed?, installDir? }]; the URLs open the
          * store's own app; image() resolves to an image file's path, or null; progress()
          * says how an install begun since then is doing, as { state, done?, total? } or null;
@@ -1030,6 +1031,12 @@ class ExtensionHost {
   async storeProgress(storeId, ref, since) {
     const store = this._store(storeId);
     return store && typeof store.progress === 'function' ? store.progress(ref, since) : null;
+  }
+
+  /** May the store ask something more before it installs this game (an agreement)? */
+  async storeAsks(storeId, ref) {
+    const store = this._store(storeId);
+    return Boolean(store && typeof store.asks === 'function' && await store.asks(ref));
   }
 
   /** The store's window, for keeping it in place during an install: { process, title, dialogs, closes }, or null. */

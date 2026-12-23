@@ -26,6 +26,8 @@ function parseLine(line, started = () => false) {
 class SteamDownloads {
   constructor(meter = new WriteMeter('steam.exe')) {
     this.tail = new LogTail();
+    this.uiTail = new LogTail();
+    this.agreements = new Map(); // agreement -> { ref, at }: shown, not accepted yet
     this.downloads = new Downloads(meter);
   }
 
@@ -40,8 +42,20 @@ class SteamDownloads {
       if (entry) this.downloads.note(entry.ref, entry.at, entry.change);
     }
     const logged = this.downloads.progress(ref, from);
-    if (!manifest || manifest.state === 'installed') return manifest;
+    if (!manifest) return await this._asking(steamDir, ref, from) ? { state: 'asking' } : null;
+    if (manifest.state === 'installed') return manifest;
     return logged || { state: manifest.state, total: manifest.total };
+  }
+
+  /** Is Steam showing an agreement of this game (EULA) that hasn't been accepted? */
+  async _asking(steamDir, ref, from) {
+    for (const line of await this.uiTail.lines(path.join(steamDir, 'logs', 'webhelper_js.txt'))) {
+      const m = /^\[(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)\] SteamUI: INFO: (prompt for|accepted) eula ((\d+)_\S+)/.exec(line);
+      if (!m) continue;
+      if (m[3] === 'accepted') this.agreements.delete(m[4]);
+      else this.agreements.set(m[4], { ref: m[5], at: new Date(`${m[1]}T${m[2]}`).getTime() });
+    }
+    return [...this.agreements.values()].some(a => a.ref === ref && a.at >= from);
   }
 
   stop() {

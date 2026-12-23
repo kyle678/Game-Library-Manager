@@ -1080,6 +1080,7 @@ const storeInstalls = new StoreInstalls({
     return handle.length === 8 ? handle.readBigUInt64LE(0) : BigInt(handle.readUInt32LE(0));
   },
   progress: async (storeId, ref, since) => (extensions ? extensions.storeProgress(storeId, ref, since) : null),
+  asks: async (storeId, ref) => (extensions ? extensions.storeAsks(storeId, ref) : false),
   onChange: list => sendToRenderer('store-installs', list),
   onInstalled: ({ id, label }) => {
     const game = missingById.get(id);
@@ -1099,7 +1100,7 @@ async function openStore(entry, action, game) {
     await storeInstalls.before(follow ? windows : null);
     await shell.openExternal(url);
     if (action === 'install') {
-      storeInstalls.track({ id: game.id, store: entry.store, label: entry.label, ref: entry.ref, closeWhenStarted: Boolean(windows && windows.closes) });
+      storeInstalls.track({ id: game.id, store: entry.store, label: entry.label, ref: entry.ref, closeWhen: !windows ? null : windows.dialogs ? 'accepted' : windows.closes ? 'downloading' : null });
     }
     return { success: true, via: entry.label };
   } catch (err) {

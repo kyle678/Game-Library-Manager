@@ -115,6 +115,76 @@ test('an install is followed until it is installed or gone', async () => {
   assert.equal(installs.timer, null);
 });
 
+test('Steam: an agreement that waits for an answer is noticed', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glm-steam-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  fs.mkdirSync(path.join(dir, 'logs'));
+  const say = text => fs.appendFileSync(path.join(dir, 'logs', 'webhelper_js.txt'), `[2026-12-23 00:03:32] SteamUI: INFO: ${text}\r\n`);
+  const steam = new SteamDownloads(fakeMeter());
+  const at = () => steam.progress(dir, '10', new Date('2026-12-23T00:03:29').getTime());
+  assert.equal(await at(), null);
+  say('prompt for eula 99_eula_0');
+  assert.equal(await at(), null);
+  say('prompt for eula 10_eula_0');
+  assert.deepEqual(await at(), { state: 'asking' });
+  say('accepted eula 10_eula_0');
+  assert.equal(await at(), null);
+});
+
+test('the store stays open while it asks, and closes once the install is accepted', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const run = ({ asks, closeWhen = 'accepted' }) => {
+    const said = [];
+    const run = { now: null, said };
+    run.installs = new StoreInstalls({ dir: () => '', appWindow: () => null, progress: async () => run.now, asks: async () => asks, onChange() {}, onInstalled() {} });
+    run.installs.helper = { stdin: { write: w => said.push(w.trim()), end() {} } };
+    run.installs.track({ id: 'a', store: 's', label: 'S', ref: '1', closeWhen });
+    t.after(() => run.installs.stop());
+    return run;
+  };
+  const wait = async () => { t.mock.timers.tick(5000); await new Promise(setImmediate); };
+
+  const agreement = run({ asks: true });
+  agreement.installs.dialogGone();
+  agreement.now = { state: 'asking' };
+  await agreement.installs.poll();
+  await agreement.installs.poll();
+  await wait();
+  assert.deepEqual(agreement.said, ['show']);
+  agreement.now = { state: 'queued' };
+  await agreement.installs.poll();
+  assert.deepEqual(agreement.said, ['show', 'close']);
+
+  const stopped = run({ asks: false });
+  stopped.installs.dialogGone();
+  await wait();
+  assert.deepEqual(stopped.said, ['close']);
+
+  const unsure = run({ asks: true }); // nothing in the log, but the game has an agreement
+  unsure.installs.dialogGone();
+  await wait();
+  assert.deepEqual(unsure.said, ['show']);
+
+  const left = run({ asks: true }); // closed without an answer
+  left.now = { state: 'asking' };
+  await left.installs.poll();
+  assert.equal(left.installs.list().length, 1);
+  left.installs.current.left = true;
+  for (let i = 0; i < 8; i++) await left.installs.poll();
+  assert.equal(left.installs.list().length, 0);
+  left.now = { state: 'downloading' }; // answered later after all
+  await left.installs.poll();
+  assert.equal(left.installs.list().length, 1);
+
+  const epic = run({ asks: false, closeWhen: 'downloading' });
+  epic.now = { state: 'queued' };
+  await epic.installs.poll();
+  assert.deepEqual(epic.said, []);
+  epic.now = { state: 'downloading' };
+  await epic.installs.poll();
+  assert.deepEqual(epic.said, ['close']);
+});
+
 test('progress from a store is checked', () => {
   assert.equal(cleanProgress({ state: 'odd' }), null);
   assert.deepEqual(cleanProgress({ state: 'downloading', done: 9, total: 5 }), { state: 'downloading', done: 5, total: 5 });

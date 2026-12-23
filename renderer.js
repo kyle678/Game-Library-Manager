@@ -2272,7 +2272,7 @@ function installProgressHTML(gameId) {
   if (!install) return '';
   const known = install.total !== null && install.done !== null;
   const percent = known ? Math.floor(install.done / install.total * 100) : null;
-  const what = { queued: `Waiting in ${install.label}`, downloading: 'Downloading', paused: 'Paused', finishing: 'Finishing', installed: 'Installed' }[install.state];
+  const what = { asking: `${install.label} needs your answer`, queued: `Waiting in ${install.label}`, downloading: 'Downloading', paused: 'Paused', finishing: 'Finishing', installed: 'Installed' }[install.state];
   const amount = known && install.state !== 'finishing' ? ` ${percent}%` : '';
   const title = install.total === null ? install.label
     : known ? `${formatSize(install.done)} of ${formatSize(install.total)} from ${install.label}` : `${formatSize(install.total)} from ${install.label}`;
