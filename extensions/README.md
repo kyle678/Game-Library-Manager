@@ -331,8 +331,8 @@ folder streams. See **Programs the game starts** under Game Streaming.
 (store key `knownGames`). When a game's folder is no longer found, the game
 stays in the library with `installed: false`, keeping its play time,
 favorites, collections, custom name, genres and cover, and your extension's
-data for it. The user sees it only after turning on **Show uninstalled** in the
-filter bar (off by default), dimmed and labelled. When it's installed again
+data for it. The user sees it only after choosing **Not installed** or **Both** under
+**Show** in the filter bar, dimmed and labelled. When it's installed again
 to the same folder it's simply installed again (same id). The user can remove
 it from the library for good (**✕ Remove from Library**, with a
 confirmation), which emits [`'game-removed'`](#ctx-reference).
@@ -341,6 +341,10 @@ confirmation), which emits [`'game-removed'`](#ctx-reference).
   game's folder wasn't there; `'library-offline'` when the library folder
   itself couldn't be reached (an unplugged drive, a scan error). Offline games
   come back as installed once the drive does.
+  *1.6.94:* for a game that a [store extension](#stores) lists and no scan ever found,
+  `'not-installed'`, or `'not-scanned'` when the store has it installed in a folder that
+  isn't one of the user's library folders. These have `source: 'store'`, an id starting
+  with `owned:`, no `library`, and an empty `path` (`'not-scanned'`: its folder).
 - `lastSeen`: when a scan last found it installed (ms since 1970), or `null`.
 - `executables` is empty, `launchTarget` is `null`, `folderSize` is the last
   size known.
@@ -356,6 +360,29 @@ them out unless you ask for them with `includeUninstalled: true`. Opt in only
 where your feature makes sense for a game that isn't there (notes, ratings,
 statistics), and never start or open its files.
 
+#### Stores
+
+*App version 1.6.94 and later.* `ctx.stores.register(store)` adds a game store, so games
+the user owns there show in the library even when they aren't installed. It returns an
+unregister function, and the store is removed when the extension is turned off.
+
+| Field | Description |
+| --- | --- |
+| `id`, `label` | `'steam'`, `'Steam'`: a short id, and the name shown on games (at most 24 characters). |
+| `games()` | Asked at every scan, for at most 15 seconds. Resolves to `[{ ref, name, genres?, access?, installed?, installDir? }]`. `ref` is the store's own id for the game, as text (for `'steam'` it's the app id). `access` is `'own'` (default), `'family'` (borrowed) or `'none'` (installed, but the user has no license any more). Include installed games, with their folder in `installDir`: that's how they're matched with the scan. Throw an error with a plain message when the list can't be read; the user sees it. |
+| `installUrl(ref)`, `uninstallUrl?(ref)` | A link that opens the store's own app at installing or uninstalling the game. Web and file links are refused. |
+| `image?(ref, kind)` | Resolves to the path of an image file on this PC for `'cover'` or `'hero'`, or `null`. Asked only for games that aren't installed. |
+
+`ctx.stores.refresh()` asks the app to read the list again, after a setting changes it, say.
+
+The app puts the lists together with the scan (`src/owned-games.js`): the same app id or
+folder is the same game, then the same name without case, accents, spaces, punctuation and
+trademark signs. Every game has `stores` (`[{ store, label, ref, access, installed,
+installDir, canUninstall }]`, usually empty), and one owned in several stores is listed
+once. These entries aren't saved. When the user installs an owned game its id changes to
+its folder; the app moves its favorite, hidden mark, collections, name, genres and cover
+along, and emits `'game-moved'` so your extension can do the same.
+
 **Events**: `ctx.on(event, listener)` subscribes and returns an unsubscribe
 function. Listeners are removed automatically on deactivation. A listener that
 throws or rejects is logged and doesn't affect others.
@@ -368,6 +395,7 @@ throws or rejects is logged and doesn't affect others.
 | `'session-ended'` | The game, plus the [after-exit fields](#after-a-game-closes) (`outcome` is always `'played'`) | After a play session long enough to count (30 seconds or more) was added to the game's play time. `game.playtime` already includes it. |
 | `'library-changed'` | `{ favorites, hidden, collections }`, as [`ctx.library`](#ctx-reference) returns them | After favorites, hidden games or collections change: in the app, or through `ctx.library` (yours included). |
 | `'game-removed'` | `{ id, name }` | *1.3.0.* The user removed a game that isn't installed from the library for good. The app has deleted its own data for it; delete yours (e.g. your storage entry for that id). |
+| `'game-moved'` | `{ from, to }` | *1.6.94.* An [owned game](#stores) was installed: move what you keep under id `from` to id `to`. |
 | `'app-quit'` | none | Just before extensions are turned off on quit. |
 
 **IPC with the page script.** Channels are private to the extension: another
@@ -799,7 +827,7 @@ the search and the current view. **✕ Clear filters** turns all of them off,
 extensions' included.
 
 *1.3.0:* games that [aren't installed](#games-that-arent-installed) are in the
-library only while the app's **Show uninstalled** filter is on. Then your sort,
+library only while the app's **Show** filter includes them. Then your sort,
 filter and badge callbacks get them too (check `game.installed` if it
 matters); filter `options(games)` gets them as well. The app's own
 "Uninstalled" / "Offline" badge comes before extensions' badges.
@@ -2169,6 +2197,25 @@ NVIDIA's profile exe and overlay shortcut, the controller layouts themselves,
 adding, removing, renaming or retargeting mods, Play modded's exe, save folders,
 hiding a game (a hidden game disappears from the client, which couldn't undo
 it), custom launch commands, launch arguments and full screen shortcuts.
+
+### `steam-library/` and `epic-library/`: Steam Library, Epic Library
+
+The games owned in each store that aren't installed (examples of
+[`ctx.stores`](#stores)). Off by default. No sign-in, and nothing is written to the
+stores' folders; the only network use is downloading covers, kept in `ctx.dataPath\images\`.
+Both share `extensions/_stores/` (images, and telling test servers from games).
+
+- **Steam** (`steam-files.js`): the license list in
+  `userdata\<account>\config\licensecache` says who owns each license, the account or a
+  Steam family member; `appcache\packageinfo.vdf` and `appinfo\` turn licenses into
+  games. The license list is scrambled with the account's number. It is the only one of
+  these files to trust for ownership: the others also keep games of people who have left
+  the family. The family's games are left out unless the user asks for them.
+- **Epic** (`epic-files.js`): the rewritten Epic Games Launcher (late 2026) keeps its
+  library, catalog and installations in `%LOCALAPPDATA%\com.epicgames.eglv2`. The older
+  launcher's files aren't read. The launcher's sign-in files are never opened.
+- Neither format is documented. What doesn't fit gives an error in the extension's
+  settings, never a guessed list. The settings also say what was left out and why.
 
 ### `mod-manager/`: Mod Manager
 

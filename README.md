@@ -36,6 +36,10 @@ stays on your own network: no accounts and no cloud service in between.
 - **One library for every game folder.** Steam libraries are read from their
   manifests (names, genres, art). Any other folder is treated as one game per
   subfolder. Games you uninstall stay in the library, marked as not installed.
+- **Games you own but haven't installed**, from Steam and Epic, with their
+  covers: choose **Not installed** under **Show**, and install one through its
+  store. A game you own in both shows once. No sign-in: the lists come from the
+  stores' own files on your PC.
 - **Emulators are first-class.** Give a game a custom launch command (yuzu with
   `-f -g "{folder}\game.nsp"`, for example) and it launches, tracks play time
   and streams like any other game.
@@ -107,6 +111,7 @@ settings. Bundled extensions:
 | Cover Art (SteamGridDB) | Finds covers for games that have none. |
 | Discord Rich Presence | Shows what you're playing on your Discord profile. |
 | Disk Cleanup Helper | Lists big games you haven't played in a while. Never deletes anything. |
+| Epic Library | Shows the Epic games you own that aren't installed, and installs or uninstalls them through the Epic Games Launcher. |
 | Game Notes | Notes per game, saved as you type. |
 | Game Streaming | Stream games from another PC running this app, with keyboard, mouse and controller, and per-game Stream Settings you can change before you play. |
 | Mod Manager | Add mods from a folder, files or a .zip and turn them on and off; replaced files are backed up. |
@@ -116,6 +121,7 @@ settings. Bundled extensions:
 | Phone Streaming | Play your games on your phone's browser on your home network, with the same per-game Stream Settings. |
 | Play Time Stats | Totals, most played games and hours per week. |
 | Remote Desktop | See and use another paired PC's whole desktop. |
+| Steam Library | Shows the Steam games you own that aren't installed, and installs or uninstalls them through Steam. Your Steam family's games are kept apart. |
 
 Extensions are trusted local code with full access to your PC: only install
 ones you wrote or trust. **Install from folder…** in Settings → Extensions adds
@@ -183,7 +189,10 @@ Check `libraryFormat` first (from version 1.6.83; a file without it is format
 stop and say so if it is higher than you support. New fields can appear at any
 time without a new number.
 
-A game's id is the full path of its folder. Any field can be missing.
+A game's id is the full path of its folder. Any field can be missing. Games
+owned in a store but never found on this PC aren't saved in the file; an id
+starting with `owned:` in `favorites`, `hiddenGames` or a collection is one of
+those, so skip ids that aren't in `knownGames`.
 
 | Field | What it holds |
 | --- | --- |
@@ -225,6 +234,7 @@ npm install
 | `npm start` | Runs the app from source. |
 | `npm run dev` | Runs it with the developer tools open. |
 | `npm run build` | Builds the installer into `dist\`. |
+| `npm test` | Runs the tests. |
 
 Only one copy of the app runs at a time: quit the installed app (including
 from the tray) before `npm start`, or the command just brings the installed

@@ -41,6 +41,13 @@ contextBridge.exposeInMainWorld('api', {
   loadExeIcon: (gameId) => ipcRenderer.invoke('load-exe-icon', gameId),
   runUninstaller: (gameId) => ipcRenderer.invoke('run-uninstaller', gameId),
   steamInstall: (gameId) => ipcRenderer.invoke('steam-install', gameId),
+  storeInstall: (gameId, storeId) => ipcRenderer.invoke('store-install', gameId, storeId),
+  // A store extension was turned on or off, or its list changed: scan again.
+  onStoresChanged: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('stores-changed', listener);
+    return () => ipcRenderer.removeListener('stores-changed', listener);
+  },
   forgetGame: (gameId) => ipcRenderer.invoke('forget-game', gameId),
   getAllMetadata: () => ipcRenderer.invoke('get-all-metadata'),
   editGameMetadata: (gameId, metadata) => ipcRenderer.invoke('edit-game-metadata', gameId, metadata),

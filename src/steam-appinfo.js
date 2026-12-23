@@ -1,5 +1,6 @@
 const fs = require('fs');
 const fsp = fs.promises;
+const path = require('path');
 
 // Steam store genre ids, as stored in appinfo.vdf (common.genres)
 const STEAM_GENRES = {
@@ -17,12 +18,14 @@ const STEAM_GENRES = {
   70: 'Early Access',
 };
 
-// appinfo.vdf magic numbers by format version
+// Steam's details of every app it knows, in <Steam>\appcache. Magic numbers by format version.
+// The one file appinfo.vdf until December 2026, when a Steam update split it into appinfo\appinfo_00.vdf to _ff.vdf.
 const V27 = 0x07564427;
 const V28 = 0x07564428;
 const V29 = 0x07564429;
+const SHARD = 0x0756442a;
 
-const cache = new Map(); // file path -> { mtimeMs, genres: Map<appid, string[]> }
+const cache = new Map(); // appcache folder -> { version, genres: Map<appid, string[]> }
 
 /**
  * Binary KeyValues reader. Keys are inline C strings (v27/v28) or int32
@@ -71,13 +74,10 @@ function readKV(buf, offset, end, strings) {
   return [obj, o];
 }
 
-function parseGenres(buf, wantedAppIds) {
-  const result = new Map();
-  const magic = buf.readUInt32LE(0);
-  if (magic !== V27 && magic !== V28 && magic !== V29) {
-    console.warn(`Unknown appinfo.vdf version 0x${magic.toString(16)}; skipping genres`);
-    return result;
-  }
+/** One appinfo.vdf (v27 to v29): adds the wanted apps' "common" sections to `apps`. */
+function parseSingle(buf, wanted, apps) {
+  const magic = buf.length > 16 ? buf.readUInt32LE(0) : 0;
+  if (magic !== V27 && magic !== V28 && magic !== V29) throw new Error(`Unknown appinfo.vdf version 0x${magic.toString(16)}`);
 
   let offset = 8;
   let dataEnd = buf.length;
@@ -104,52 +104,114 @@ function parseGenres(buf, wantedAppIds) {
   while (offset + 8 <= dataEnd) {
     const appid = buf.readUInt32LE(offset);
     if (appid === 0) break;
-    const size = buf.readUInt32LE(offset + 4);
-    const entryEnd = offset + 8 + size;
-
-    if (wantedAppIds.has(String(appid))) {
-      try {
-        const [kv] = readKV(buf, offset + 8 + headerSize, entryEnd, strings);
-        const common = (kv.appinfo && kv.appinfo.common) || {};
-        const ids = common.genres && typeof common.genres === 'object' ? Object.values(common.genres) : [];
-        const names = [...new Set(ids.map(id => STEAM_GENRES[Number(id)]).filter(Boolean))];
-        result.set(String(appid), names);
-      } catch (err) {
-        console.warn(`Could not read appinfo for ${appid}:`, err.message);
-      }
-    }
+    const entryEnd = offset + 8 + buf.readUInt32LE(offset + 4);
+    if (wanted.has(String(appid))) addApp(apps, appid, buf, offset + 8 + headerSize, entryEnd, strings);
     offset = entryEnd;
   }
-  return result;
+}
+
+/**
+ * One of the appinfo_XX.vdf files. Header (44 bytes): magic, universe, this file's number, number
+ * of files, app count, then the sizes of the app table, key names (with their count before) and data.
+ * App table entry: appid, offset and length of its data, length of the rest of the entry, the rest.
+ * An app's data is a 20-byte checksum, then KeyValues whose keys are indexes into the key names.
+ */
+function parseShard(buf, wanted, apps) {
+  const u32 = o => buf.readUInt32LE(o);
+  if (buf.length < 44 || u32(0) !== SHARD) throw new Error('Unknown appinfo file version');
+  const [count, tableSize, nameCount, namesSize, dataSize] = [16, 20, 24, 28, 32].map(u32);
+  const names = 44 + tableSize;
+  const data = names + namesSize;
+  if (data + dataSize !== buf.length) throw new Error('Unexpected appinfo file layout');
+
+  let strings = null; // read only when this file has a wanted app
+  let o = 44;
+  for (let i = 0; i < count; i++) {
+    if (o + 16 > names) throw new Error('Unexpected appinfo file layout');
+    const appid = u32(o);
+    const start = data + u32(o + 4);
+    const end = start + u32(o + 8);
+    if (end > buf.length) throw new Error('Unexpected appinfo file layout');
+    if (wanted.has(String(appid))) {
+      if (!strings) {
+        strings = buf.toString('utf8', names, data).split('\0');
+        if (strings.length !== nameCount + 1) throw new Error('Unexpected appinfo file layout');
+      }
+      addApp(apps, appid, buf, start + 20, end, strings);
+    }
+    o += 16 + u32(o + 12);
+  }
+  if (o !== names) throw new Error('Unexpected appinfo file layout');
+}
+
+/** Read one app's KeyValues. An app that can't be read is left out. */
+function addApp(apps, appid, buf, start, end, strings) {
+  try {
+    const [kv] = readKV(buf, start, end, strings);
+    apps.set(String(appid), (kv.appinfo && kv.appinfo.common) || {});
+  } catch (err) {
+    console.warn(`Could not read appinfo for ${appid}:`, err.message);
+  }
+}
+
+/** Where Steam keeps its app details: { files, version }, or null when there are none. The newer layout first. */
+async function findAppInfo(appcacheDir) {
+  const dir = path.join(appcacheDir, 'appinfo');
+  const shards = (await fsp.readdir(dir).catch(() => [])).filter(f => /^appinfo_[0-9a-f]{2}\.vdf$/i.test(f)).sort();
+  const files = shards.length > 0 ? shards.map(f => path.join(dir, f)) : [path.join(appcacheDir, 'appinfo.vdf')];
+  const times = await Promise.all(files.map(f => fsp.stat(f).then(s => s.mtimeMs, () => null)));
+  if (times.every(t => t === null)) return null;
+  return { files, sharded: shards.length > 0, version: `${files.length}:${Math.max(...times)}` };
+}
+
+/**
+ * The "common" section (name, type, genres, artwork…) of the wanted apps, from Steam's
+ * local cache: Map<appid as text, object>, or null when Steam keeps none here.
+ * Throws when the files are in a layout this doesn't know.
+ */
+async function readAppInfo(appcacheDir, appIds, found = null) {
+  const info = found || await findAppInfo(appcacheDir);
+  if (!info) return null;
+  const wanted = new Set([...appIds].map(String));
+  const apps = new Map();
+  for (const file of info.files) {
+    const buf = await fsp.readFile(file);
+    if (info.sharded) parseShard(buf, wanted, apps);
+    else parseSingle(buf, wanted, apps);
+  }
+  return apps;
+}
+
+/** Genre names of an app's "common" section. */
+function genresOf(common) {
+  const ids = common && common.genres && typeof common.genres === 'object' ? Object.values(common.genres) : [];
+  return [...new Set(ids.map(id => STEAM_GENRES[Number(id)]).filter(Boolean))];
 }
 
 /**
  * Returns Map<appid, genreNames[]> for the requested apps, read from Steam's
- * local appinfo cache. Returns an empty map if the file is missing or unreadable.
+ * local app cache. Returns an empty map if it is missing or unreadable.
  */
-async function loadSteamGenres(appinfoPath, appIds) {
+async function loadSteamGenres(appcacheDir, appIds) {
   try {
-    const { mtimeMs } = await fsp.stat(appinfoPath);
-    let entry = cache.get(appinfoPath);
-    const wanted = new Set(appIds.map(String));
-    const missing = entry && entry.mtimeMs === mtimeMs
-      ? [...wanted].filter(id => !entry.genres.has(id))
-      : [...wanted];
-
-    if (!entry || entry.mtimeMs !== mtimeMs) {
-      entry = { mtimeMs, genres: new Map() };
-      cache.set(appinfoPath, entry);
+    const info = await findAppInfo(appcacheDir);
+    if (!info) return new Map();
+    let entry = cache.get(appcacheDir);
+    if (!entry || entry.version !== info.version) {
+      entry = { version: info.version, genres: new Map() };
+      cache.set(appcacheDir, entry);
     }
+    const wanted = [...new Set(appIds.map(String))];
+    const missing = wanted.filter(id => !entry.genres.has(id));
     if (missing.length > 0) {
-      const buf = await fsp.readFile(appinfoPath);
-      const parsed = parseGenres(buf, new Set(missing));
-      for (const id of missing) entry.genres.set(id, parsed.get(id) || []);
+      const apps = await readAppInfo(appcacheDir, missing, info);
+      for (const id of missing) entry.genres.set(id, genresOf(apps.get(id)));
     }
-    return new Map([...wanted].map(id => [id, entry.genres.get(id) || []]));
+    return new Map(wanted.map(id => [id, entry.genres.get(id) || []]));
   } catch (err) {
-    if (err.code !== 'ENOENT') console.warn('Could not read Steam appinfo.vdf:', err.message);
+    console.warn('Could not read Steam\'s app details:', err.message);
     return new Map();
   }
 }
 
-module.exports = { loadSteamGenres, STEAM_GENRES };
+module.exports = { loadSteamGenres, readAppInfo, genresOf, readKV, parseShard, STEAM_GENRES };

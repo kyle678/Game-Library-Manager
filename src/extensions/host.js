@@ -38,8 +38,10 @@ const { EventEmitter } = require('events');
 
 const API_VERSION = 1;
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const EVENTS = ['games-scanned', 'game-launched', 'playing-changed', 'session-ended', 'library-changed', 'game-removed', 'app-quit'];
+const EVENTS = ['games-scanned', 'game-launched', 'playing-changed', 'session-ended', 'library-changed', 'game-removed', 'game-moved', 'app-quit'];
 const DEACTIVATE_TIMEOUT_MS = 5000;
+const STORE_LIST_TIMEOUT_MS = 15000;
+const MAX_STORE_GAMES = 20000;
 const BEFORE_LAUNCH_TIMEOUT_MS = 10000;
 const AFTER_EXIT_TIMEOUT_MS = 2 * 60 * 1000;
 const MAX_SUGGESTED_GENRES = 20;
@@ -405,6 +407,23 @@ function readManifest(dir) {
   }
 }
 
+/** One game of a store's owned list, checked, or null. */
+function cleanStoreGame(game) {
+  if (!game || typeof game !== 'object') return null;
+  const ref = String(game.ref === undefined || game.ref === null ? '' : game.ref);
+  const name = typeof game.name === 'string' ? game.name.trim().slice(0, 200) : '';
+  if (!ref || ref.length > 300 || !name) return null;
+  const installed = game.installed === true;
+  return {
+    ref,
+    name,
+    genres: Array.isArray(game.genres) ? game.genres.filter(g => typeof g === 'string' && g).slice(0, MAX_SUGGESTED_GENRES) : [],
+    access: ['family', 'none'].includes(game.access) ? game.access : 'own',
+    installed,
+    installDir: installed && typeof game.installDir === 'string' && path.isAbsolute(game.installDir) ? game.installDir : null,
+  };
+}
+
 class ExtensionHost {
   /**
    * @param {object} opts
@@ -433,10 +452,12 @@ class ExtensionHost {
    *   byName: resolves to { success, error? }
    * @param {(gameId: string, kind: 'cover'|'hero') => Promise<string|null>} [opts.gameImage]
    *   the cover or banner the app shows for a game, as a data: URL, or null (ctx.games.image)
+   * @param {() => void} [opts.onStoresChanged] a store was added, removed or changed its list (ctx.stores)
    * @param {object[]} [opts.appGameSettings] the app's own per-game settings groups, as
    *   ctx.gameSettings.register takes them (shown as "Game Library Manager")
    */
-  constructor({ store, bundledDir, installedDir, dataDir, getGames, getPlayingIds = () => [], getGamePrograms = () => [], sendToRenderer, ipcMain, steamGenres = [], saves = null, library = null, notify = null, launchGame = null, gameImage = null, appGameSettings = [] }) {
+  constructor({ store, bundledDir, installedDir, dataDir, getGames, getPlayingIds = () => [], getGamePrograms = () => [], sendToRenderer, ipcMain, steamGenres = [], saves = null, library = null, notify = null, launchGame = null, gameImage = null, appGameSettings = [], onStoresChanged = () => {} }) {
+    this.onStoresChanged = onStoresChanged;
     this.store = store;
     this.bundledDir = bundledDir;
     this.installedDir = installedDir;
@@ -869,6 +890,35 @@ class ExtensionHost {
           return host.setGameSettings(gameId, groupKey, values, options);
         },
       }),
+      stores: Object.freeze({
+        /**
+         * Add a game store, so games owned there show in the library even when they
+         * aren't installed: { id, label, games(), installUrl(ref), uninstallUrl?(ref),
+         * image?(ref, kind) }. games() is asked at every scan and resolves to
+         * [{ ref, name, genres?, access?, installed?, installDir? }]; the URLs open the
+         * store's own app; image() resolves to an image file's path, or null.
+         * Removed when the extension is turned off. Returns an unregister function.
+         */
+        register(def) {
+          if (!def || !ID_PATTERN.test(def.id || '') || typeof def.label !== 'string' || !def.label.trim()) throw new Error('stores.register: needs an id and a label');
+          if (typeof def.games !== 'function' || typeof def.installUrl !== 'function') throw new Error('stores.register: needs games() and installUrl(ref)');
+          if (host._store(def.id)) throw new Error(`Store "${def.id}" already exists`);
+          const entry = { ...def, label: def.label.trim().slice(0, 24) };
+          record.stores.set(def.id, entry);
+          host.onStoresChanged();
+          const off = () => {
+            if (record.stores.get(def.id) !== entry) return;
+            record.stores.delete(def.id);
+            host.onStoresChanged();
+          };
+          track(off);
+          return off;
+        },
+        /** This extension's list changed (a setting, say): ask the app to read it again. */
+        refresh() {
+          if (host.active.get(id) === record && record.stores.size > 0) host.onStoresChanged();
+        },
+      }),
       /**
        * Run handler(game) just before a game is started from the app. The launch
        * waits for it (all extensions' handlers run at once, for at most
@@ -930,6 +980,63 @@ class ExtensionHost {
     });
   }
 
+  // ---------------------------------------------------------------
+  // Stores (ctx.stores)
+  // ---------------------------------------------------------------
+
+  _store(storeId) {
+    for (const record of this.active.values()) {
+      const store = record.stores.get(storeId);
+      if (store) return store;
+    }
+    return null;
+  }
+
+  /** Every store's owned games: [{ id, label, canUninstall, games, error }]. A store that fails has none, and an error. */
+  ownedGames() {
+    const stores = [...this.active.values()].flatMap(r => [...r.stores.values()]);
+    return Promise.all(stores.map(async (store) => {
+      const result = { id: store.id, label: store.label, canUninstall: typeof store.uninstallUrl === 'function', games: [], error: null };
+      let timer;
+      try {
+        const games = await Promise.race([
+          Promise.resolve().then(() => store.games()),
+          new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('Reading the list took too long')), STORE_LIST_TIMEOUT_MS); }),
+        ]);
+        if (!Array.isArray(games)) throw new Error('The list could not be read');
+        result.games = games.slice(0, MAX_STORE_GAMES).map(cleanStoreGame).filter(Boolean);
+      } catch (err) {
+        console.error(`Store ${store.id} failed:`, err);
+        result.error = String((err && err.message) || err);
+      } finally {
+        clearTimeout(timer);
+      }
+      return result;
+    }));
+  }
+
+  /** The address that opens the store's own app at installing ('install') or uninstalling a game, or null. */
+  storeUrl(storeId, action, ref) {
+    const store = this._store(storeId);
+    const make = store && (action === 'uninstall' ? store.uninstallUrl : store.installUrl);
+    const url = typeof make === 'function' ? make.call(store, ref) : null;
+    // Only links that belong to a store's app: never a web page, a file or a script.
+    return typeof url === 'string' && /^(?!https?:|file:|javascript:|data:)[a-z][a-z0-9+.-]{2,}:\/\//i.test(url) ? url : null;
+  }
+
+  /** A store's cover or banner for a game, as a file path, or null. */
+  async storeImage(storeId, ref, kind) {
+    const store = this._store(storeId);
+    if (!store || typeof store.image !== 'function') return null;
+    try {
+      const file = await store.image(ref, kind);
+      return typeof file === 'string' && path.isAbsolute(file) ? file : null;
+    } catch (err) {
+      console.warn(`Store ${storeId}: no image for ${ref}:`, err.message);
+      return null;
+    }
+  }
+
   /** Games for ctx.games: installed ones (installed !== false) unless options.includeUninstalled is true. */
   _games(options) {
     const includeUninstalled = Boolean(options && options.includeUninstalled === true);
@@ -953,7 +1060,7 @@ class ExtensionHost {
     if (!ext.manifest) return { success: false, error: ext.error || 'Invalid extension' };
     this.activationErrors.delete(id);
 
-    const record = { module: null, ctx: null, disposers: [], handlers: new Map(), provides: new Map(), gameSettings: new Map(), beforeLaunch: new Set(), afterExit: new Set() };
+    const record = { module: null, ctx: null, disposers: [], handlers: new Map(), provides: new Map(), gameSettings: new Map(), stores: new Map(), beforeLaunch: new Set(), afterExit: new Set() };
     try {
       this._migrateLegacyKeys(ext);
       this._clearRequireCache(ext.dir);

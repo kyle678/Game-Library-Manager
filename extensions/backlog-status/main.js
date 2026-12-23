@@ -80,6 +80,16 @@ function activate(context) {
     ctx.ipc.send('changed', setStatus(game.id, 'playing'));
   });
 
+  // An owned game was installed and has a new id.
+  ctx.on('game-moved', ({ from, to }) => {
+    const statuses = readStatuses();
+    if (!statuses[from]) return;
+    if (!statuses[to]) statuses[to] = statuses[from];
+    delete statuses[from];
+    ctx.storage.set('statuses', statuses);
+    ctx.ipc.send('changed', statuses);
+  });
+
   ctx.on('game-removed', ({ id }) => {
     const statuses = readStatuses();
     if (!statuses[id]) return;
