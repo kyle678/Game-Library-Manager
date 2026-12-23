@@ -7,7 +7,8 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "build": "node scripts/make-icons.js && electron-builder",
+    "build": "node scripts/make-icons.js && node scripts/build-game-save.js && electron-builder",
+    "game-save": "node scripts/build-game-save.js",
     "icons": "node scripts/make-icons.js",
     "test": "node --test test/*.test.js"
   },
@@ -65,6 +66,10 @@
         "filter": [
           "*.ico"
         ]
+      },
+      {
+        "from": "build/game-save",
+        "to": "game-save"
       }
     ]
   }

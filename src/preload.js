@@ -154,6 +154,18 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('saves-changed', listener);
     return () => ipcRenderer.removeListener('saves-changed', listener);
   },
+  // Whole games saved to disk: { supported, states, saves }.
+  gameSaves: () => ipcRenderer.invoke('game-saves'),
+  onGameSaves: (callback) => {
+    const listener = (event, info) => callback(info);
+    ipcRenderer.on('game-saves', listener);
+    return () => ipcRenderer.removeListener('game-saves', listener);
+  },
+  gameSaveStart: (gameId) => ipcRenderer.invoke('game-save-start', gameId),
+  gameSaveNow: (gameId) => ipcRenderer.invoke('game-save-now', gameId),
+  gameSaveBack: (id) => ipcRenderer.invoke('game-save-back', id),
+  gameSaveDelete: (id) => ipcRenderer.invoke('game-save-delete', id),
+  gameSavePicture: (id) => ipcRenderer.invoke('game-save-picture', id),
   onPlaytime: (callback) => {
     const listener = (event, payload) => callback(payload);
     ipcRenderer.on('playtime', listener);

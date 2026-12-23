@@ -50,9 +50,16 @@ stays on your own network: no accounts and no cloud service in between.
 - **Pause a game and play another.** While a game runs, its panel has a
   **Pause** button: the game is frozen, uses no processor or graphics time and
   gives its memory back, usually its video memory too, until you press
-  **Resume**. Paused games are listed under **Paused** in the sidebar. Save first, as a restart of the PC loses a paused game. Closing
-  the app resumes it. Needs Windows 11, and leaves out games with anti-cheat or
-  running as administrator.
+  **Resume**. Paused games are listed under **Paused** in the sidebar. Save
+  first, as a restart of the PC loses a paused game. Closing the app resumes
+  it. Needs Windows 11, and leaves out games with anti-cheat or running as
+  administrator.
+- **Save a whole running game (experimental).** Start Hollow Knight or Stray
+  with **Launch so it can be saved**, and **Save and close** writes the game to
+  disk as it is at that moment. Bring it back from **Saved** in the sidebar,
+  even after a restart of the PC. A save takes 1 to 4 GB and stops working when
+  the game or Windows is updated, so save inside the game too. Not for copies
+  started through Steam.
 - **Save backups.** Finds a game's save folders, backs them up and restores
   them, or backs them up automatically when you close the game.
 - **Covers and details** from Steam, your own images, or SteamGridDB.
@@ -240,6 +247,7 @@ npm install
 | `npm start` | Runs the app from source. |
 | `npm run dev` | Runs it with the developer tools open. |
 | `npm run build` | Builds the installer into `dist\`. |
+| `npm run game-save` | Builds the tool for saving whole games, which the build includes. Needs `g++` (MSYS2 ucrt64); without it the app has no such button. |
 | `npm test` | Runs the tests. |
 
 Only one copy of the app runs at a time: quit the installed app (including
@@ -270,6 +278,7 @@ copy to the front.
 | `index.html`, `renderer.js`, `styles.css` | The app window. |
 | `contributions.js`, `extensions-ui.js` | Library sort/filter/badge registries and the page-side extension API (`window.glm`). |
 | `extensions/` | Bundled extensions; `_streaming/` is the shared streaming engine and `_template/` a starter. |
+| `native/game-save/` | The tool that saves a whole running game (see its README). |
 | `scripts/make-icons.js` | Builds the app icons during `npm run build`. |
 
 ## License

@@ -9,3 +9,5 @@ dist/
 build/icon.ico
 build/icons/
 build/accent-presets.nsh
+# Made by scripts/build-game-save.js during `npm run build`
+build/game-save/
