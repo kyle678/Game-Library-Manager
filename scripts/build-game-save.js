@@ -27,7 +27,7 @@ function build() {
   });
   // Always at the same address: a save holds addresses inside it.
   gpp('-shared', '-static', '-s', ...objects, '-o', path.join(out, 'layer.dll'),
-    '-Wl,--image-base=0x230000000000,--disable-dynamicbase,--no-insert-timestamp', ...LIBS);
+    '-Wl,--image-base=0x230000000000,--wrap=atexit,--disable-dynamicbase,--no-insert-timestamp', ...LIBS);
   gpp('-O2', '-std=c++17', '-w', '-static', '-s', '-mwindows', 'start.cpp', '-o', path.join(out, 'start.exe'), '-Wl,--no-insert-timestamp');
   for (const o of objects) fs.unlinkSync(o);
   console.log('Built build/game-save');
