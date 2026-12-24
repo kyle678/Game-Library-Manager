@@ -4,8 +4,8 @@
  * it starts, stops and goes on (see _stores/download-meter.js).
  */
 const path = require('path');
-const { downloadProgress } = require('./steam-files');
-const { LogTail, WriteMeter, Downloads } = require('../_stores/download-meter');
+const { downloadProgress, unfinishedInstalls } = require('./steam-files');
+const { LogTail, WriteMeter, Downloads, asItStands } = require('../_stores/download-meter');
 
 /** One log line: { ref, at, change }, or null. `started`: has this app's download begun before? */
 function parseLine(line, started = () => false) {
@@ -35,21 +35,45 @@ class SteamDownloads {
     this.downloads = new Downloads(meter);
   }
 
-  async progress(steamDir, ref, since) {
+  async _read(steamDir, started) {
+    for (const line of await this.tail.lines(path.join(steamDir, 'logs', 'content_log.txt'))) {
+      const entry = parseLine(line, started);
+      if (entry) this.downloads.note(entry.ref, entry.at, entry.change);
+    }
+  }
+
+  async progress(steamDir, ref, since, resumed = false) {
     const manifest = await downloadProgress(steamDir, ref);
     const from = since - 1000; // the log has whole seconds
-    for (const line of await this.tail.lines(path.join(steamDir, 'logs', 'content_log.txt'))) {
-      const entry = parseLine(line, app => {
-        const game = this.downloads.games.get(app);
-        return Boolean(game && game.at >= from && game.total);
-      });
-      if (entry) this.downloads.note(entry.ref, entry.at, entry.change);
+    await this._read(steamDir, app => {
+      const game = this.downloads.games.get(app);
+      return Boolean(game && game.at >= from && game.total);
+    });
+    if (resumed) {
+      if (!manifest || manifest.state === 'installed' || manifest.state === 'outdated') return manifest && manifest.state === 'installed' ? manifest : null;
+      const known = this.downloads.earlier(ref, from);
+      return asItStands(known ? { ...known, total: known.total || manifest.total } : manifest, 'steam.exe');
     }
     const logged = this.downloads.progress(ref, from);
     if (!manifest) return await this._asking(steamDir, ref, from) ? { state: 'asking' } : null;
     if (manifest.state === 'installed') return manifest;
     if (manifest.state === 'outdated') return logged; // null: the update hasn't been begun
     return logged || { state: manifest.state, total: manifest.total };
+  }
+
+  /** Is anything coming in, an update too? What Steam only plans to update doesn't count. */
+  async busy(steamDir) {
+    await this._read(steamDir, () => false);
+    for (const [ref, game] of this.downloads.games) {
+      const manifest = game.state === 'downloading' ? await downloadProgress(steamDir, ref) : null;
+      if (manifest && manifest.state !== 'installed') return true;
+    }
+    for (const ref of await unfinishedInstalls(steamDir)) {
+      const game = this.downloads.games.get(ref);
+      const manifest = await downloadProgress(steamDir, ref);
+      if (manifest && !['installed', 'paused'].includes(manifest.state) && !(game && game.state === 'paused')) return true;
+    }
+    return false;
   }
 
   /** Is Steam showing an agreement of this game (EULA) that hasn't been accepted? */

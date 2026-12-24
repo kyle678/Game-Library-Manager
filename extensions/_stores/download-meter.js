@@ -7,11 +7,30 @@
  * so it stops at 99% until the log says the download is done.
  */
 const fs = require('fs');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 
 const fsp = fs.promises;
 const FIRST_READ = 4 * 1024 * 1024; // of a log that is already there
 const IDLE_MS = 10000;
+
+const runningSeen = new Map(); // program -> { at, answer }
+
+/** Is a program ('steam.exe') running? Looked up at most every ten seconds. */
+function isRunning(program) {
+  const seen = runningSeen.get(program);
+  if (seen && Date.now() - seen.at < IDLE_MS) return seen.answer;
+  const answer = new Promise((resolve) => {
+    execFile('tasklist.exe', ['/FI', `IMAGENAME eq ${program}`, '/NH', '/FO', 'CSV'], { windowsHide: true, timeout: 5000 }, (err, stdout) => resolve(Boolean(err) || stdout.toLowerCase().includes(program.toLowerCase())));
+  });
+  runningSeen.set(program, { at: Date.now(), answer });
+  return answer;
+}
+
+/** A download as it was last heard of: nothing downloads while the store's app isn't running. */
+async function asItStands(progress, program, running = isRunning) {
+  if (!progress || !['downloading', 'queued'].includes(progress.state) || await running(program)) return progress;
+  return { ...progress, state: 'paused' };
+}
 
 /** Gives the lines added to a log since the last time, also when it is replaced by a new one. */
 class LogTail {
@@ -121,9 +140,30 @@ class Downloads {
     return { state: game.state, done: known ? Math.round(Math.min(game.done / game.total, 0.99) * total) : null, total };
   }
 
+  /**
+   * The same for a download that began before the app followed it. How much was written before
+   * isn't known, so there's no figure until the log gives a new one.
+   */
+  earlier(ref, since) {
+    const game = this.games.get(ref);
+    if (!game) return null;
+    if (game.at >= since && game.done > 0) return this.progress(ref, since);
+    return { state: game.state, done: null, total: game.size || game.total };
+  }
+
+  /** The games being installed or updated, as far as the log tells. */
+  going() {
+    return [...this.games].filter(([, g]) => !['installed', 'cancelled'].includes(g.state)).map(([ref]) => ref);
+  }
+
+  /** Is anything coming in right now? */
+  busy() {
+    return [...this.games.values()].some(g => g.state === 'downloading' || g.state === 'queued');
+  }
+
   stop() {
     this.meter.stop();
   }
 }
 
-module.exports = { LogTail, WriteMeter, Downloads };
+module.exports = { LogTail, WriteMeter, Downloads, asItStands };

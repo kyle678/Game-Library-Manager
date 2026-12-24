@@ -7,6 +7,7 @@ const { StoreInstalls, cleanProgress, speedOf } = require('../src/store-installs
 const { downloadOf } = require('../extensions/steam-library/steam-files');
 const { EpicDownloads } = require('../extensions/epic-library/downloads');
 const { SteamDownloads } = require('../extensions/steam-library/downloads');
+const { Downloads, asItStands } = require('../extensions/_stores/download-meter');
 
 const fakeMeter = () => ({ value: null, written() { return this.value; }, stop() {} });
 
@@ -221,4 +222,37 @@ test('progress from a store is checked', () => {
   assert.equal(cleanProgress({ state: 'odd' }), null);
   assert.deepEqual(cleanProgress({ state: 'downloading', done: 9, total: 5 }), { state: 'downloading', done: 5, total: 5 });
   assert.deepEqual(cleanProgress({ state: 'queued', done: 3 }), { state: 'queued', done: null, total: null });
+});
+
+test('a download that was already going is followed, without a made-up figure', async () => {
+  const lists = [];
+  const asked = [];
+  let answer = { state: 'downloading', done: null, total: 100 };
+  const installs = new StoreInstalls({ progress: async (...args) => { asked.push(args); return answer; }, onChange: list => lists.push(list), onInstalled() {} });
+  installs.resume([{ id: 'owned:a', store: 's', label: 'S', ref: '1' }]);
+  clearInterval(installs.timer);
+  await installs.poll();
+  assert.equal(asked[0][3], true);
+  assert.deepEqual(lists.at(-1), [{ id: 'owned:a', store: 's', label: 'S', state: 'downloading', done: null, total: 100, speed: null }]);
+  installs.resume([{ id: 'D:\\A', store: 's', label: 'S', ref: '1' }]); // another id after a scan, still one install
+  assert.deepEqual(installs.list().map(i => i.id), ['D:\\A']);
+  answer = { state: 'paused', done: null, total: 100 };
+  await installs.poll();
+  await installs.poll(); // resting: not asked
+  assert.equal(asked.length, 2);
+  installs.stop();
+});
+
+test('an earlier download shows as paused when the store is closed, and with figures once the log has them', async () => {
+  const downloads = new Downloads({ ...fakeMeter(), value: 0 });
+  downloads.note('a', 100, { state: 'downloading', size: 50, total: 80 });
+  assert.deepEqual(downloads.going(), ['a']);
+  const known = downloads.earlier('a', 200);
+  assert.deepEqual(known, { state: 'downloading', done: null, total: 50 });
+  assert.equal((await asItStands(known, 'x.exe', async () => false)).state, 'paused');
+  assert.equal((await asItStands(known, 'x.exe', async () => true)).state, 'downloading');
+  downloads.note('a', 300, { state: 'downloading', size: 50, total: 80, done: 40 });
+  assert.equal(downloads.earlier('a', 200).done, 25);
+  downloads.note('a', 400, { state: 'cancelled' });
+  assert.deepEqual(downloads.going(), []);
 });

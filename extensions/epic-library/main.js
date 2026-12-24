@@ -11,13 +11,16 @@
 // ===================================
 const path = require('path');
 const { readEpic, waitingUpdates, ownedGames, pictureUrl } = require('./epic-files');
-const { EpicDownloads, closesToTray } = require('./downloads');
+const { EpicDownloads, closesToTray, launcherDir } = require('./downloads');
+const { readSizes, askPages } = require('./sizes');
 const { ImageStore } = require('../_stores/images');
 
 let ctx = null;
 let images = null;
 let downloads = null;
 let epic = null; // the last read
+let stopping = null; // aborted when the extension is turned off
+let askingSizes = false;
 let status = null; // what the settings section shows
 
 function readSettings() {
@@ -31,7 +34,7 @@ async function games() {
     if (!epic) throw new Error("The Epic Games Launcher (the version from late 2026 or newer) isn't on this PC, or hasn't been opened yet.");
     const result = ownedGames(epic, readSettings());
     status = { error: null, own: result.games.length, leftOut: result.leftOut };
-    return result.games;
+    return await withSizes(result.games);
   } catch (err) {
     status = { error: err.message };
     throw err;
@@ -56,8 +59,38 @@ function updateUrl(ref) {
   return `com.epicgames.launcher://library?sandboxId=${namespace}&catalogItemId=${item}`;
 }
 
+/** The games with their sizes, as far as known; the rest is asked for once the list is there. */
+async function withSizes(games) {
+  const mine = ctx;
+  const { exact, pages } = await readSizes(launcherDir());
+  if (ctx !== mine) return games;
+  const asked = ctx.storage.get('sizes', {}) || {};
+  const pageOf = g => pages.get(g.ref.split(':')[0]);
+  askSizes([...new Set(games.filter(g => !g.installed && !exact.has(g.ref)).map(pageOf))].filter(p => p && !Object.hasOwn(asked, p)));
+  return games.map((g) => {
+    const page = pageOf(g);
+    if (exact.has(g.ref)) return { ...g, size: exact.get(g.ref) };
+    return page && Object.hasOwn(asked, page) && asked[page] ? { ...g, size: asked[page], sizeIsEstimate: true } : g;
+  });
+}
+
+async function askSizes(pages) {
+  if (askingSizes || pages.length === 0) return;
+  const mine = ctx;
+  askingSizes = true;
+  try {
+    const found = await askPages(pages, stopping.signal);
+    if (ctx !== mine || Object.keys(found).length === 0) return;
+    ctx.storage.set('sizes', { ...ctx.storage.get('sizes', {}), ...found });
+    if (Object.values(found).some(Boolean)) ctx.stores.refresh();
+  } finally {
+    askingSizes = false;
+  }
+}
+
 function activate(context) {
   ctx = context;
+  stopping = new AbortController();
   images = new ImageStore(() => path.join(ctx.dataPath, 'images'), host => host.endsWith('.epicgames.com'));
   ctx.ipc.handle('get', () => ({ settings: readSettings(), status }));
   ctx.ipc.handle('set-settings', (patch) => {
@@ -70,13 +103,17 @@ function activate(context) {
   downloads = new EpicDownloads();
   ctx.stores.register({
     id: 'epic', label: 'Epic', games, image, installUrl: link('install'), uninstallUrl: link('uninstall'), updateUrl, updates: () => waitingUpdates(),
-    progress: (ref, since) => downloads.progress(ref, since),
+    downloading: () => downloads.going(),
+    progress: (ref, since, resumed) => downloads.progress(ref, since, resumed),
+    app: { program: 'EpicGamesLauncher.exe' },
+    busy: () => downloads.busy(),
     // Epic asks in its main window. Closed once the install is accepted, if closing only hides it.
     window: async () => ({ process: 'EpicGamesLauncher', title: 'Epic Games Launcher', closes: await closesToTray() }),
   });
 }
 
 function deactivate() {
+  stopping.abort();
   images.cancelAll();
   if (downloads) downloads.stop();
   downloads = null;

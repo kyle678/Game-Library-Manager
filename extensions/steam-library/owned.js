@@ -47,7 +47,7 @@ function ownedGames(steam, settings) {
     } else if (type && type !== 'game' && type !== 'beta' && type !== 'demo') {
       continue; // Steam's own shared files
     }
-    games.push({ ref: String(id), name, genres: genresOf(app), access, installed: Boolean(copy), installDir: copy ? copy.dir : null });
+    games.push({ ref: String(id), name, genres: genresOf(app), access, installed: Boolean(copy), installDir: copy ? copy.dir : null, size: (app && app.installSize) || null });
   }
   games.sort((a, b) => Number(a.ref) - Number(b.ref));
   for (const list of Object.values(leftOut)) list.sort((a, b) => a.localeCompare(b));

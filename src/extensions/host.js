@@ -421,6 +421,9 @@ function cleanStoreGame(game) {
     access: ['family', 'none'].includes(game.access) ? game.access : 'own',
     installed,
     installDir: installed && typeof game.installDir === 'string' && path.isAbsolute(game.installDir) ? game.installDir : null,
+    size: Number.isFinite(game.size) && game.size > 0 ? Math.round(game.size) : null,
+    sizeIsEstimate: game.sizeIsEstimate === true,
+    unfinishedDir: !installed && typeof game.unfinishedDir === 'string' && path.isAbsolute(game.unfinishedDir) ? game.unfinishedDir : null,
   };
 }
 
@@ -1019,18 +1022,27 @@ class ExtensionHost {
   }
 
   /** Installed games with an update waiting: Map of store id -> refs. A store that fails has none. */
-  async storeUpdates() {
-    const stores = [...this.active.values()].flatMap(r => [...r.stores.values()]).filter(s => typeof s.updates === 'function' && typeof s.updateUrl === 'function');
+  storeUpdates() {
+    return this._storeRefs('updates', s => typeof s.updateUrl === 'function');
+  }
+
+  /** Games being installed in their store's app right now, whoever started it: the same. */
+  storeDownloads() {
+    return this._storeRefs('downloading', s => typeof s.progress === 'function');
+  }
+
+  async _storeRefs(method, also) {
+    const stores = [...this.active.values()].flatMap(r => [...r.stores.values()]).filter(s => typeof s[method] === 'function' && also(s));
     return new Map(await Promise.all(stores.map(async (store) => {
       let timer;
       try {
         const refs = await Promise.race([
-          Promise.resolve().then(() => store.updates()),
-          new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('Reading the updates took too long')), STORE_LIST_TIMEOUT_MS); }),
+          Promise.resolve().then(() => store[method]()),
+          new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('It took too long')), STORE_LIST_TIMEOUT_MS); }),
         ]);
         return [store.id, new Set(Array.isArray(refs) ? refs.map(String) : [])];
       } catch (err) {
-        console.error(`Store ${store.id}: updates failed:`, err);
+        console.error(`Store ${store.id}: ${method} failed:`, err);
         return [store.id, new Set()];
       } finally {
         clearTimeout(timer);
@@ -1047,10 +1059,28 @@ class ExtensionHost {
     return typeof url === 'string' && /^(?!https?:|file:|javascript:|data:)[a-z][a-z0-9+.-]{2,}:\/\//i.test(url) ? url : null;
   }
 
-  /** How an install through a store is doing: { state, done?, total? }, or null when nothing is known. */
-  async storeProgress(storeId, ref, since) {
+  /** The store's own program: { program: 'steam.exe', quitUrl }, or null when it isn't to be closed. */
+  storeApp(storeId) {
     const store = this._store(storeId);
-    return store && typeof store.progress === 'function' ? store.progress(ref, since) : null;
+    const app = store && store.app;
+    if (!app || !/^[\w .-]{1,60}\.exe$/i.test(app.program || '') || typeof store.busy !== 'function') return null;
+    return { program: app.program, quitUrl: typeof app.quitUrl === 'string' && /^(?!https?:|file:|javascript:|data:)[a-z][a-z0-9+.-]{2,}:\/\//i.test(app.quitUrl) ? app.quitUrl : null };
+  }
+
+  /** Is the store downloading anything? When it can't be told, yes. */
+  async storeBusy(storeId) {
+    try {
+      return await this._store(storeId).busy() !== false;
+    } catch (err) {
+      console.warn(`Store ${storeId}: can't tell whether it is downloading:`, err.message);
+      return true;
+    }
+  }
+
+  /** How an install through a store is doing: { state, done?, total? }, or null when nothing is known. */
+  async storeProgress(storeId, ref, since, resumed = false) {
+    const store = this._store(storeId);
+    return store && typeof store.progress === 'function' ? store.progress(ref, since, resumed) : null;
   }
 
   /** May the store ask something more before it installs this game (an agreement)? */
@@ -1064,7 +1094,7 @@ class ExtensionHost {
     const store = this._store(storeId);
     const w = store && (typeof store.window === 'function' ? await store.window() : store.window);
     if (!w || !/^[\w .-]{1,64}$/.test(w.process || '') || typeof w.title !== 'string' || !w.title) return null;
-    return { process: w.process, title: w.title.slice(0, 200), dialogs: w.dialogs === true, closes: w.closes === true };
+    return { process: w.process, title: w.title.slice(0, 200), dialogs: w.dialogs === true, closes: w.closes === 'minimize' ? 'minimize' : w.closes === true };
   }
 
   /** A store's cover or banner for a game, as a file path, or null. */

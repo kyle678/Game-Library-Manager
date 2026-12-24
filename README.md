@@ -36,7 +36,7 @@ stays on your own network: no accounts and no cloud service in between.
 - **One library for every game folder.** Steam libraries are read from their
   manifests (names, genres, art). Any other folder is treated as one game per
   subfolder. Games you uninstall stay in the library, marked as not installed.
-- **Games you own but haven't installed**, from Steam and Epic, with their
+- **Games you own but haven't installed**, from Steam, Epic, EA and Battle.net, with their
   covers: choose **Not installed** under **Show**, and install one through its
   store, with the store's window over the app and the download shown on the game. A game you own in both shows once. No sign-in: the lists come from the
   stores' own files on your PC.
@@ -120,10 +120,12 @@ settings. Bundled extensions:
 | AI Genre Detection | Suggests genres for games Steam has none for, using a local Ollama model. |
 | Back Up Saves After Playing | Backs up a game's saves when you close it, if they changed. |
 | Backlog Status | Mark games as Backlog, Playing, Beaten or Dropped, with a badge, filter and sort. |
+| Battle.net Library | Shows the Battle.net games you own that aren't installed, and opens them in Battle.net to install. |
 | Controller as Keyboard & Mouse | Play keyboard-and-mouse games with a PS4 or XInput controller. |
 | Cover Art (SteamGridDB) | Finds covers for games that have none. |
 | Discord Rich Presence | Shows what you're playing on your Discord profile. |
 | Disk Cleanup Helper | Lists big games you haven't played in a while. Never deletes anything. |
+| EA Library | Shows the EA games you own that aren't installed, and opens the EA app to install them. |
 | Epic Library | Shows the Epic games you own that aren't installed, and installs or uninstalls them through the Epic Games Launcher. Marks installed games that have an update, and opens them there to update. |
 | Game Notes | Notes per game, saved as you type. |
 | Game Streaming | Stream games from another PC running this app, with keyboard, mouse and controller, and per-game Stream Settings you can change before you play. |

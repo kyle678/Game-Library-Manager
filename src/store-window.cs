@@ -7,12 +7,14 @@
 //   app and stays with it, and the store's main window is kept behind the app.
 // "main": the install steps are in the store's main window (Epic), which is placed over the app.
 //
-// Writes "ready" once it knows which windows were open already: those are never touched.
+// Writes "ready" once it knows which windows were open already: those are never touched. In
+// "main" a minimized one doesn't count: the store's link brings it back, for this install.
 // Writes "gone" when the last small window has gone (the app then says what's next: it can't
 // be told from here whether the user went on, is asked something else, or stopped), and "left"
 // when the user closed the main window. Reads from stdin:
 //   show    the store asks something in its main window: put that over the app
 //   close   done: close the main window (to the tray, which both stores do) and end
+//   minimize  done: minimize it and end, for a store that closing would stop
 // Ends too when stdin closes.
 using System;
 using System.Collections.Generic;
@@ -33,6 +35,7 @@ static class StoreWindow
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int command);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
@@ -44,13 +47,13 @@ static class StoreWindow
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr c);
 
     const uint NOSIZE = 1, NOMOVE = 2, NOZORDER = 4, NOACTIVATE = 0x10, ASYNC = 0x4000, WM_CLOSE = 0x10;
-    const int THICKFRAME = 0x40000, SYSMENU = 0x80000;
+    const int MINIMIZE = 6, THICKFRAME = 0x40000, SYSMENU = 0x80000;
     const int IDLE_SECONDS = 90, LIMIT_MINUTES = 15;
 
     static IntPtr app;
     static string process, mainTitle;
     static readonly Dictionary<uint, bool> ours = new Dictionary<uint, bool>();
-    static volatile bool closeAsked, showAsked, ended;
+    static volatile bool closeAsked, minimizeAsked, showAsked, ended;
 
     static bool OfStore(IntPtr h)
     {
@@ -99,6 +102,11 @@ static class StoreWindow
 
     static void Say(string word) { Console.Out.WriteLine(word); Console.Out.Flush(); }
 
+    static void MinimizeAll(HashSet<IntPtr> mains)
+    {
+        foreach (var h in mains) if (IsWindow(h) && IsWindowVisible(h)) ShowWindowAsync(h, MINIMIZE);
+    }
+
     static void CloseAll(HashSet<IntPtr> mains)
     {
         foreach (var h in mains) if (IsWindow(h) && IsWindowVisible(h)) PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
@@ -115,12 +123,14 @@ static class StoreWindow
         bool dialogs = args[3] == "dialogs";
 
         var before = new HashSet<IntPtr>(Visible());
+        if (!dialogs) before.RemoveWhere(IsIconic);
         var input = new Thread(() =>
         {
             string line;
             while ((line = Console.In.ReadLine()) != null)
             {
                 if (line.Trim() == "close") closeAsked = true;
+                if (line.Trim() == "minimize") minimizeAsked = true;
                 if (line.Trim() == "show") showAsked = true;
             }
             ended = true;
@@ -149,7 +159,7 @@ static class StoreWindow
 
             foreach (var h in Visible())
             {
-                if (before.Contains(h)) continue;
+                if (before.Contains(h) || (!dialogs && IsIconic(h))) continue;
                 bool main = IsMain(h);
                 bool over = dialogs ? !main && IsDialog(h) : main;
                 if (main && mains.Add(h) && dialogs && !shown) SetWindowPos(h, app, 0, 0, 0, 0, NOSIZE | NOMOVE | NOACTIVATE | ASYNC);
@@ -187,6 +197,7 @@ static class StoreWindow
             }
             if (dialogs && !hadDialog && now - started > TimeSpan.FromSeconds(IDLE_SECONDS)) break;
             if (closeAsked) { CloseAll(mains); break; }
+            if (minimizeAsked) { MinimizeAll(mains); break; }
             Thread.Sleep(dialogOpen || now - started > TimeSpan.FromSeconds(20) ? 100 : 30);
         }
         return 0;
