@@ -2286,7 +2286,9 @@ function playActionsHTML(game) {
   if (state === 'playing' || saving === 'running') {
     const pause = state === 'playing' ? '<button class="action-btn launch" data-action="pause-game" title="Freezes the game until you resume it. Save first.">❚❚ Pause</button>' : '';
     return pause + (saving === 'running'
-      ? '<button class="action-btn secondary" data-action="save-whole-game" title="Saves the game exactly as it is now, to go on from later, even after restarting the PC">Save and close</button>' : '');
+      ? '<button class="action-btn secondary" data-action="save-whole-game" title="Saves the game exactly as it is now, to go on from later, even after restarting the PC">Save and close</button>'
+      : gameSaves.supported.includes(game.id)
+        ? '<p class="pause-note">This run can\'t be saved to disk. Close the game and start it with "Launch so it can be saved" to get a Save and close button.</p>' : '');
   }
   if (!game.launchTarget) return '';
   const custom = game.launchTarget === 'custom' && game.customCommand;
@@ -3783,7 +3785,7 @@ function updatePlaytimeDisplay(game) {
       play.dataset.state = playKey(game);
       play.innerHTML = playActionsHTML(game);
     }
-    const note = play && play.querySelector('.pause-note');
+    const note = playState(game) === 'paused' && play && play.querySelector('.pause-note');
     if (note) note.textContent = pauseNote(game);
     const modalPt = modalContent.querySelector('.game-detail-playtime');
     if (modalPt) modalPt.textContent = playtimeLabel(game) || '\u2014';
