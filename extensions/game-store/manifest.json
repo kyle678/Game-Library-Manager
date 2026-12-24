@@ -1,0 +1,10 @@
+{
+  "id": "game-store",
+  "name": "Store",
+  "version": "1.0.0",
+  "description": "One simple page of popular games on Steam and Epic, with prices and discounts. Games you own are marked, and picking one opens its page in the store.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}

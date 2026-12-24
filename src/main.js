@@ -11,6 +11,7 @@ const { STEAM_GENRES } = require('./steam-appinfo');
 const { StoreInstalls } = require('./store-installs');
 const { StoreQuit } = require('./store-quit');
 const { GamePause } = require('./game-pause');
+const { GameSaves } = require('./game-saves');
 const PlaytimeTracker = require('./playtime-tracker');
 const backup = require('./library-backup');
 const launchCommand = require('./launch-command');
@@ -1126,6 +1127,7 @@ const gamePause = new GamePause({
 });
 
 async function pauseGame(game) {
+  if (gameSaves.stateOf(game.id) === 'saving') return { success: false, error: 'The game is being saved' };
   if (!playtime || !playtime.playingIds().includes(game.id)) return { success: false, error: 'Only a game started from the app that is running now can be paused' };
   const programs = playtime.programs(game.id);
   const refusal = await gamePause.refusal(game, programs);
@@ -1149,6 +1151,59 @@ async function pauseGame(game) {
     store.set('pauseWarned', [...warned, game.id]);
   }
   return gamePause.pause(game, programs);
+}
+
+// Whole running games saved to disk (experimental, a few games only).
+const gameSaves = new GameSaves({
+  dir: () => path.join(app.getPath('userData'), 'game-saves'),
+  tool: () => (app.isPackaged ? path.join(process.resourcesPath, 'game-save') : path.join(__dirname, '..', 'build', 'game-save')),
+  onChange: () => { sendToRenderer('game-saves', gameSavesInfo()); },
+  onEnded: (gameId) => { if (playtime) playtime.gone(gameId); },
+  toJpeg: (bmp) => {
+    const start = bmp.readUInt32LE(10);
+    const width = bmp.readUInt32LE(18);
+    const height = bmp.readUInt32LE(22);
+    const row = (width * 3 + 3) & ~3;
+    const pixels = Buffer.alloc(width * height * 4, 255);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) bmp.copy(pixels, (y * width + x) * 4, start + (height - 1 - y) * row + x * 3, start + (height - 1 - y) * row + x * 3 + 3);
+    }
+    return nativeImage.createFromBitmap(pixels, { width, height }).toJPEG(85);
+  },
+});
+
+/** For the window: { supported: game ids that can be saved, states: { game id: state }, saves }. */
+function gameSavesInfo() {
+  return {
+    supported: [...gamesById.values()].filter(g => gameSaves.supports(g)).map(g => g.id),
+    states: gameSaves.states(),
+    saves: gameSaves.list().map(({ id, gameId, name, savedAt, size }) => ({ id, gameId, name, savedAt, size })),
+  };
+}
+
+function shownName(game) {
+  return (store.get('gamesMetadata', {})[game.id] || {}).customName || game.name;
+}
+
+/** Saves a running game and closes it (asks first, once per game). */
+async function saveWholeGame(game) {
+  if (gamePause.isPaused(game.id)) return { success: false, error: 'Resume the game first' };
+  const warned = store.get('gameSaveWarned', []);
+  if (!warned.includes(game.id)) {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: 'Save and Close',
+      message: `Save this moment of ${shownName(game)} and close it?`,
+      detail: 'This is experimental. Save in the game too if you can: an update of the game or of Windows makes this save useless, and it may not come back.\n\n'
+        + 'It takes up to a minute and a few GB on your disk. The game closes when it\'s done.',
+      buttons: ['Cancel', 'Save and close'],
+      defaultId: 1,
+      cancelId: 0,
+    });
+    if (response !== 1) return { success: false, canceled: true };
+    store.set('gameSaveWarned', [...warned, game.id]);
+  }
+  return gameSaves.save(game.id);
 }
 
 /** Opens a store's own app at a game: action 'install', 'update' or 'uninstall'. */
@@ -1272,22 +1327,28 @@ async function beforeLaunch(game, launch) {
  * remember: false starts it without making it the Launch button's target
  * (an extension's alternative launch, such as a mod loader).
  * requestedExtension: the extension named with --with=, told to before-launch handlers.
+ * savable: start it so that it can be saved whole (game-saves.js): { from: a save to bring back, or null }.
  *
  * Extensions are told what was started: launchWith is the program's path (the
  * exe, or a custom command's program) or 'steam', and launched is
  * { kind: 'exe' | 'steam' | 'custom', program, args, cwd } (args: the argv
  * after placeholders; program and cwd are null for Steam).
  */
-async function launchGame(game, exePath = null, { noElevation = false, remember = true, requestedExtension = null } = {}) {
+async function launchGame(game, exePath = null, { noElevation = false, remember = true, requestedExtension = null, savable = null } = {}) {
   // Playing a paused game (a shortcut, a stream) is going on with it.
   if (gamePause.isPaused(game.id)) return { ...await gamePause.resume(game.id), ...launchInfo(game) };
-  const target = exePath || resolveLaunchTarget(game);
+  if (savable && playtime.playingIds().includes(game.id)) return { success: false, error: 'It is running already' };
+  const target = savable ? 'savable' : exePath || resolveLaunchTarget(game);
   if (!target) return { success: false, error: 'No executable found for this game' };
 
   let result;
   let launch;
   try {
-    if (target === CUSTOM_TARGET) {
+    if (savable) {
+      if (!gameSaves.supports(game)) return { success: false, error: 'This game can\'t be saved from the app' };
+      const run = gameSaves.programOf(game);
+      launch = { launchWith: run.program, launched: { kind: 'exe', ...run } };
+    } else if (target === CUSTOM_TARGET) {
       const command = resolveCustomCommand(game);
       launch = { launchWith: command.program, launched: { kind: 'custom', program: command.program, args: command.argv, cwd: command.cwd } };
     } else if (target === STEAM_TARGET) {
@@ -1311,7 +1372,9 @@ async function launchGame(game, exePath = null, { noElevation = false, remember 
 
   await beforeLaunch(game, { ...launch, requestedExtension });
   const { launched } = launch;
-  if (launched.kind === 'steam') {
+  if (savable) {
+    result = await gameSaves.start(game, savable.from);
+  } else if (launched.kind === 'steam') {
     // steam://run/<appid>//<args>/ passes arguments on to the game (Steam asks the user to allow them);
     // without arguments the usual rungameid.
     const url = launched.args.length > 0
@@ -1330,7 +1393,7 @@ async function launchGame(game, exePath = null, { noElevation = false, remember 
   }
 
   if (result.success) {
-    if (remember) rememberLaunchTarget(game, target);
+    if (remember && !savable) rememberLaunchTarget(game, target);
     // A custom command's program usually lives outside the game's folder (an emulator): watch it too.
     // (and the process it started, whose real path can differ: app aliases such as notepad.exe).
     const custom = launched.kind === 'custom';
@@ -1469,6 +1532,42 @@ function registerIPCHandlers() {
     });
     if (response !== 1) return { success: false, canceled: true };
     return gamePause.close(game.id);
+  });
+
+  // Whole games saved to disk.
+  ipcMain.handle('game-saves', () => gameSavesInfo());
+  ipcMain.handle('game-save-start', async (event, gameId) => {
+    const game = getGame(gameId);
+    return game ? launchGame(game, null, { savable: { from: null } }) : { success: false, error: 'Game not found. Try rescanning.' };
+  });
+  ipcMain.handle('game-save-now', async (event, gameId) => {
+    const game = getGame(gameId);
+    return game ? saveWholeGame(game) : { success: false, error: 'Game not found. Try rescanning.' };
+  });
+  ipcMain.handle('game-save-back', async (event, id) => {
+    const save = typeof id === 'string' ? gameSaves.get(id) : null;
+    if (!save) return { success: false, error: 'That save is gone' };
+    const game = getGame(save.gameId);
+    return game ? launchGame(game, null, { savable: { from: id } }) : { success: false, error: 'The game isn\'t in your library now' };
+  });
+  ipcMain.handle('game-save-delete', async (event, id) => {
+    const save = typeof id === 'string' ? gameSaves.get(id) : null;
+    if (!save) return { success: false, error: 'That save is gone' };
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: 'Delete Save',
+      message: `Delete this saved moment of ${save.name}?`,
+      detail: 'It can\'t be undone. Your saves inside the game are not touched.',
+      buttons: ['Cancel', 'Delete'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response !== 1) return { success: false, canceled: true };
+    return gameSaves.remove(id);
+  });
+  ipcMain.handle('game-save-picture', (event, id) => {
+    const picture = typeof id === 'string' ? gameSaves.picture(id) : null;
+    return picture ? `data:${picture.type};base64,${picture.data.toString('base64')}` : null;
   });
 
   // Choose what the Launch button starts, without starting it.
@@ -2868,6 +2967,7 @@ if (!app.requestSingleInstanceLock()) {
       canQuit: () => !playtime.isTracking(),
       quit: () => { quitting = true; app.quit(); },
     });
+    gameSaves.recover().catch(err => console.error('Could not look through the saved games:', err));
     gamePause.rescue().catch(err => console.error('Could not bring back a paused game:', err));
     createExtensionHost();
     adoptInstallerAccent();

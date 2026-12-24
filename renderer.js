@@ -11,8 +11,10 @@ const TILE_DEFAULT = 200;
 const UNCATEGORIZED = '__uncategorized__';
 const HIDDEN_VIEW = 'hidden';
 const PAUSED_VIEW = 'paused';
+const SAVED_VIEW = 'saved';
 
 let allGames = [];
+let gameSaves = { supported: [], states: {}, saves: [] }; // whole games saved to disk, from the main process
 let currentView = 'all';
 let currentLayout = 'grid';
 let currentSort = { field: DEFAULT_SORT, dir: null }; // field: a sort option id, maybe an extension's that isn't registered (yet); dir 'asc' | 'desc' | null (the field's own)
@@ -274,6 +276,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.api.onSavesChanged(({ gameId }) => {
     if (modalGameId === gameId) refreshModalSaves(gameId);
   });
+
+  window.api.onGameSaves(applyGameSaves);
 
   window.api.onPlaytime((update) => {
     const game = allGames.find(g => g.id === update.id);
@@ -940,6 +944,7 @@ async function scanGames(force = false, { quiet = false } = {}) {
 
     lastScan = result;
     allGames = result.games;
+    window.api.gameSaves().then(applyGameSaves).catch(err => console.error('Could not list the saved games:', err));
 
     if (force) {
       coverCache.clear();
@@ -1090,7 +1095,7 @@ function toggleHidden(game) {
 
 function renderGames() {
   const searchTerm = searchInput.value.trim().toLowerCase();
-  let filtered = viewableGames();
+  let filtered = currentView === SAVED_VIEW ? [] : viewableGames(); // that one lists saves, not games
   const poolSize = filtered.length;
 
   if (currentView === 'favorites') {
@@ -1128,6 +1133,7 @@ function renderGames() {
   renderCollectionsList();
   updateHiddenNav();
   updatePausedNav();
+  updateSavedNav();
 
   // The Recently Played view is always ordered by recency.
   filtered = sortGames(filtered, currentView === 'recent' ? 'recent-view' : currentSort);
@@ -1136,6 +1142,8 @@ function renderGames() {
   cardElements.clear();
 
   if (scanning) return;
+
+  if (currentView === SAVED_VIEW && renderSaves(searchTerm)) return;
 
   if (filtered.length === 0) {
     showEmptyState(searchTerm);
@@ -1193,6 +1201,11 @@ function showEmptyState(searchTerm) {
     } else if (currentView === PAUSED_VIEW) {
       title.textContent = 'No Paused Games';
       message.textContent = 'Pause a running game from its window and it waits here until you resume it.';
+    } else if (currentView === SAVED_VIEW) {
+      const names = allGames.filter(g => gameSaves.supported.includes(g.id)).map(displayName);
+      title.textContent = 'No Saved Games';
+      message.textContent = 'Save a whole running game to disk and go on from the same moment later, even after restarting the PC.'
+        + (names.length ? ` This is experimental and works with ${names.join(' and ')}: choose "Launch so it can be saved" in the game's window.` : '');
     } else if (currentView === 'favorites') {
       title.textContent = 'No Favorites Yet';
       message.textContent = 'Click the ☆ on a game to add it to your favorites.';
@@ -2167,6 +2180,91 @@ function pausedMemoryText(memory) {
   return freed < 100 ? ' It keeps its video memory.' : ` It gave back ${freed >= 1000 ? `${(freed / 1024).toFixed(1)} GB` : `${freed} MB`} of video memory.`;
 }
 
+/** What a game's whole-game save is doing: '', 'starting', 'running' (can be saved now) or 'saving'. */
+function saveState(game) {
+  return gameSaves.states[game.id] || '';
+}
+
+/** What the panel's main buttons depend on. */
+function playKey(game) {
+  return [playState(game), saveState(game), gameSaves.supported.includes(game.id)].join('|');
+}
+
+function applyGameSaves(info) {
+  const savesBefore = JSON.stringify([gameSaves.saves, gameSaves.states]);
+  gameSaves = info;
+  updateSavedNav();
+  const open = allGames.find(g => g.id === modalGameId);
+  if (open) updatePlaytimeDisplay(open);
+  if (currentView === SAVED_VIEW && savesBefore !== JSON.stringify([info.saves, info.states])) renderGames();
+}
+
+function updateSavedNav() {
+  const count = gameSaves.saves.length;
+  const label = document.getElementById('savedCount');
+  label.textContent = count;
+  label.hidden = count === 0;
+  document.getElementById('savedNavBtn').style.display = count > 0 || gameSaves.supported.length > 0 || currentView === SAVED_VIEW ? '' : 'none';
+}
+
+/** The Saved view. Returns false when there is nothing to show. */
+function renderSaves(searchTerm) {
+  const nameOf = (save) => {
+    const game = allGames.find(g => g.id === save.gameId);
+    return game ? displayName(game) : save.name;
+  };
+  const saves = gameSaves.saves.filter(s => !searchTerm || nameOf(s).toLowerCase().includes(searchTerm));
+  if (saves.length === 0) return false;
+  emptyState.style.display = 'none';
+  document.getElementById('totalSize').innerHTML = `<span class="total-size-label">Total</span>${formatSize(saves.reduce((sum, s) => sum + s.size, 0))}`;
+  const grid = document.createElement('div');
+  grid.className = 'saves-grid';
+  for (const save of saves) {
+    const state = gameSaves.states[save.gameId];
+    const card = document.createElement('div');
+    card.className = 'save-card';
+    card.innerHTML = `
+      <div class="save-picture">${coverPlaceholderHTML(nameOf(save))}</div>
+      <div class="save-info">
+        <div class="game-name">${escapeHtml(nameOf(save))}</div>
+        <div class="save-when">${escapeHtml(new Date(save.savedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))} · ${formatSize(save.size)}</div>
+        <div class="save-actions">
+          <button class="save-back-btn"${state ? ' disabled title="The game is running"' : ''}>${state === 'starting' ? 'Starting…' : '▶ Bring back'}</button>
+          <button class="save-delete-btn">Delete</button>
+        </div>
+      </div>`;
+    const back = card.querySelector('.save-back-btn');
+    const remove = card.querySelector('.save-delete-btn');
+    back.addEventListener('click', () => gameSaveAction(back, () => window.api.gameSaveBack(save.id), `${nameOf(save)} is back`, 'Could not bring the game back'));
+    remove.addEventListener('click', () => gameSaveAction(remove, () => window.api.gameSaveDelete(save.id), 'Save deleted', 'Could not delete the save'));
+    window.api.gameSavePicture(save.id).then((src) => {
+      if (!src) return;
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = src;
+      card.querySelector('.save-picture').replaceChildren(img);
+    }).catch(() => { /* the name is shown instead */ });
+    grid.appendChild(card);
+  }
+  gamesContainer.appendChild(grid);
+  return true;
+}
+
+/** Runs one of the whole-game save actions from a button and says how it went. */
+async function gameSaveAction(button, call, done, failed) {
+  button.disabled = true;
+  try {
+    const result = await call();
+    if (result.success) showNotification(done, 'success');
+    else if (!result.canceled) showNotification(result.error || failed, 'error');
+  } catch (err) {
+    console.error(`${failed}:`, err);
+    showNotification(failed, 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function pauseNote(game) {
   return `Paused.${pausedMemoryText(game.playtime.pausedMemory)} It resumes by itself when Game Library Manager closes. Restarting the PC loses what you haven't saved.`;
 }
@@ -2179,8 +2277,17 @@ function playActionsHTML(game) {
       <p class="pause-note">${pauseNote(game)}</p>
       <button class="action-btn danger" data-action="close-paused-game">✕ Force close</button>`;
   }
-  if (state === 'playing') {
-    return '<button class="action-btn launch" data-action="pause-game" title="Freezes the game until you resume it. Save first.">❚❚ Pause</button>';
+  const saving = saveState(game);
+  if (saving === 'starting') return '<button class="action-btn launch" disabled>Starting…</button>';
+  if (saving === 'saving') {
+    return '<button class="action-btn launch" disabled>Saving…</button><p class="pause-note">This can take a minute. The game closes when it\'s saved.</p>';
+  }
+  if (state === 'playing' || saving === 'running') {
+    const pause = state === 'playing' ? '<button class="action-btn launch" data-action="pause-game" title="Freezes the game until you resume it. Save first.">❚❚ Pause</button>' : '';
+    return pause + (saving === 'running'
+      ? '<button class="action-btn secondary" data-action="save-whole-game" title="Saves the game exactly as it is now, to go on from later, even after restarting the PC">Save and close</button>'
+      : gameSaves.supported.includes(game.id)
+        ? '<p class="pause-note">This run can\'t be saved to disk. Close the game and start it with "Launch so it can be saved" to get a Save and close button.</p>' : '');
   }
   if (!game.launchTarget) return '';
   const custom = game.launchTarget === 'custom' && game.customCommand;
@@ -2190,7 +2297,9 @@ function playActionsHTML(game) {
       ? `Launch with ${escapeHtml(fileNameOf(custom.program))} <span class="launch-custom-tag">Custom</span>`
       : `Launch ${escapeHtml(fileNameOf(game.launchTarget))}`;
   const title = custom ? `Custom command: ${custom.program}${custom.args ? ` ${custom.args}` : ''}` : '';
-  return `<button class="action-btn launch" data-action="launch"${title ? ` title="${escapeHtml(title)}"` : ''}>▶ ${label}</button>`;
+  const savable = gameSaves.supported.includes(game.id)
+    ? '<button class="action-btn secondary" data-action="launch-savable" title="Experimental: while it runs, you can save the whole game to disk and go on from the same moment later, even after restarting the PC">Launch so it can be saved (experimental)</button>' : '';
+  return `<button class="action-btn launch" data-action="launch"${title ? ` title="${escapeHtml(title)}"` : ''}>▶ ${label}</button>${savable}`;
 }
 
 /** Pause, resume or force close (the main process asks what has to be asked). */
@@ -2235,7 +2344,7 @@ function renderGameDetail(game) {
 
     <div class="game-detail-body">
       <div class="game-detail-actions">
-        <div class="play-actions" id="modalPlay" data-state="${playState(game)}">${playActionsHTML(game)}</div>
+        <div class="play-actions" id="modalPlay" data-state="${playKey(game)}">${playActionsHTML(game)}</div>
         ${(() => { const extra = extensionLaunchActionsHTML(game); return `<div class="ext-launch-actions" id="modalLaunchActions"${extra ? '' : ' hidden'}>${extra}</div>`; })()}
         <div class="update-actions" id="modalUpdate">${updateActionsHTML(game)}</div>
         <button class="action-btn secondary" data-action="favorite">${favoriteLabel(game)}</button>
@@ -2551,6 +2660,16 @@ function handleModalAction(e) {
       break;
     case 'close-paused-game':
       changePause(game, 'close', target);
+      break;
+    case 'launch-savable':
+      gameSaveAction(target, async () => {
+        const result = await window.api.gameSaveStart(game.id);
+        if (result.success) addToRecentlyPlayed(game.id);
+        return result;
+      }, `Launching ${displayName(game)}. To save it, press Save and close here.`, 'Failed to launch game');
+      break;
+    case 'save-whole-game':
+      gameSaveAction(target, () => window.api.gameSaveNow(game.id), `Saved ${displayName(game)}. Find it under Saved in the sidebar.`, 'Could not save the game');
       break;
     case 'launch-exe':
       launchGame(game, game.executables[Number(target.dataset.index)]);
@@ -3683,11 +3802,11 @@ function updatePlaytimeDisplay(game) {
   }
   if (modalGameId === game.id) {
     const play = modalContent.querySelector('#modalPlay');
-    if (play && play.dataset.state !== playState(game)) {
-      play.dataset.state = playState(game);
+    if (play && play.dataset.state !== playKey(game)) {
+      play.dataset.state = playKey(game);
       play.innerHTML = playActionsHTML(game);
     }
-    const note = play && play.querySelector('.pause-note');
+    const note = playState(game) === 'paused' && play && play.querySelector('.pause-note');
     if (note) note.textContent = pauseNote(game);
     const modalPt = modalContent.querySelector('.game-detail-playtime');
     if (modalPt) modalPt.textContent = playtimeLabel(game) || '\u2014';
