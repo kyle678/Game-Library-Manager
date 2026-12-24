@@ -111,6 +111,9 @@ HMODULE atPlace(const char*path,u64 at,bool own){FILE*f=fopen(path,"rb");if(!f)r
 DWORD WINAPI peek(void*){for(int r=0;r<2;r++){Sleep(r?1500:3500);LOG("--- look %d: picture %ld\n",r,frames);if(r==0){extern HMODULE self_;std::map<std::string,int>g;std::vector<Thr*>v;for(auto t:thrs)if(t->own)v.push_back(t);for(auto t:v){if(t->tid==GetCurrentThreadId())continue;SuspendThread(t->real);CONTEXT c={};c.ContextFlags=CONTEXT_FULL;GetThreadContext(t->real,&c);std::string s;char q[80];sprintf(q,"%s%s rcx %llx rdx %llx: ",t->own==2?"MAIN ":"","" ,c.Rcx,c.Rdx);int k=0;for(;c.Rip&&k<14;k++){s+=" "+where(c.Rip);u64 b;auto f=RtlLookupFunctionEntry(c.Rip,&b,0);if(f){void*hd;u64 ef;RtlVirtualUnwind(0,b,c.Rip,f,&c,&hd,&ef,0);}else break;}ResumeThread(t->real);if(t->own==2)s=q+s;g[s]++;}for(auto&x:g)LOG("%d x %s\n",x.second,x.first.c_str());}}return 0;}
 // an object that answers "failed" to everything and can be let go any number of times
 HRESULT WINAPI siFail(void*){return E_FAIL;}ULONG WINAPI siOne(void*){return 1;}HRESULT WINAPI siAsk(void*,const GUID&,void**o){if(o)*o=0;return E_NOINTERFACE;}void*siTab[256];void*siObj[8];void*standInObj(){if(!siTab[0]){for(auto&x:siTab)x=(void*)siFail;siTab[0]=(void*)siAsk;siTab[1]=siTab[2]=(void*)siOne;for(auto&x:siObj)x=(void*)siTab;}return siObj;}
+// A game that was brought back holds it, and is saved with it: it has to be ready in every process.
+void*siReady=standInObj();
+
 // A part of the game can have led one of Windows' functions through a bit of code of its own while it loaded just now. Windows' part goes on
 // jumping there, so that code stays, unless the saved memory has something at that place.
 bool detour(u64 a,u64 n){for(auto&r:rr)if(a<r.a+r.n&&r.a<a+n)return false;MEMORY_BASIC_INFORMATION q;for(u64 x=a;x<a+n&&VirtualQuery((void*)x,&q,sizeof q);x=(u64)q.BaseAddress+q.RegionSize)if(q.State==MEM_COMMIT&&(q.Protect&0xf0)){LOG("kept code made while loading: %llx, %llu KB\n",a,n>>10);return true;}return false;}
