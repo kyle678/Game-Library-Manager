@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { mergeOwned, moveSavedData, nameKey } = require('../src/owned-games');
+const { mergeOwned, withoutUnfinished, moveSavedData, nameKey } = require('../src/owned-games');
 
 const item = (ref, name, more = {}) => ({ ref: String(ref), name, genres: [], access: 'own', installed: false, installDir: null, ...more });
 const store = (id, games) => ({ id, label: id === 'steam' ? 'Steam' : 'Epic', canUninstall: true, games });
@@ -37,6 +37,12 @@ test('installed and remembered games are not listed again', () => {
   assert.equal(steamGame.stores[0].installed, true);
   assert.equal(epicGame.stores[0].store, 'epic');
   assert.equal(gone.stores[0].ref, '9');
+});
+
+test('a game that is still downloading is not taken for an installed one', () => {
+  const games = [{ path: 'D:\\Games\\Half' }, { path: 'D:\\Games\\Whole' }];
+  const stores = [store('battlenet', [item('Half', 'Half', { unfinishedDir: 'd:\\games\\half' }), item('Whole', 'Whole', { installed: true, installDir: 'D:\\Games\\Whole' })])];
+  assert.deepEqual(withoutUnfinished(games, stores), [games[1]]);
 });
 
 test('a copy installed outside the library folders says so', () => {

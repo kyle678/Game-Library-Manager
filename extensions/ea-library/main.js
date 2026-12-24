@@ -46,7 +46,8 @@ async function games() {
       have = { ...have, ...found };
       ctx.storage.set('details', have);
     }
-    const folders = new Map(installed.map(g => [nameKey(g.name), g.dir]));
+    // By folder name too: signs like ™ don't always survive in the registry's names.
+    const folders = new Map(installed.flatMap(g => [[nameKey(path.basename(g.dir)), g.dir], [nameKey(g.name), g.dir]]));
     const result = list.map(({ slug, offerId }) => {
       const d = Object.hasOwn(have, slug) ? have[slug] : { name: nameOf(slug), genres: [] };
       const installDir = folders.get(nameKey(d.name)) || folders.get(nameKey(nameOf(slug))) || null;
@@ -80,7 +81,7 @@ function activate(context) {
     installUrl: ref => `origin2://store/open?contextType=OFFER&id=${encodeURIComponent(ref)}`,
     progress: (ref, since) => {
       const game = known().find(g => g.offerId === ref);
-      return game ? downloads.progress(game.slug, since) : null;
+      return game ? downloads.progress(game, since) : null;
     },
     window: { process: 'EADesktop', title: 'EA' },
   });

@@ -421,6 +421,7 @@ function cleanStoreGame(game) {
     access: ['family', 'none'].includes(game.access) ? game.access : 'own',
     installed,
     installDir: installed && typeof game.installDir === 'string' && path.isAbsolute(game.installDir) ? game.installDir : null,
+    unfinishedDir: !installed && typeof game.unfinishedDir === 'string' && path.isAbsolute(game.unfinishedDir) ? game.unfinishedDir : null,
   };
 }
 
@@ -1064,7 +1065,7 @@ class ExtensionHost {
     const store = this._store(storeId);
     const w = store && (typeof store.window === 'function' ? await store.window() : store.window);
     if (!w || !/^[\w .-]{1,64}$/.test(w.process || '') || typeof w.title !== 'string' || !w.title) return null;
-    return { process: w.process, title: w.title.slice(0, 200), dialogs: w.dialogs === true, closes: w.closes === true };
+    return { process: w.process, title: w.title.slice(0, 200), dialogs: w.dialogs === true, closes: w.closes === 'minimize' ? 'minimize' : w.closes === true };
   }
 
   /** A store's cover or banner for a game, as a file path, or null. */

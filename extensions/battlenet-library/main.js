@@ -12,7 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const { readBattleNet, readProducts, cacheFile, appDir, HASH } = require('./battlenet-files');
-const { BattleNetDownloads } = require('./downloads');
+const { BattleNetDownloads, closesToTray } = require('./downloads');
 const { imageExt } = require('../_stores/images');
 
 let ctx = null;
@@ -38,8 +38,10 @@ async function games() {
     const list = read && read.length > 0 ? read : known();
     if (list.length === 0) throw new Error("Battle.net hasn't listed your games on this PC yet. Open it, sign in, and rescan.");
     const result = list.map((g) => {
-      const copy = g.uids.map(uid => products.get(uid)).find(p => p && p.installed);
-      return { ref: g.ref, name: g.name, genres: g.genres, installed: Boolean(copy), installDir: copy ? copy.dir : null, free: g.free };
+      const copies = g.uids.map(uid => products.get(uid)).filter(Boolean);
+      const copy = copies.find(p => p.installed);
+      const unfinished = !copy && copies.find(p => p.dir);
+      return { ref: g.ref, name: g.name, genres: g.genres, installed: Boolean(copy), installDir: copy ? copy.dir : null, unfinishedDir: unfinished ? unfinished.dir : null, free: g.free };
     });
     const shown = result.filter(g => !g.free || g.installed || readSettings().free);
     status = { error: null, own: shown.length, free: result.filter(g => g.free).map(g => g.name) };
@@ -83,7 +85,8 @@ async function progress(ref, since) {
     return total > 0 && remaining <= total ? { state, done: total - remaining, total } : { state, done: null, total: earlier ? earlier.total : null };
   }
   if (uid) return noted;
-  return noted ? { state: 'cancelled', done: null, total: null } : null;
+  // The log is a few seconds ahead of the list: only what it says itself is a cancel.
+  return noted && noted.state === 'cancelled' ? noted : null;
 }
 
 function activate(context) {
@@ -100,7 +103,7 @@ function activate(context) {
   ctx.stores.register({
     id: 'battlenet', label: 'Battle.net', games, image, progress,
     installUrl: ref => `battlenet://${encodeURIComponent(ref)}`, // the game's page, with its Install button
-    window: { process: 'Battle.net', title: 'Battle.net' },
+    window: async () => ({ process: 'Battle.net', title: 'Battle.net', closes: await closesToTray() || 'minimize' }),
   });
 }
 

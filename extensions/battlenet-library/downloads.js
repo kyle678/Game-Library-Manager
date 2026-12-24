@@ -31,6 +31,16 @@ function parseLine(line) {
   return { uid: m[3], at: Date.parse(`${m[1]}T${m[2]}Z`), change };
 }
 
+/** Whether closing Battle.net's window leaves it running. Otherwise it may quit, and the download stop. */
+async function closesToTray(file = path.join(process.env.APPDATA || '', 'Battle.net', 'Battle.net.config')) {
+  try {
+    const { Client } = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+    return String(Client.HideOnClose) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 class BattleNetDownloads {
   constructor(dir = path.join(appDir(), 'Logs'), meter = new WriteMeter('Agent.exe')) {
     this.dir = dir;
@@ -55,4 +65,4 @@ class BattleNetDownloads {
   }
 }
 
-module.exports = { BattleNetDownloads, parseLine };
+module.exports = { BattleNetDownloads, parseLine, closesToTray };

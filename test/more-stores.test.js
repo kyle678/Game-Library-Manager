@@ -91,8 +91,9 @@ test('EA: the last list in the log counts, without add-ons', async () => {
   const info = slug => `\t(x::InstallStore::updateInfos)\tIS update: set installInfo for softwareId=[a] baseSlug=[${slug}] installedStatus=[NotInstalled]`;
   const offer = (id, slug) => `\t(x::getGameStatusV2)\tofferId=[${id}] slug=[${slug}]`;
   fs.writeFileSync(file, ['InstallStore::updateInfos() called with [1] infos.', info('sold-game'), offer('OFR.1', 'sold-game'),
-    'InstallStore::updateInfos() called with [0] infos.', 'InstallStore::updateInfos() called with [3] infos.', info('my-game'), info('my-game'), info(''), info('no-offer'),
-    offer('OFR.2', 'my-game'), offer('OFR.3', 'my-game-add-on')].join('\r\n'));
+    'InstallStore::updateInfos() called with [0] infos.', 'InstallStore::updateInfos() called with [4] infos.', info('my-game'), info('my-game'), info(''), info('no-offer'),
+    offer('OFR.2', 'my-game'), offer('OFR.3', 'my-game-add-on'),
+    'InstallStore::updateInfos() called with [4] infos.', info('no-offer')].join('\r\n'));
   assert.deepEqual(await ea.readLog(file), [{ slug: 'my-game', offerId: 'OFR.2' }]);
   assert.equal(await ea.readLog(`${file}.none`), null);
   fs.rmSync(path.dirname(file), { recursive: true });
@@ -105,5 +106,30 @@ test('EA: catalog answers, installed games and install states are read', () => {
   assert.deepEqual(ea.parseRegistry('HKEY_LOCAL_MACHINE\\SOFTWARE\\EA Games\\My Game\r\n    DisplayName    REG_SZ    My Game\r\n    Install Dir    REG_SZ    D:\\Games\\My Game\\\r\n'), [{ name: 'My Game', dir: 'D:\\Games\\My Game' }]);
   const line = status => `  1\t[2026-10-26T10:00:00.000Z]\tPID: 1\tIS update: set installInfo for softwareId=[a] baseSlug=[my-game] installedStatus=[${status}]`;
   assert.deepEqual(eaDownloads.parseLine(line('Installed')), { slug: 'my-game', at: Date.parse('2026-10-26T10:00:00Z'), state: 'installed' });
-  assert.equal(eaDownloads.parseLine(line('NotInstalled')), null);
+  const programs = (name, by) => `HKEY_LOCAL_MACHINE\\X\\{1}\r\n    DisplayName    REG_SZ    ${name}\r\n    InstallLocation    REG_SZ    D:\\Games\\${name}\\\r\n    UninstallString    REG_SZ    "C:\\${by}\\${name}\\Cleanup.exe" uninstall_game\r\n`;
+  assert.deepEqual(ea.parsePrograms(`\r\n${programs('Mine', 'EAInstaller')}\r\n${programs('Other', 'Else')}`), [{ name: 'Mine', dir: 'D:\\Games\\Mine' }]);
+});
+
+test('EA: a download is followed from its log', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'glm-ea-')), 'ea.log');
+  const log = (time, text) => fs.appendFileSync(file, `  1\t[2026-12-24T${time}.000Z]\tPID: 1\t${text}\r\n`);
+  const status = (time, value) => log(time, `IS update: set installInfo for softwareId=[a] baseSlug=[my-game] installedStatus=[${value}]`);
+  const got = (time, done, rate, left) => log(time, `received download progress downloaded = [${done}], Kb/s = [${rate}], timeRemaining = [${left}], offer = [OFR.2]`);
+  const downloads = new eaDownloads.EaDownloads(file);
+  const since = Date.parse('2026-12-24T06:00:00Z');
+  const now = () => downloads.progress({ slug: 'my-game', offerId: 'OFR.2' }, since);
+  status('05:00:00', 'Active'); // an earlier try
+  status('06:00:01', 'NotInstalled'); // the EA app starts
+  assert.equal(await now(), null);
+  status('06:00:10', 'Active');
+  got('06:00:11', 0, '0.0', '0.0');
+  assert.deepEqual(await now(), { state: 'downloading', done: null, total: null });
+  got('06:00:12', 1000000, '1000.0', '3.0');
+  assert.deepEqual(await now(), { state: 'downloading', done: 1000000, total: 4000000 });
+  status('06:01:00', 'NotInstalled');
+  assert.equal((await now()).state, 'cancelled');
+  status('06:02:00', 'Active');
+  status('06:03:00', 'Installed');
+  assert.equal((await now()).state, 'installed');
+  fs.rmSync(path.dirname(file), { recursive: true });
 });

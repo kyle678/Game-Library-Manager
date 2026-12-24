@@ -55,6 +55,7 @@ class StoreInstalls {
     this.installs = new Map(); // `${store}:${ref}` -> install
     this.removals = new Map(); // file -> timer
     this.helper = null;
+    this.closeWord = 'close';
     this.current = null; // the install whose windows the helper keeps
     this.timer = null;
     this.polling = false;
@@ -68,6 +69,7 @@ class StoreInstalls {
   async before(windows) {
     this.stopHelper();
     this.current = null;
+    this.closeWord = windows && windows.closes === 'minimize' ? 'minimize' : 'close';
     if (!windows || process.platform !== 'win32') return;
     try {
       const app = this.o.appWindow();
@@ -200,9 +202,9 @@ class StoreInstalls {
     this.helper.stdin.write('show\n');
   }
 
-  /** Close the store's main window, if this install opened it. */
+  /** Close (or minimize) the store's main window, if this install opened it. */
   closeStore() {
-    if (this.helper) this.helper.stdin.write('close\n');
+    if (this.helper) this.helper.stdin.write(`${this.closeWord}\n`);
   }
 
   stopHelper() {

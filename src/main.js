@@ -19,7 +19,7 @@ const accent = require('./accent-icon');
 const { ExtensionHost } = require('./extensions/host');
 const { createExtensionLibrary } = require('./extensions/library');
 const updater = require('./updater');
-const { mergeOwned, libraryFolderFor, moveSavedData, isOwnedId } = require('./owned-games');
+const { mergeOwned, withoutUnfinished, libraryFolderFor, moveSavedData, isOwnedId } = require('./owned-games');
 
 // Project root is one level above src/. In an installed build this is inside
 // the read-only app.asar archive, so nothing may be written here.
@@ -236,7 +236,7 @@ function sendToRenderer(channel, payload) {
 async function scanAllFolders() {
   const config = loadConfig();
 
-  const games = [];
+  let games = [];
   const missingFolders = [];
   const unreachable = []; // library folders whose games can't be checked this time
   const seen = new Set();
@@ -265,6 +265,8 @@ async function scanAllFolders() {
     }
   }
 
+  const stores = extensions ? await extensions.ownedGames() : [];
+  games = withoutUnfinished(games, stores);
   games.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   for (const game of games) game.installed = true;
 
@@ -281,7 +283,7 @@ async function scanAllFolders() {
   }
 
   const missing = rememberGames(games, config.folders, unreachable);
-  const storeErrors = await addOwnedGames(games, missing);
+  const storeErrors = await addOwnedGames(games, missing, stores);
   for (const game of missing) game.playtime = playtime.stats(game.id);
 
   const customCovers = store.get('customCovers', {});
@@ -305,8 +307,7 @@ async function scanAllFolders() {
  * the others which stores they are in (see owned-games.js). Nothing of this is saved.
  * Returns the stores that couldn't be read: [{ label, error }].
  */
-async function addOwnedGames(games, missing) {
-  const stores = extensions ? await extensions.ownedGames() : [];
+async function addOwnedGames(games, missing, stores) {
   const { owned, moves } = mergeOwned(games, missing, stores);
   // The store's own app uninstalls its games, rather than an uninstaller found in the folder.
   for (const game of games) {

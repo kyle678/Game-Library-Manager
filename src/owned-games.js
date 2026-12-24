@@ -24,6 +24,12 @@ const isOwnedId = id => typeof id === 'string' && id.startsWith(OWNED_PREFIX);
 const refId = (store, ref) => `${OWNED_PREFIX}${store}:${ref}`;
 const pathKey = p => path.resolve(p).toLowerCase();
 
+/** The scanned games without those a store is still downloading: their folder is there, the game isn't. */
+function withoutUnfinished(games, stores) {
+  const unfinished = new Set(stores.flatMap(s => s.games).filter(g => g.unfinishedDir).map(g => pathKey(g.unfinishedDir)));
+  return games.filter(g => !unfinished.has(pathKey(g.path)));
+}
+
 /** What a game keeps about one store it is in. */
 function storeEntry(store, item) {
   return {
@@ -189,4 +195,4 @@ function moveSavedData(store, moves) {
   return done;
 }
 
-module.exports = { libraryFolderFor, mergeOwned, moveSavedData, nameKey, isOwnedId, OWNED_PREFIX };
+module.exports = { withoutUnfinished, libraryFolderFor, mergeOwned, moveSavedData, nameKey, isOwnedId, OWNED_PREFIX };
