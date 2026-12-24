@@ -36,12 +36,16 @@ void lateParts(){static bool done=false;if(done)return;done=true;int k=0;for(aut
 u64 halfway=0;void fixHalf(char*at){u64 v;memcpy(&v,at,8);u64 q=nowAt(v);if(q==v||!codeStart(q))return;HMODULE m=0;GetModuleHandleExA(6,(char*)q,&m);bool own=false;for(auto&x:rm)if(x.at==(u64)m)own=x.own;if(!own)return;memcpy(at,&q,8);if(halfway++<200)LOG("half-slot address: %s\n",where_(q).c_str());}
 // machine code the game made while running: an address follows "load this number" (or a call through r11 and a length byte), at any position
 u64 inCode=0;void fixCode(char*at,u64 n){auto b=(unsigned char*)at;for(u64 i=4;i+8<=n;i++){if(b[i+6]||b[i+7]||b[i+5]!=0x7f)continue;bool load=(b[i-2]==0x48||b[i-2]==0x49)&&b[i-1]>=0xb8&&b[i-1]<=0xbf,tail=b[i-4]==0x41&&b[i-3]==0xff&&b[i-2]==0xd3&&b[i-1]==8;if(!load&&!tail||i%8==0)continue;u64 v;memcpy(&v,at+i,8);u64 q=nowAt(v);if(q!=v){memcpy(at+i,&q,8);inCode++;i+=7;}}}
-// Unreal's hash tables hold {number, unused gap, pointer, link, bucket} with bucket = the number's low bits: again old bytes in the gap can make an address of it.
-// Real addresses can fit that by chance, so the entries next to it have to fit too. Gives how many low bits fit (0: it isn't one)
-int bucketBits(const u64*e){u32 key=(u32)e[0],next=(u32)e[2],b=e[2]>>32;if(!b||next!=~0u&&next>>24)return 0;u32 d=key^b;int t=d?__builtin_ctz(d):32;return t<32&&b>>t?0:t;}
-bool inTable(const u64*e,bool before,bool after){int t=bucketBits(e);if(t<8)return false;int p=before&&e[-1]>>32!=e[2]>>32?bucketBits(e-3):0,n=after&&e[5]>>32!=e[2]>>32?bucketBits(e+3):0;return t>=12&&(p>=12||n>=12)||p>=8&&n>=8;}
+// Unreal's hash tables hold {number, unused gap, one or two pointers, link, bucket} with bucket = the number's low bits: again old bytes in the gap can make an address of it.
+// Real addresses can fit that by chance, so an entry next to it has to fit too, or it has to be the only one in its bucket and point to the game's own memory.
+// w: words in an entry. bucketBits gives how many low bits fit (0: it isn't one)
+int bucketBits(const u64*e,int w){u32 key=(u32)e[0],next=(u32)e[w-1],b=e[w-1]>>32;if(!b||b>>24||next!=~0u&&next>>24)return 0;u32 d=key^b;int t=d?__builtin_ctz(d):32;return t<32&&b>>t?0:t;}
+bool entryOf(const u64*e,int w,u64 before,u64 after){int t=bucketBits(e,w);if(t<8)return false;u64 b=e[w-1]>>32;int p=before>=(u64)w&&e[-1]>>32!=b?bucketBits(e-w,w):0,n=after>=(u64)w*2&&e[2*w-1]>>32!=b?bucketBits(e+w,w):0;
+ if(t>=12&&(p>=12||n>=12||(u32)e[w-1]==~0u&&e[1]>>40==0x21))return true;return w==3&&p>=8&&n>=8;}
+// before, after: words there are before this one, and from it on
+bool inTable(const u64*e,u64 before,u64 after){return after>=3&&entryOf(e,3,before,after)||after>=4&&entryOf(e,4,before,after);}
 u64 listNumbers=0,tableNumbers=0;void fixWordsMoved(char*at,u64 n){lateParts();u64 hk=0;for(auto&h:homeKeys)if((u64)at>=h.a&&(u64)at<h.b)hk=h.k;bool any=!movedAll.empty();if(any)for(auto&x:rp)if(x.at==(u64)at&&x.kind==0&&(x.prot&0xf0))fixCode(at,n);for(u64 i=0;i+8<=n;i+=8){u64&v=*(u64*)(at+i);if(any&&i+12<=n){u32 hi=*(u32*)(at+i+8);if(hi>=0x7ff0&&hi<0x8000)fixHalf(at+i+4);}if(v<0x10000)continue;
  // Unity's lists hold {number, unused gap, pointer} with number = pointer * constant (low 2 bits aside): with old bytes in the gap it can look like an address
  if(any&&v<0x7fffffffffff&&v>=0x7ff000000000&&i+16<=n){u64 nx=*(u64*)(at+i+8);if(nx>>40==0x21&&!(((u32)v^(u32)nx*0x5497FDB5u)&~3u)){listNumbers++;continue;}}
- if(any&&v<0x7fffffffffff&&v>=0x7ff000000000&&i+24<=n&&inTable(&v,i>=24,i+48<=n)){tableNumbers++;continue;}
+ if(any&&v<0x7fffffffffff&&v>=0x7ff000000000&&inTable(&v,i/8,(n-i)/8)){tableNumbers++;continue;}
  auto k=swapTo.find(v);if(k!=swapTo.end()){hitc[v]++;v=k->second;patched++;continue;}if(v>=0x7fffffffffff){if(any){u64 o=v;if(hk)v=recodeHome(v,hk);if(v==o)v=recode(v);}continue;}if(!shift.empty()){auto j=shift.upper_bound(v);if(j!=shift.begin()){--j;if(v<j->second.first&&(j->first>>32||lowPart(v,j->first,j->second.second))){v=v-j->first+j->second.second;shifted++;continue;}}}if(hk){u64 o=v;v=recodeHome(v,hk);if(v!=o)continue;}if(!lowKeys.empty())v=recodeLow(v);}}
