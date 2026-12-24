@@ -7,7 +7,7 @@
 //
 // Storage:
 //   known: [{ slug, offerId }]   the last list, for when the log was cleared
-//   details: { slug: { name, genres, cover, hero, contentId } }
+//   details: { slug: { name, genres, cover, hero } }
 // ===================================
 const path = require('path');
 const { readLog, installedGames, nameOf, SLUG, OFFER } = require('./ea-files');
@@ -39,7 +39,7 @@ async function games() {
     if (list.length === 0) throw new Error("The EA app hasn't listed your games on this PC yet. Open it, sign in, and rescan.");
 
     let have = details();
-    const missing = list.filter(({ slug }) => !Object.hasOwn(have, slug) || !have[slug].contentId);
+    const missing = list.map(g => g.slug).filter(s => !Object.hasOwn(have, s));
     if (missing.length > 0) {
       const found = await askCatalog(missing, stopping.signal).catch((err) => { mine.log.warn('EA catalog:', err.message); return {}; });
       if (ctx !== mine) return [];
@@ -62,19 +62,9 @@ async function games() {
   }
 }
 
-function detailsOf(ref) {
-  const game = known().find(g => g.offerId === ref);
-  return game ? details()[game.slug] : null;
-}
-
-/** offerIds is what the link calls it, but the EA app looks for a content id. */
-function installUrl(ref) {
-  const d = detailsOf(ref);
-  return d && d.contentId ? `origin2://game/launch?offerIds=${encodeURIComponent(d.contentId)}&autoDownload=1` : 'origin2://library/open';
-}
-
 async function image(ref, kind) {
-  const d = detailsOf(ref);
+  const game = known().find(g => g.offerId === ref);
+  const d = game && details()[game.slug];
   return d && d[kind] ? images.get(d[kind]) : null;
 }
 
@@ -86,7 +76,8 @@ function activate(context) {
   ctx.ipc.handle('get', () => ({ status }));
   ctx.stores.register({
     id: 'ea', label: 'EA', games, image,
-    installUrl,
+    // The game's own page. A game/launch link only says that it isn't installed.
+    installUrl: ref => `origin2://store/open?contextType=OFFER&id=${encodeURIComponent(ref)}`,
     progress: (ref, since) => {
       const game = known().find(g => g.offerId === ref);
       return game ? downloads.progress(game.slug, since) : null;

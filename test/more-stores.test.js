@@ -4,8 +4,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const bnet = require('../extensions/battlenet-library/battlenet-files');
+const { BattleNetDownloads } = require('../extensions/battlenet-library/downloads');
 const ea = require('../extensions/ea-library/ea-files');
-const { clean, contentIds } = require('../extensions/ea-library/catalog');
+const { clean } = require('../extensions/ea-library/catalog');
 const eaDownloads = require('../extensions/ea-library/downloads');
 
 const HASH = n => String(n).repeat(32).slice(0, 32);
@@ -60,9 +61,27 @@ test('Battle.net: installed products and their folders are read', () => {
     field(4, Buffer.concat([field(1, field(1, installed)), field(4, Buffer.concat([field(4, 100), field(5, 40)]))])),
   ]));
   const products = bnet.parseProducts(Buffer.concat([product('one', 1), product('two', 0)]));
-  assert.deepEqual(products.get('one'), { dir: 'D:\\Games\\One', installed: true, total: 100, remaining: 40 });
+  assert.deepEqual(products.get('one'), { dir: 'D:\\Games\\One', installed: true });
   assert.equal(products.get('two').installed, false);
   assert.throws(() => bnet.parseProducts(Buffer.from([0x0f, 1, 2])));
+});
+
+test('Battle.net: a download is followed from its log and what is written', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glm-bnet-'));
+  const file = path.join(dir, 'battle.net-20261224T055945.1.log');
+  const line = (time, rest) => `D 2026-12-24 ${time}.123456 [ProductState] {Main} InstallState (game): ${rest}\n`;
+  const meter = { value: 1000, written() { return this.value; }, stop() {} };
+  const downloads = new BattleNetDownloads(dir, meter);
+  const since = Date.parse('2026-12-24T06:00:00Z');
+  fs.writeFileSync(file, line('05:00:00', 'currentOperationStatus=Running bytesToDownload=5 updatesToApplySize=5 progress=0.5'));
+  assert.equal(await downloads.progress('game', since), null);
+  fs.appendFileSync(file, line('06:00:10', 'currentOperationStatus=Running bytesToDownload=1000 updatesToApplySize=2000 downloadRate=9 progress=0.1'));
+  await downloads.progress('game', since);
+  meter.value += 800;
+  assert.deepEqual(await downloads.progress('game', since), { state: 'downloading', done: 500, total: 1000 });
+  fs.appendFileSync(file, line('06:01:00', 'currentOperationStatus=Paused') + line('06:01:01', ''));
+  assert.equal((await downloads.progress('game', since)).state, 'paused');
+  fs.rmSync(dir, { recursive: true });
 });
 
 test('EA: the last list in the log counts, without add-ons', async () => {
@@ -81,7 +100,6 @@ test('EA: catalog answers, installed games and install states are read', () => {
   assert.deepEqual(clean({ title: 'My  Game™\n', genres: [{ name: 'Shooter' }], packArt: { aspect9x16Image: { path: 'https://x/a.jpg' } }, keyArt: { aspect16x9Image: null } }),
     { name: 'My Game™', genres: ['Shooter'], cover: 'https://x/a.jpg', hero: null });
   assert.equal(clean(null), null);
-  assert.deepEqual([...contentIds([{ id: 'OFR.2', contentId: '123' }, { id: 'OFR.3', contentId: null }, null])], [['OFR.2', '123']]);
   assert.deepEqual(ea.parseRegistry('HKEY_LOCAL_MACHINE\\SOFTWARE\\EA Games\\My Game\r\n    DisplayName    REG_SZ    My Game\r\n    Install Dir    REG_SZ    D:\\Games\\My Game\\\r\n'), [{ name: 'My Game', dir: 'D:\\Games\\My Game' }]);
   const line = status => `  1\t[2026-10-26T10:00:00.000Z]\tPID: 1\tIS update: set installInfo for softwareId=[a] baseSlug=[my-game] installedStatus=[${status}]`;
   assert.deepEqual(eaDownloads.parseLine(line('Installed')), { slug: 'my-game', at: Date.parse('2026-10-26T10:00:00Z'), state: 'installed' });

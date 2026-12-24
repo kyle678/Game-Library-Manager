@@ -108,7 +108,7 @@ function fields(buf) {
   return out;
 }
 
-/** product.db: Map of uid -> { dir, installed, total, remaining }. */
+/** product.db: Map of uid -> { dir, installed }. */
 function parseProducts(buf) {
   const products = new Map();
   for (const entry of fields(buf)[1] || []) {
@@ -116,12 +116,9 @@ function parseProducts(buf) {
     const sub = (f, n) => (f && f[n] && Buffer.isBuffer(f[n][0]) ? fields(f[n][0]) : {});
     const text = v => (v && Buffer.isBuffer(v[0]) ? v[0].toString('utf8') : '');
     const cached = sub(install, 4);
-    const update = sub(cached, 4);
     products.set(text(install[1]), {
       dir: text(sub(install, 3)[1]).replace(/\//g, '\\'),
       installed: (sub(cached, 1)[1] || [0])[0] === 1,
-      total: (update[4] || [0])[0],
-      remaining: (update[5] || [0])[0],
     });
   }
   return products;

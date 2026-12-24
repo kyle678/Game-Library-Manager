@@ -12,9 +12,11 @@
 const fs = require('fs');
 const path = require('path');
 const { readBattleNet, readProducts, cacheFile, appDir, HASH } = require('./battlenet-files');
+const { BattleNetDownloads } = require('./downloads');
 const { imageExt } = require('../_stores/images');
 
 let ctx = null;
+let downloads = null;
 let status = null; // what the settings section shows
 
 function readSettings() {
@@ -65,22 +67,26 @@ async function image(ref, kind) {
   return path.join(dir, hash + ext);
 }
 
-/** Battle.net notes an install in its list of products when it starts, and marks it when done. */
-async function progress(ref) {
+/** Battle.net lists a product when its install starts, and marks it when it's done. */
+async function progress(ref, since) {
   const game = known().find(g => g.ref === ref);
-  if (!game) return null;
-  const products = await readProducts().catch(() => null); // being written just now
-  const p = products && game.uids.map(uid => products.get(uid)).find(Boolean);
-  if (!p) return null;
-  if (p.installed) return { state: 'installed', done: null, total: null };
-  const sized = p.total > 0 && p.remaining <= p.total;
-  return { state: 'downloading', done: sized ? p.total - p.remaining : null, total: sized ? p.total : null };
+  const products = game && await readProducts().catch(() => null); // null: being written just now
+  if (!products || !downloads) return null;
+  const uid = game.uids.find(id => products.has(id));
+  if (uid && products.get(uid).installed) return { state: 'installed', done: null, total: null };
+  const noted = await downloads.progress(uid || game.uids[0], since);
+  if (uid && !noted) {
+    // Already going when the user asked: how much was written before isn't known, so no figure.
+    const earlier = await downloads.progress(uid, 0);
+    return { state: earlier ? earlier.state : 'queued', done: null, total: earlier ? earlier.total : null };
+  }
+  if (uid) return noted;
+  return noted ? { state: 'cancelled', done: null, total: null } : null;
 }
-
-
 
 function activate(context) {
   ctx = context;
+  downloads = new BattleNetDownloads();
   ctx.ipc.handle('get', () => ({ settings: readSettings(), status }));
   ctx.ipc.handle('set-settings', (patch) => {
     const settings = readSettings();
@@ -97,6 +103,8 @@ function activate(context) {
 }
 
 function deactivate() {
+  downloads.stop();
+  downloads = null;
   ctx = null;
   status = null;
 }
