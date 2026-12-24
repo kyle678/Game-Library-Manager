@@ -135,6 +135,7 @@ settings. Bundled extensions:
 | Play Time Stats | Totals, most played games and hours per week. |
 | Remote Desktop | See and use another paired PC's whole desktop. |
 | Steam Library | Shows the Steam games you own that aren't installed, and installs or uninstalls them through Steam. Marks installed games that have an update, and opens them there to update. Your Steam family's games are kept apart. |
+| Store | One page of popular games on Steam and Epic with prices and discounts. Marks games you own; picking one opens its page in the store. Epic's prices come from CheapShark. |
 
 Extensions are trusted local code with full access to your PC: only install
 ones you wrote or trust. **Install from folder…** in Settings → Extensions adds

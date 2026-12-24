@@ -2229,6 +2229,29 @@ it is, an estimate).
 - Neither format is documented. What doesn't fit gives an error in the extension's
   settings, never a guessed list. The settings also say what was left out and why.
 
+### `game-store/`: Store
+
+One page of popular games on Steam and Epic (`glm.openOverlay`, from a toolbar button), with
+covers, prices and discounts. Off by default. Nothing is bought in the app: a game opens its
+page in the store. No key or sign-in, and nothing about the library is sent.
+
+- **Sources** (`sources.js`): Steam's web API for last week's top sellers and for game
+  details; [CheapShark](https://apidocs.cheapshark.com) for Epic's prices, because Epic's own
+  store refuses programs; Epic's free games list. CheapShark has no sales ranks, so Epic's
+  part is its most reviewed games, and its prices are for the US. Its terms ask that links
+  to a deal go through its redirect page. Only CheapShark's API is documented; an answer
+  that doesn't fit is an error, never a guess.
+- **Putting it together** (`catalog.js`): the same Steam app id is the same game (CheapShark
+  knows it for Epic's games), and the same name when one side has no id. Epic's bundles and
+  editions that aren't a game on Steam are left out. Owned games are marked from
+  `ctx.games.list({ includeUninstalled: true })`.
+- **Asking rarely**: at most five requests, only when the page is opened or refreshed, and
+  not again for 3 hours. Each source fails alone: its last answer is shown for up to 48 hours,
+  with a line that says so. After a failure it's left alone for 10 minutes, or as long as
+  the server asks.
+- Another store needs a parser that gives the same entries, a call in `_refresh`, a line in
+  `mergeGames` and an address in `storePage`.
+
 ### `mod-manager/`: Mod Manager
 
 Mods for each installed game, managed from the **Mods** section of its panel
