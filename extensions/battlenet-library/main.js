@@ -76,9 +76,11 @@ async function progress(ref, since) {
   if (uid && products.get(uid).installed) return { state: 'installed', done: null, total: null };
   const noted = await downloads.progress(uid || game.uids[0], since);
   if (uid && !noted) {
-    // Already going when the user asked: how much was written before isn't known, so no figure.
+    // Already going when the user asked: only known as far as product.db has it.
+    const { total, remaining } = products.get(uid);
     const earlier = await downloads.progress(uid, 0);
-    return { state: earlier ? earlier.state : 'queued', done: null, total: earlier ? earlier.total : null };
+    const state = earlier ? earlier.state : 'queued';
+    return total > 0 && remaining <= total ? { state, done: total - remaining, total } : { state, done: null, total: earlier ? earlier.total : null };
   }
   if (uid) return noted;
   return noted ? { state: 'cancelled', done: null, total: null } : null;

@@ -61,7 +61,7 @@ test('Battle.net: installed products and their folders are read', () => {
     field(4, Buffer.concat([field(1, field(1, installed)), field(4, Buffer.concat([field(4, 100), field(5, 40)]))])),
   ]));
   const products = bnet.parseProducts(Buffer.concat([product('one', 1), product('two', 0)]));
-  assert.deepEqual(products.get('one'), { dir: 'D:\\Games\\One', installed: true });
+  assert.deepEqual(products.get('one'), { dir: 'D:\\Games\\One', installed: true, total: 100, remaining: 40 });
   assert.equal(products.get('two').installed, false);
   assert.throws(() => bnet.parseProducts(Buffer.from([0x0f, 1, 2])));
 });
