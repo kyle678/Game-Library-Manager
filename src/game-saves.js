@@ -15,6 +15,7 @@ const { execFile } = require('child_process');
 /** Games this was tried with. program: started directly, relative to the game's folder. */
 const GAMES = [
   { name: 'Hollow Knight', program: 'hollow_knight.exe', args: [] },
+  { name: 'Hollow Knight: Silksong', program: 'Hollow Knight Silksong.exe', args: ['-force-d3d11'] },
   { name: 'Stray', program: path.join('Hk_project', 'Binaries', 'Win64', 'Stray-Win64-Shipping.exe'), args: ['-dx11'] },
 ];
 

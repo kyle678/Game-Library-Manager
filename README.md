@@ -54,7 +54,7 @@ stays on your own network: no accounts and no cloud service in between.
   first, as a restart of the PC loses a paused game. Closing the app resumes
   it. Needs Windows 11, and leaves out games with anti-cheat or running as
   administrator.
-- **Save a whole running game (experimental).** Start Hollow Knight or Stray
+- **Save a whole running game (experimental).** Start Hollow Knight, Silksong or Stray
   with **Launch so it can be saved**, and **Save and close** writes the game to
   disk as it is at that moment. Bring it back from **Saved** in the sidebar,
   even after a restart of the PC. A save takes 1 to 5 GB and stops working when
