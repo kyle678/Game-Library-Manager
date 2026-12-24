@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const bnet = require('../extensions/battlenet-library/battlenet-files');
 const ea = require('../extensions/ea-library/ea-files');
-const { clean } = require('../extensions/ea-library/catalog');
+const { clean, contentIds } = require('../extensions/ea-library/catalog');
 const eaDownloads = require('../extensions/ea-library/downloads');
 
 const HASH = n => String(n).repeat(32).slice(0, 32);
@@ -81,6 +81,7 @@ test('EA: catalog answers, installed games and install states are read', () => {
   assert.deepEqual(clean({ title: 'My  Game™\n', genres: [{ name: 'Shooter' }], packArt: { aspect9x16Image: { path: 'https://x/a.jpg' } }, keyArt: { aspect16x9Image: null } }),
     { name: 'My Game™', genres: ['Shooter'], cover: 'https://x/a.jpg', hero: null });
   assert.equal(clean(null), null);
+  assert.deepEqual([...contentIds([{ id: 'OFR.2', contentId: '123' }, { id: 'OFR.3', contentId: null }, null])], [['OFR.2', '123']]);
   assert.deepEqual(ea.parseRegistry('HKEY_LOCAL_MACHINE\\SOFTWARE\\EA Games\\My Game\r\n    DisplayName    REG_SZ    My Game\r\n    Install Dir    REG_SZ    D:\\Games\\My Game\\\r\n'), [{ name: 'My Game', dir: 'D:\\Games\\My Game' }]);
   const line = status => `  1\t[2026-10-26T10:00:00.000Z]\tPID: 1\tIS update: set installInfo for softwareId=[a] baseSlug=[my-game] installedStatus=[${status}]`;
   assert.deepEqual(eaDownloads.parseLine(line('Installed')), { slug: 'my-game', at: Date.parse('2026-10-26T10:00:00Z'), state: 'installed' });
