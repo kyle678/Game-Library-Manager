@@ -1,0 +1,96 @@
+// ===================================
+// EA Library, main side: adds the EA app as a store (ctx.stores), so owned
+// games that aren't installed show in the library.
+//
+// The list comes from the EA app's own log (ea-files.js): no sign-in. EA's
+// public catalog is asked for names, genres and covers (catalog.js).
+//
+// Storage:
+//   known: [{ slug, offerId }]   the last list, for when the log was cleared
+//   details: { slug: { name, genres, cover, hero } }
+// ===================================
+const path = require('path');
+const { readLog, installedGames, nameOf, SLUG, OFFER } = require('./ea-files');
+const { askCatalog } = require('./catalog');
+const { EaDownloads } = require('./downloads');
+const { nameKey } = require('../_stores/names');
+const { ImageStore } = require('../_stores/images');
+
+let ctx = null;
+let images = null;
+let downloads = null;
+let stopping = null;
+let status = null; // what the settings section shows
+
+function known() {
+  const list = ctx.storage.get('known', []);
+  return Array.isArray(list) ? list.filter(g => g && SLUG.test(g.slug) && OFFER.test(g.offerId)) : [];
+}
+
+const details = () => { const d = ctx.storage.get('details', {}); return d && typeof d === 'object' ? d : {}; };
+
+async function games() {
+  const mine = ctx;
+  try {
+    const [read, installed] = await Promise.all([readLog(), installedGames()]);
+    if (ctx !== mine) return [];
+    if (read && read.length > 0) ctx.storage.set('known', read);
+    const list = read && read.length > 0 ? read : known();
+    if (list.length === 0) throw new Error("The EA app hasn't listed your games on this PC yet. Open it, sign in, and rescan.");
+
+    let have = details();
+    const missing = list.map(g => g.slug).filter(s => !Object.hasOwn(have, s));
+    if (missing.length > 0) {
+      const found = await askCatalog(missing, stopping.signal).catch((err) => { mine.log.warn('EA catalog:', err.message); return {}; });
+      if (ctx !== mine) return [];
+      have = { ...have, ...found };
+      ctx.storage.set('details', have);
+    }
+    const folders = new Map(installed.map(g => [nameKey(g.name), g.dir]));
+    const result = list.map(({ slug, offerId }) => {
+      const d = Object.hasOwn(have, slug) ? have[slug] : { name: nameOf(slug), genres: [] };
+      const installDir = folders.get(nameKey(d.name)) || folders.get(nameKey(nameOf(slug))) || null;
+      return { ref: offerId, name: d.name, genres: d.genres, installed: Boolean(installDir), installDir };
+    });
+    status = { error: null, own: result.length };
+    return result;
+  } catch (err) {
+    status = { error: err.message };
+    throw err;
+  } finally {
+    if (ctx) ctx.ipc.send('status', status);
+  }
+}
+
+async function image(ref, kind) {
+  const game = known().find(g => g.offerId === ref);
+  const d = game && details()[game.slug];
+  return d && d[kind] ? images.get(d[kind]) : null;
+}
+
+function activate(context) {
+  ctx = context;
+  stopping = new AbortController();
+  images = new ImageStore(() => path.join(context.dataPath, 'images'), host => host === 'app-images.ea.com');
+  downloads = new EaDownloads();
+  ctx.ipc.handle('get', () => ({ status }));
+  ctx.stores.register({
+    id: 'ea', label: 'EA', games, image,
+    installUrl: ref => `origin2://game/launch?offerIds=${encodeURIComponent(ref)}&autoDownload=1`,
+    progress: (ref, since) => {
+      const game = known().find(g => g.offerId === ref);
+      return game ? downloads.progress(game.slug, since) : null;
+    },
+    window: { process: 'EADesktop', title: 'EA' },
+  });
+}
+
+function deactivate() {
+  stopping.abort();
+  images.cancelAll();
+  downloads.stop();
+  ctx = null;
+  status = null;
+}
+
+module.exports = { activate, deactivate };

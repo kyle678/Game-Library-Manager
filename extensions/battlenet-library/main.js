@@ -1,0 +1,104 @@
+// ===================================
+// Battle.net Library, main side: adds Battle.net as a store (ctx.stores), so
+// owned games that aren't installed show in the library.
+//
+// Everything comes from Battle.net's own files (battlenet-files.js), artwork
+// included: no sign-in and no network use.
+//
+// Storage:
+//   settings: { free }   also show free games
+//   known: the last list, for when Battle.net's logs were cleared
+// ===================================
+const fs = require('fs');
+const path = require('path');
+const { readBattleNet, readProducts, cacheFile, appDir, HASH } = require('./battlenet-files');
+const { imageExt } = require('../_stores/images');
+
+let ctx = null;
+let status = null; // what the settings section shows
+
+function readSettings() {
+  const s = ctx.storage.get('settings', {}) || {};
+  return { free: s.free !== false };
+}
+
+function known() {
+  const list = ctx.storage.get('known', []);
+  return Array.isArray(list) ? list.filter(g => g && typeof g.ref === 'string' && typeof g.name === 'string' && Array.isArray(g.uids)) : [];
+}
+
+async function games() {
+  const mine = ctx;
+  try {
+    const [read, products] = await Promise.all([readBattleNet(), readProducts()]);
+    if (ctx !== mine) return [];
+    if (read && read.length > 0) ctx.storage.set('known', read);
+    const list = read && read.length > 0 ? read : known();
+    if (list.length === 0) throw new Error("Battle.net hasn't listed your games on this PC yet. Open it, sign in, and rescan.");
+    const result = list.map((g) => {
+      const copy = g.uids.map(uid => products.get(uid)).find(p => p && p.installed);
+      return { ref: g.ref, name: g.name, genres: g.genres, installed: Boolean(copy), installDir: copy ? copy.dir : null, free: g.free };
+    });
+    const shown = result.filter(g => !g.free || g.installed || readSettings().free);
+    status = { error: null, own: shown.length, free: result.filter(g => g.free).map(g => g.name) };
+    return shown;
+  } catch (err) {
+    status = { error: err.message };
+    throw err;
+  } finally {
+    if (ctx) ctx.ipc.send('status', status);
+  }
+}
+
+/** Battle.net keeps its artwork in files without an extension: a copy with one is kept here. */
+async function image(ref, kind) {
+  const game = known().find(g => g.ref === ref);
+  const hash = game && (kind === 'cover' ? game.cover : game.hero);
+  if (!hash || !HASH.test(hash)) return null;
+  const dir = path.join(ctx.dataPath, 'images');
+  for (const ext of ['.jpg', '.png', '.webp']) if (fs.existsSync(path.join(dir, hash + ext))) return path.join(dir, hash + ext);
+  const buf = await fs.promises.readFile(cacheFile(appDir(), hash)).catch(() => null);
+  const ext = buf && imageExt(buf);
+  if (!ext) return null;
+  await fs.promises.mkdir(dir, { recursive: true });
+  await fs.promises.writeFile(path.join(dir, hash + ext), buf);
+  return path.join(dir, hash + ext);
+}
+
+/** Battle.net notes an install in its list of products when it starts, and marks it when done. */
+async function progress(ref) {
+  const game = known().find(g => g.ref === ref);
+  if (!game) return null;
+  const products = await readProducts().catch(() => null); // being written just now
+  const p = products && game.uids.map(uid => products.get(uid)).find(Boolean);
+  if (!p) return null;
+  if (p.installed) return { state: 'installed', done: null, total: null };
+  const sized = p.total > 0 && p.remaining <= p.total;
+  return { state: 'downloading', done: sized ? p.total - p.remaining : null, total: sized ? p.total : null };
+}
+
+
+
+function activate(context) {
+  ctx = context;
+  ctx.ipc.handle('get', () => ({ settings: readSettings(), status }));
+  ctx.ipc.handle('set-settings', (patch) => {
+    const settings = readSettings();
+    if (patch && typeof patch.free === 'boolean') settings.free = patch.free;
+    ctx.storage.set('settings', settings);
+    ctx.stores.refresh();
+    return settings;
+  });
+  ctx.stores.register({
+    id: 'battlenet', label: 'Battle.net', games, image, progress,
+    installUrl: ref => `battlenet://${encodeURIComponent(ref)}`, // the game's page, with its Install button
+    window: { process: 'Battle.net', title: 'Battle.net' },
+  });
+}
+
+function deactivate() {
+  ctx = null;
+  status = null;
+}
+
+module.exports = { activate, deactivate };

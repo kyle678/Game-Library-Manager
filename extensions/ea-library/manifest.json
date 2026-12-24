@@ -1,0 +1,10 @@
+{
+  "id": "ea-library",
+  "name": "EA Library",
+  "version": "1.0.0",
+  "description": "Shows the games you own in the EA app that aren't installed, and opens the EA app to install them. Reads the EA app's own log on this PC, so there's no sign-in.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}

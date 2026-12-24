@@ -2229,6 +2229,24 @@ it is, an estimate).
 - Neither format is documented. What doesn't fit gives an error in the extension's
   settings, never a guessed list. The settings also say what was left out and why.
 
+### `ea-library/` and `battlenet-library/`: EA Library, Battle.net Library
+
+Stores like the two above, for listing and installing. Both apps keep their own list of games
+encrypted; that is left alone, and so are their sign-in files.
+
+- **EA**: the EA app's log (`EADesktopVerbose.log`) names the account's games at each start
+  (`baseSlug`, and an offer id per game). EA's public catalog, asked with those short names
+  only, gives names, genres and artwork; answers are kept in `ctx.storage`. Installed games
+  come from the registry. The log gives no sizes, so an install shows no percentage.
+- **Battle.net**: its log has the account's license numbers, and its cache the game catalog
+  with the rules for which license gives which game. The extension applies those rules
+  (`grantedProducts`); a condition it doesn't know never counts as met. License numbers are
+  not saved, shown or sent. Names and artwork are from the same cache, so nothing is
+  downloaded. `product.db` tells what is installed, where, and how far a download is.
+- Installing: `origin2://game/launch?offerIds=<id>&autoDownload=1`, and `battlenet://<id>`,
+  which opens the game's page. There's no link for uninstalling in either.
+- The last list is kept, for when a log has been cleared.
+
 ### `mod-manager/`: Mod Manager
 
 Mods for each installed game, managed from the **Mods** section of its panel

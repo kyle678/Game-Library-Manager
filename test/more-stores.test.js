@@ -1,0 +1,88 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const bnet = require('../extensions/battlenet-library/battlenet-files');
+const ea = require('../extensions/ea-library/ea-files');
+const { clean } = require('../extensions/ea-library/catalog');
+const eaDownloads = require('../extensions/ea-library/downloads');
+
+const HASH = n => String(n).repeat(32).slice(0, 32);
+const LOG = `I 1 [CatalogManager] {Main} Loaded initial catalog: hash=${HASH('a')}
+D 1 [GSAccountProvider] {Main} Received AccountLevelInfo for account. entityId=1 accountLevelInfo=|licenses:|id=999|:licenses
+D 1 [GSAccountProvider] {Main} Received AccountLevelInfo for account. entityId=1 accountLevelInfo=|licenses:|id=10|id=11|:licenses|country=X
+D 1 [GSAccountProvider] {Main} Received program level info. programId=FREE programLevelInfo=|program=5
+D 1 [GSAccountProvider] {Main} Received program level info. programId=PAID programLevelInfo=|program=6|licenses:|id=20|:licenses`;
+
+const add = (id, type = 'retail') => ({ add_product: { product_id: { id, type } } });
+const part = (program, rules, base = {}) => ({
+  strings: { default: { [`${program}#NAME`]: `Game ${program}` } },
+  files: { default: { ART: { hash: HASH('b') } } },
+  products: [{ id: program, base: { program_id: program, name: `${program}#NAME`, key_art: 'ART', types: { retail: { uid: program.toLowerCase() } }, ...base } }],
+  program_configuration: { [program]: rules },
+});
+
+test('Battle.net: the last sign-in in a log counts', () => {
+  const log = bnet.parseLog(LOG);
+  assert.deepEqual([...log.licenses], [10, 11, 20]);
+  assert.deepEqual([...log.programs], ['FREE', 'PAID']);
+  assert.equal(log.catalog, HASH('a'));
+});
+
+test('Battle.net: a condition that is not known is never taken as met', () => {
+  const account = bnet.parseLog(LOG);
+  assert.equal(bnet.matches({ license_id: [1, 20] }, account), true);
+  assert.equal(bnet.matches({ license_id: 1 }, account), false);
+  assert.equal(bnet.matches({ moon_phase: 'full' }, account), null);
+  assert.equal(bnet.matches({ not: { moon_phase: 'full' } }, account), null);
+  assert.equal(bnet.matches({ any_of: [{ moon_phase: 'full' }, { license_id: 20 }] }, account), true);
+  assert.equal(bnet.matches({ all_of: [{ moon_phase: 'full' }, { license_id: 20 }] }, account), null);
+});
+
+test('Battle.net: only games the account has a license for, without betas', () => {
+  const account = bnet.parseLog(LOG);
+  const games = bnet.ownedGames([
+    part('PAID', { run_each_rule: [{ actions: [add('PAID')], match: { any_of: [{ license_id: 20 }, { igr: true }] } }, { actions: [add('PAID', 'beta')], match: { license_id: 10 } }] }),
+    part('BETA', { run_each_rule: [{ actions: [add('BETA', 'beta')], match: { license_id: 10 } }] }),
+    part('NOT', { run_each_rule: [{ actions: [add('NOT')], match: { license_id: 30 } }] }),
+    part('ALL', { run_each_rule: [{ actions: [add('ALL')] }] }),
+    part('FREE', { run_each_rule: [{ actions: [{ run_first_rule: [{ actions: [add('OTHER')], match: { license_id: 1 } }, { actions: [add('FREE')] }] }], match: { game_account: { program_id: 'FREE' } } }] }, { misc_flags: ['play_for_free'], types: { retail: {} } }),
+  ], account);
+  assert.deepEqual(games.map(g => [g.ref, g.name, g.free, g.uids[0]]), [['PAID', 'Game PAID', false, 'paid'], ['FREE', 'Game FREE', true, 'free']]);
+  assert.equal(games[0].cover, HASH('b'));
+});
+
+test('Battle.net: installed products and their folders are read', () => {
+  const field = (n, value) => (typeof value === 'number' ? Buffer.from([n << 3, value]) : Buffer.concat([Buffer.from([(n << 3) | 2, value.length]), Buffer.from(value)]));
+  const product = (uid, installed) => field(1, Buffer.concat([
+    field(1, uid), field(3, field(1, 'D:/Games/One')),
+    field(4, Buffer.concat([field(1, field(1, installed)), field(4, Buffer.concat([field(4, 100), field(5, 40)]))])),
+  ]));
+  const products = bnet.parseProducts(Buffer.concat([product('one', 1), product('two', 0)]));
+  assert.deepEqual(products.get('one'), { dir: 'D:\\Games\\One', installed: true, total: 100, remaining: 40 });
+  assert.equal(products.get('two').installed, false);
+  assert.throws(() => bnet.parseProducts(Buffer.from([0x0f, 1, 2])));
+});
+
+test('EA: the last list in the log counts, without add-ons', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'glm-ea-')), 'ea.log');
+  const info = slug => `\t(x::InstallStore::updateInfos)\tIS update: set installInfo for softwareId=[a] baseSlug=[${slug}] installedStatus=[NotInstalled]`;
+  const offer = (id, slug) => `\t(x::getGameStatusV2)\tofferId=[${id}] slug=[${slug}]`;
+  fs.writeFileSync(file, ['InstallStore::updateInfos() called with [1] infos.', info('sold-game'), offer('OFR.1', 'sold-game'),
+    'InstallStore::updateInfos() called with [0] infos.', 'InstallStore::updateInfos() called with [3] infos.', info('my-game'), info('my-game'), info(''), info('no-offer'),
+    offer('OFR.2', 'my-game'), offer('OFR.3', 'my-game-add-on')].join('\r\n'));
+  assert.deepEqual(await ea.readLog(file), [{ slug: 'my-game', offerId: 'OFR.2' }]);
+  assert.equal(await ea.readLog(`${file}.none`), null);
+  fs.rmSync(path.dirname(file), { recursive: true });
+});
+
+test('EA: catalog answers, installed games and install states are read', () => {
+  assert.deepEqual(clean({ title: 'My  Game™\n', genres: [{ name: 'Shooter' }], packArt: { aspect9x16Image: { path: 'https://x/a.jpg' } }, keyArt: { aspect16x9Image: null } }),
+    { name: 'My Game™', genres: ['Shooter'], cover: 'https://x/a.jpg', hero: null });
+  assert.equal(clean(null), null);
+  assert.deepEqual(ea.parseRegistry('HKEY_LOCAL_MACHINE\\SOFTWARE\\EA Games\\My Game\r\n    DisplayName    REG_SZ    My Game\r\n    Install Dir    REG_SZ    D:\\Games\\My Game\\\r\n'), [{ name: 'My Game', dir: 'D:\\Games\\My Game' }]);
+  const line = status => `  1\t[2026-10-26T10:00:00.000Z]\tPID: 1\tIS update: set installInfo for softwareId=[a] baseSlug=[my-game] installedStatus=[${status}]`;
+  assert.deepEqual(eaDownloads.parseLine(line('Installed')), { slug: 'my-game', at: Date.parse('2026-10-26T10:00:00Z'), state: 'installed' });
+  assert.equal(eaDownloads.parseLine(line('NotInstalled')), null);
+});
