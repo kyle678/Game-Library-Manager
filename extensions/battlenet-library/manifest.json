@@ -1,0 +1,10 @@
+{
+  "id": "battlenet-library",
+  "name": "Battle.net Library",
+  "version": "1.0.0",
+  "description": "Shows the Battle.net games you own that aren't installed, and opens them in Battle.net to install. Reads Battle.net's own files on this PC, so there's no sign-in.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}

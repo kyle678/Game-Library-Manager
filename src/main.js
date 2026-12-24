@@ -9,6 +9,7 @@ const GameScanner = require('./game-scanner');
 const { resolveGamesDir } = require('./game-scanner');
 const { STEAM_GENRES } = require('./steam-appinfo');
 const { StoreInstalls } = require('./store-installs');
+const { StoreQuit } = require('./store-quit');
 const { GamePause } = require('./game-pause');
 const { GameSaves } = require('./game-saves');
 const { antiCheatOf } = require('./anti-cheat');
@@ -21,7 +22,7 @@ const accent = require('./accent-icon');
 const { ExtensionHost } = require('./extensions/host');
 const { createExtensionLibrary } = require('./extensions/library');
 const updater = require('./updater');
-const { mergeOwned, libraryFolderFor, moveSavedData, isOwnedId } = require('./owned-games');
+const { mergeOwned, withoutUnfinished, libraryFolderFor, moveSavedData, isOwnedId } = require('./owned-games');
 
 // Project root is one level above src/. In an installed build this is inside
 // the read-only app.asar archive, so nothing may be written here.
@@ -238,7 +239,7 @@ function sendToRenderer(channel, payload) {
 async function scanAllFolders() {
   const config = loadConfig();
 
-  const games = [];
+  let games = [];
   const missingFolders = [];
   const unreachable = []; // library folders whose games can't be checked this time
   const seen = new Set();
@@ -267,6 +268,8 @@ async function scanAllFolders() {
     }
   }
 
+  const stores = extensions ? await extensions.ownedGames() : [];
+  games = withoutUnfinished(games, stores);
   games.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   for (const game of games) game.installed = true;
 
@@ -283,7 +286,7 @@ async function scanAllFolders() {
   }
 
   const missing = rememberGames(games, config.folders, unreachable);
-  const storeErrors = await addOwnedGames(games, missing);
+  const storeErrors = await addOwnedGames(games, missing, stores);
   for (const game of missing) game.playtime = playtime.stats(game.id);
 
   const customCovers = store.get('customCovers', {});
@@ -307,8 +310,7 @@ async function scanAllFolders() {
  * the others which stores they are in (see owned-games.js). Nothing of this is saved.
  * Returns the stores that couldn't be read: [{ label, error }].
  */
-async function addOwnedGames(games, missing) {
-  const stores = extensions ? await extensions.ownedGames() : [];
+async function addOwnedGames(games, missing, stores) {
   const { owned, moves } = mergeOwned(games, missing, stores);
   // The store's own app uninstalls its games, rather than an uninstaller found in the folder.
   for (const game of games) {
@@ -318,6 +320,7 @@ async function addOwnedGames(games, missing) {
   for (const game of owned) if (game.missingReason === 'not-scanned') game.folderToAdd = libraryFolderFor(game.path);
   missing.push(...owned);
   await readStoreUpdates([...games, ...missing]);
+  await resumeStoreInstalls([...games, ...missing]);
 
   const moved = moveSavedData(store, moves);
   if (moved.length > 0) {
@@ -1087,14 +1090,30 @@ const storeInstalls = new StoreInstalls({
     const handle = mainWindow.getNativeWindowHandle();
     return handle.length === 8 ? handle.readBigUInt64LE(0) : BigInt(handle.readUInt32LE(0));
   },
-  progress: async (storeId, ref, since) => (extensions ? extensions.storeProgress(storeId, ref, since) : null),
+  progress: async (storeId, ref, since, resumed) => (extensions ? extensions.storeProgress(storeId, ref, since, resumed) : null),
   asks: async (storeId, ref) => (extensions ? extensions.storeAsks(storeId, ref) : false),
-  onChange: list => sendToRenderer('store-installs', list),
-  onInstalled: ({ id, label, update }) => {
+  onChange: (list) => {
+    for (const install of list) if (install.state === 'downloading') storeQuit.running(install.store);
+    sendToRenderer('store-installs', list);
+  },
+  onInstalled: ({ id, store: storeId, label, update }) => {
+    storeQuit.done(storeId);
     const game = getKnownGame(id);
     sendToRenderer('store-installed', { name: game ? game.name : '', label, updated: update });
     sendToRenderer('stores-changed'); // scan again: it's in its folder now
   },
+});
+
+// Store apps this app opened for a download: closed when it's done.
+const storeQuit = new StoreQuit({
+  dir: () => path.join(app.getPath('userData'), 'helpers'),
+  app: storeId => (extensions ? extensions.storeApp(storeId) : null),
+  busy: async storeId => !extensions || await extensions.storeBusy(storeId),
+  playing: storeId => Boolean(playtime) && playtime.playingIds().some((id) => {
+    const game = getKnownGame(id);
+    return Boolean(game && (game.stores || []).some(s => s.store === storeId));
+  }),
+  openUrl: url => shell.openExternal(url),
 });
 
 // Games paused from the app. While it runs only: when it closes or crashes, they go on.
@@ -1226,6 +1245,7 @@ async function openStore(entry, action, game) {
     // A store with small windows of its own shows one for uninstalling too.
     const follow = windows && (action !== 'uninstall' || windows.dialogs || windows.closes);
     await storeInstalls.before(follow ? windows : null);
+    if (action !== 'uninstall') await storeQuit.before(entry.store);
     await shell.openExternal(url);
     if (action === 'uninstall') followRemoval(game, entry);
     if (action !== 'uninstall') {
@@ -1267,10 +1287,20 @@ async function readStoreUpdates(games) {
   return list;
 }
 
+/** Follow installs the user started in a store's own app, or before this app was started. */
+async function resumeStoreInstalls(games) {
+  const downloads = extensions ? await extensions.storeDownloads() : new Map();
+  storeInstalls.resume(games.flatMap(game => (game.stores || [])
+    .filter(s => !s.installed && downloads.has(s.store) && downloads.get(s.store).has(s.ref))
+    .map(s => ({ id: game.id, store: s.store, label: s.label, ref: s.ref }))));
+}
+
 /** Stores find updates at any time: look again when the user comes back to the window. */
 async function refreshStoreUpdates() {
   if (Date.now() - updatesReadAt < UPDATES_EVERY_MS) return;
-  sendToRenderer('store-updates', await readStoreUpdates([...gamesById.values(), ...missingById.values()]));
+  const games = [...gamesById.values(), ...missingById.values()];
+  sendToRenderer('store-updates', await readStoreUpdates(games));
+  await resumeStoreInstalls(games);
 }
 
 async function openSteamUrl(url) {
@@ -2992,6 +3022,7 @@ app.on('before-quit', () => {
   quitting = true;
   hideTray();
   storeInstalls.stop();
+  storeQuit.stop();
   gamePause.stop(); // paused games go on
   gameSaves.stopCheck();
   if (playtime) playtime.stop();

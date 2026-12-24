@@ -1,5 +1,5 @@
 // ===================================
-// Shared by the store extensions (Steam Library, Epic Library): downloads a
+// Shared by the store extensions (Steam, Epic, EA and Battle.net Library): downloads a
 // game's cover or banner from the store's image server and keeps it in the
 // extension's own data folder. Only https, only the given hosts, at most 3 MB,
 // and only files that really are JPEG, PNG or WebP.
@@ -80,4 +80,4 @@ class ImageStore {
   }
 }
 
-module.exports = { ImageStore };
+module.exports = { ImageStore, imageExt };

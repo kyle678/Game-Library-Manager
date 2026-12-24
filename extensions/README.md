@@ -369,20 +369,22 @@ unregister function, and the store is removed when the extension is turned off.
 | Field | Description |
 | --- | --- |
 | `id`, `label` | `'steam'`, `'Steam'`: a short id, and the name shown on games (at most 24 characters). |
-| `games()` | Asked at every scan, for at most 15 seconds. Resolves to `[{ ref, name, genres?, access?, installed?, installDir? }]`. `ref` is the store's own id for the game, as text (for `'steam'` it's the app id). `access` is `'own'` (default), `'family'` (borrowed) or `'none'` (installed, but the user has no license any more). Include installed games, with their folder in `installDir`: that's how they're matched with the scan. Throw an error with a plain message when the list can't be read; the user sees it. |
+| `games()` | Asked at every scan, for at most 15 seconds. Resolves to `[{ ref, name, genres?, access?, installed?, installDir?, unfinishedDir?, size?, sizeIsEstimate? }]`. `ref` is the store's own id for the game, as text (for `'steam'` it's the app id). `access` is `'own'` (default), `'family'` (borrowed) or `'none'` (installed, but the user has no license any more). Include installed games, with their folder in `installDir`: that's how they're matched with the scan. `unfinishedDir`: the folder of a game that is still downloading, so a scan doesn't take it for an installed one. `size`: what the game takes on disk, in bytes, shown while it isn't installed; `sizeIsEstimate: true` when it's only what the store says it needs (shown with a ~). Throw an error with a plain message when the list can't be read; the user sees it. |
 | `installUrl(ref)`, `uninstallUrl?(ref)` | A link that opens the store's own app at installing or uninstalling the game. Web and file links are refused. |
 | `updates?()`, `updateUrl?(ref)` | *1.6.95.* `updates()` resolves to the `ref`s of installed games with an update waiting; `updateUrl` is a link that opens the store's own app where the user can start it. Both are needed. `updates()` is asked at every scan, and at most once a minute when the user comes back to the window, so it should be quick. These games are marked, and have `update: true` in `stores`. |
 | `image?(ref, kind)` | Resolves to the path of an image file on this PC for `'cover'` or `'hero'`, or `null`. Asked only for games that aren't installed. |
 | `progress?(ref, since)` | Asked every second after the user starts an install (or opens an update) from the app at `since` (ms). Resolves to `{ state, done?, total? }`, or `null` when nothing is known yet: `state` is `'asking'` (the store wants an answer, to an agreement say), `'queued'`, `'downloading'`, `'paused'`, `'finishing'`, `'installed'` or `'cancelled'`, the sizes are bytes. Shown on the game; `'installed'` makes the app scan again. |
+| `downloading?()` | Resolves to the `ref`s of games being installed in the store's app right now, whoever started it. Asked at every scan, and at most once a minute when the user comes back to the window; the app then follows them with `progress(ref, since, true)`: the third argument says that the download may have begun before `since`. Leave `done` out when it isn't known. |
 | `asks?(ref)` | Whether the store may ask something more after its small window, before it installs this game. |
-| `window?` | `{ process, title, dialogs?, closes? }`, or a function that resolves to it: the program name (without `.exe`) and exact title of the store's main window. The app places the store's window over its own during an install. `dialogs: true`: the store asks in a small window of its own, and its main window stays behind, comes to the front when the store is `'asking'`, and is closed once the install is accepted or the user stops. `closes: true`: the main window is closed once the download starts. Only say so if closing it leaves the store running. Windows that were open before are never touched. |
+| `window?` | `{ process, title, dialogs?, closes? }`, or a function that resolves to it: the program name (without `.exe`) and exact title of the store's main window. The app places the store's window over its own during an install. `dialogs: true`: the store asks in a small window of its own, and its main window stays behind, comes to the front when the store is `'asking'`, and is closed once the install is accepted or the user stops. `closes: true`: the main window is closed once the download starts. Only say so if closing it leaves the store running; `closes: 'minimize'` minimizes it instead. Windows that were open before are never touched. |
+| `app?`, `busy?()` | Lets the app close the store after a download, when the app was what opened it. `app`: `{ program, quitUrl? }`, the store's own program (`'steam.exe'`) and a link that makes it quit; without one, Windows asks it to close, never by force. `busy()` resolves to whether the store is downloading anything, updates and installs started elsewhere included: it stays open until that's `false` and no game from it is being played. Without both, the store is left open. |
 
 `ctx.stores.refresh()` asks the app to read the list again, after a setting changes it, say.
 
 The app puts the lists together with the scan (`src/owned-games.js`): the same app id or
 folder is the same game, then the same name without case, accents, spaces, punctuation and
 trademark signs. Every game has `stores` (`[{ store, label, ref, access, installed,
-installDir, canUninstall, update }]`, usually empty), and one owned in several stores is listed
+installDir, canUninstall, size, sizeIsEstimate, update }]`, usually empty), and one owned in several stores is listed
 once. These entries aren't saved. When the user installs an owned game its id changes to
 its folder; the app moves its favorite, hidden mark, collections, name, genres and cover
 along, and emits `'game-moved'` so your extension can do the same.
@@ -2228,6 +2230,51 @@ it is, an estimate).
   the game.
 - Neither format is documented. What doesn't fit gives an error in the extension's
   settings, never a guessed list. The settings also say what was left out and why.
+
+### `ea-library/` and `battlenet-library/`: EA Library, Battle.net Library
+
+Stores like the two above, for listing and installing. Both apps keep their own list of games
+encrypted; that is left alone, and so are their sign-in files.
+
+- **EA**: the EA app's log (`EADesktopVerbose.log`) names the account's games at each start
+  (`baseSlug`, and an offer id per game). EA's public catalog, asked with those short names
+  only, gives names, genres and artwork; answers are kept in `ctx.storage`. Installed games
+  come from the registry. The log also follows an install, with sizes; when the log
+  goes quiet, what `EABackgroundService.exe` writes is counted.
+- **Battle.net**: its log has the account's license numbers, and its cache the game catalog
+  with the rules for which license gives which game. The extension applies those rules
+  (`grantedProducts`); a condition it doesn't know never counts as met. License numbers are
+  not saved, shown or sent. Names and artwork are from the same cache, so nothing is
+  downloaded. `product.db` tells what is installed and where. The log gives a
+  download's size once; from there, what `Agent.exe` writes is counted. Its window is closed
+  when a download starts only if Battle.net is set to stay in the tray, and minimized otherwise;
+  the EA app's is always minimized.
+- Installing: `origin2://store/open?contextType=OFFER&id=<offer id>` and `battlenet://<id>`
+  open the game's page, where the user presses Download or Install. There's no link for uninstalling in either.
+- The last list is kept, for when a log has been cleared.
+
+### `game-store/`: Store
+
+One page of popular games on Steam and Epic (`glm.openOverlay`, from a toolbar button), with
+covers, prices and discounts. Off by default. Nothing is bought in the app: a game opens its
+page in the store. No key or sign-in, and nothing about the library is sent.
+
+- **Sources** (`sources.js`): Steam's web API for last week's top sellers and for game
+  details; [CheapShark](https://apidocs.cheapshark.com) for Epic's prices, because Epic's own
+  store refuses programs; Epic's free games list. CheapShark has no sales ranks, so Epic's
+  part is its most reviewed games, and its prices are for the US. Its terms ask that links
+  to a deal go through its redirect page. Only CheapShark's API is documented; an answer
+  that doesn't fit is an error, never a guess.
+- **Putting it together** (`catalog.js`): the same Steam app id is the same game (CheapShark
+  knows it for Epic's games), and the same name when one side has no id. Epic's bundles and
+  editions that aren't a game on Steam are left out. Owned games are marked from
+  `ctx.games.list({ includeUninstalled: true })`.
+- **Asking rarely**: at most five requests, only when the page is opened or refreshed, and
+  not again for 3 hours. Each source fails alone: its last answer is shown for up to 48 hours,
+  with a line that says so. After a failure it's left alone for 10 minutes, or as long as
+  the server asks.
+- Another store needs a parser that gives the same entries, a call in `_refresh`, a line in
+  `mergeGames` and an address in `storePage`.
 
 ### `mod-manager/`: Mod Manager
 
