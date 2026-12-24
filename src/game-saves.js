@@ -483,7 +483,7 @@ class GameSaves {
 
     now = await back(saved.id);
     if (now.error) return now.error;
-    const end = await this._close(now.s);
+    const end = await trial._close(now.s);
     if (newFault(end.text)) return failed(now.s, `It had an error while closing (${newFault(end.text)}).`);
     if (end.closed) return null;
     failed(now.s);
@@ -493,20 +493,25 @@ class GameSaves {
     trial.sessions.delete(game.id);
     const fresh = await run(null, settle);
     if (!fresh.s || !alive(fresh.s.pid)) return 'It didn\'t close after coming back.';
-    return (await this._close(fresh.s)).closed ? 'It didn\'t close after coming back.' : null;
+    return (await trial._close(fresh.s)).closed ? 'It didn\'t close after coming back.' : null;
   }
 
   /** Asks a game to close, as its X does. Resolves to { closed, text: the tool's log }. */
-  async _close({ pid, folder }) {
+  async _close({ pid, folder, tool }) {
     const log = path.join(folder, 'rec.log');
     let text = readText(log);
     await new Promise(resolve => execFile('taskkill', ['/PID', String(pid)], { windowsHide: true, timeout: 10000 }, () => resolve()));
+    // Windows calls a program ended before its libraries have closed, where it can still fail or hang. Only
+    // when nothing of it is left does the tool's own signal go away.
+    const open = async () => alive(pid) || this._isOurs({ pid, tool });
     const until = Date.now() + CLOSE_MS;
-    while (alive(pid) && Date.now() < until) {
+    let left = await open();
+    while (left && Date.now() < until) {
       await wait(100);
       text = readText(log) || text;
+      left = await open();
     }
-    return { closed: !alive(pid), text: readText(log) || text };
+    return { closed: !left, text: readText(log) || text };
   }
 
   _removeCheck() {
