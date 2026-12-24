@@ -94,7 +94,7 @@ SRWLOCK shl=SRWLOCK_INIT;void blocksOf(Start*x){auto arr=*(u64**)((char*)NtCurre
 DWORD WINAPI reborn(void*p){auto x=(Start*)p;auto t=x->t;if(auto e=(Thr*)TlsGetValue(meSlot)){AcquireSRWLockExclusive(&tl);thrs.erase(e);ReleaseSRWLockExclusive(&tl);}TlsSetValue(meSlot,t);t->tid=GetCurrentThreadId();if(x->s->coinit)cie()(0,x->s->coinit-1);windowsOf(x->s->tid);blocksOf(x);SetEvent(x->ready);WaitForSingleObject(goEv,INFINITE);jump(x);return 0;}
 #include "moved.h"
 void fixWords(char*at,u64 n){fixWordsMoved(at,n);}
-void*standInObj();bool soundBack(){Aud a=H.aud;if(!a.on)return true;cie()(0,0);aud=Aud();IMMDeviceEnumerator*e;IMMDevice*d;IAudioClient*c=0;IAudioRenderClient*r=0;HRESULT h;const char*w="device";
+void*standInObj();bool soundBack(){Aud a=H.aud;if(!a.on)return true;cie()(0,0);aud=Aud();for(auto&x:auds)x=Aud();IMMDeviceEnumerator*e;IMMDevice*d;IAudioClient*c=0;IAudioRenderClient*r=0;HRESULT h;const char*w="device";
  #define TRY(what,x) {w=what;if(FAILED(h=(x))){LOG("sound: %s failed %08lx\n",w,h);return false;}}
  TRY("list",aCoCreateInstance(kEnum,0,CLSCTX_ALL,iEnum,(void**)&e))TRY("device",e->lpVtbl->GetDefaultAudioEndpoint(e,eRender,eConsole,&d))TRY("client",d->lpVtbl->Activate(d,a.iid.Data1?a.iid:iClient,CLSCTX_ALL,0,(void**)&c))
  auto t=*(void***)c;if(a.np)((HRESULT(WINAPI*)(void*,const u32*))t[16])(c,a.props);
