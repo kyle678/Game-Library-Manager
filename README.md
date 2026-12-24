@@ -54,12 +54,18 @@ stays on your own network: no accounts and no cloud service in between.
   first, as a restart of the PC loses a paused game. Closing the app resumes
   it. Needs Windows 11, and leaves out games with anti-cheat or running as
   administrator.
-- **Save a whole running game (experimental).** Start Hollow Knight, Silksong or Stray
-  with **Launch so it can be saved**, and **Save and close** writes the game to
-  disk as it is at that moment. Bring it back from **Saved** in the sidebar,
-  even after a restart of the PC. A save takes 1 to 5 GB and stops working when
-  the game or Windows is updated, so save inside the game too. Not for copies
-  started through Steam.
+- **Save a whole running game (experimental).** Press **Check if it can be
+  saved** in a game's window: the app saves the game, brings it back and closes
+  it, which takes about two minutes. If it passes, start it with **Launch so it
+  can be saved**, and **Save and close** writes the game to disk as it is at
+  that moment. Bring it back from **Saved** in the sidebar, even after a restart
+  of the PC. It is barely tested (Hollow Knight, Silksong and Stray) and the
+  check can't find every problem, so use it at your own discretion and only for
+  a short while: once the game is back, save inside it and start it the normal
+  way as soon as you can. A save takes 1 to 5 GB and breaks when the game,
+  Windows or the graphics driver is updated or hardware changes. For 64-bit games using
+  Direct3D 11 only, and not for copies started through Steam, online games or
+  games with anti-cheat.
 - **Save backups.** Finds a game's save folders, backs them up and restores
   them, or backs them up automatically when you close the game.
 - **Covers and details** from Steam, your own images, or SteamGridDB.

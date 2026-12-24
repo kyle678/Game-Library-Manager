@@ -2,8 +2,9 @@
 
 This tool writes a running game to disk, ends it, and brings it back at the
 same moment later, also after a restart of the PC. It is experimental: it only
-handles what the games in `src/game-saves.js` were seen to need, which is
-Direct3D 11 and a 64-bit program that is started directly.
+handles 64-bit programs that use Direct3D 11 and are started directly, and even
+of those not every one. The app finds out by trying (`check` in
+`src/game-saves.js`): save, bring back, save, bring back, close.
 
 Don't use it with online games or games with anti-cheat. It doesn't touch
 copy protection, and a game's files on disk are never changed.
@@ -21,8 +22,11 @@ copy protection, and a game's files on disk are never changed.
 - **Bringing back** starts the same program again, but before its own code
   runs the layer puts the memory back, makes the threads, handles and graphics
   objects anew, and lets the threads go on where they were held.
-- After a restart Windows has its libraries at other addresses, so addresses
-  that point into them are corrected (`moved.h`). The C library and a few
+- After a restart Windows has its libraries at other addresses. So the tool
+  chooses the address of each one itself, and gives a game that is brought back
+  the same ones (`mapUp` in `start.cpp`). That is not possible for `ntdll`,
+  `kernel32`, `kernelbase`, `user32` and the program itself: addresses that
+  point into those are corrected (`moved.h`). The C library and a few
   others are loaded from copies with a fixed address instead. Those copies are
   Microsoft's files: they are made on the user's PC (`atAddress` in
   `src/game-saves.js`), and are not part of this repository or a release.
@@ -36,7 +40,7 @@ and Windows libraries. The app keeps the tool each save was made with.
 | `layer.cpp` | Records the graphics objects. |
 | `layer.h` | Stands in for Windows' functions, and holds the threads. |
 | `full.h` | Saves and brings back the whole program. |
-| `moved.h` | Corrects addresses when Windows' libraries moved. |
+| `moved.h` | Corrects addresses of libraries that moved. |
 | `rebuild.cpp`, `standin.cpp` | Make the graphics objects anew. |
 | `early.cpp` | What runs before the program's own code. |
 
@@ -54,8 +58,12 @@ ucrt64 one) on the path.
 | `REC_FIRST=1` | Load the layer before everything else (always needed). |
 | `REC_SAVE=1` | It can be saved, into `<folder>`. |
 | `REC_RESTORE=1`, `REC_FROM` | Bring back the save in the folder `REC_FROM`. |
-| `REC_MOVE=1` | For testing: Windows' libraries load elsewhere, as after a restart. |
+| `REC_MOVE=1` | For testing: every library it can move loads somewhere else than before, so that all of them have to be corrected. |
 | `REC_FULL=1` | For testing: writing the save fails. |
+
+`parts.txt` in a save lists the libraries it had loaded. All of them are loaded
+again, in as many rounds as it takes, since one can need another from anywhere;
+saving is refused when one of the game's own is no longer on the disk unchanged.
 
 What happened is in `<folder>/rec.log`: `SAVED in`, `NOT SAVED:` or `READY after`.
 The other `REC_` variables only add details to it.

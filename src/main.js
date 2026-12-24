@@ -11,6 +11,7 @@ const { STEAM_GENRES } = require('./steam-appinfo');
 const { StoreInstalls } = require('./store-installs');
 const { GamePause } = require('./game-pause');
 const { GameSaves } = require('./game-saves');
+const { antiCheatOf } = require('./anti-cheat');
 const PlaytimeTracker = require('./playtime-tracker');
 const backup = require('./library-backup');
 const launchCommand = require('./launch-command');
@@ -1153,10 +1154,15 @@ const gameSaves = new GameSaves({
   },
 });
 
-/** For the window: { supported: game ids that can be saved, states: { game id: state }, saves }. */
+/**
+ * For the window: { supported: game ids that can be saved, checkable: { game id: why it failed its check, or '' when
+ * it wasn't checked }, states: { game id: state }, saves }.
+ */
 function gameSavesInfo() {
+  const games = [...gamesById.values()];
   return {
-    supported: [...gamesById.values()].filter(g => gameSaves.supports(g)).map(g => g.id),
+    supported: games.filter(g => gameSaves.supports(g)).map(g => g.id),
+    checkable: Object.fromEntries(games.map(g => [g.id, gameSaves.checkable(g)]).filter(([, reason]) => reason !== null)),
     states: gameSaves.states(),
     saves: gameSaves.list().map(({ id, gameId, name, savedAt, size }) => ({ id, gameId, name, savedAt, size })),
   };
@@ -1164,6 +1170,26 @@ function gameSavesInfo() {
 
 function shownName(game) {
   return (store.get('gamesMetadata', {})[game.id] || {}).customName || game.name;
+}
+
+/** Finds out whether a game can be saved whole, by saving it and bringing it back (asks first). */
+async function checkWholeGame(game) {
+  if (playtime.playingIds().includes(game.id)) return { success: false, error: 'Close the game first' };
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'info',
+    title: 'Check Saving',
+    message: `Check whether ${shownName(game)} can be saved to disk?`,
+    detail: 'Saving whole games is experimental and barely tested: passing doesn\'t promise it always works.\n\n'
+      + 'This starts the game, saves it, brings it back twice as if the PC had been restarted, and closes it. It takes about two minutes, '
+      + 'and its window opens a few times. Leave the game alone meanwhile.\n\n'
+      + 'Don\'t do this with online games. Your saves inside the game are not touched, and nothing of the check is kept.',
+    buttons: ['Cancel', 'Check it'],
+    defaultId: 1,
+    cancelId: 0,
+  });
+  if (response !== 1) return { success: false, canceled: true };
+  if (playtime.playingIds().includes(game.id)) return { success: false, error: 'Close the game first' };
+  return gameSaves.check(game, { antiCheat: antiCheatOf });
 }
 
 /** Saves a running game and closes it (asks first, once per game). */
@@ -1175,7 +1201,9 @@ async function saveWholeGame(game) {
       type: 'warning',
       title: 'Save and Close',
       message: `Save this moment of ${shownName(game)} and close it?`,
-      detail: 'This is experimental. Save in the game too if you can: an update of the game or of Windows makes this save useless, and it may not come back.\n\n'
+      detail: 'This is experimental and barely tested, so use it at your own discretion. It\'s only meant for a short while: save in the game too if you can, '
+        + 'and after bringing it back, save in the game and start it the normal way as soon as you can, to avoid crashes.\n\n'
+        + 'Updating the game, Windows or the graphics driver, or changing hardware breaks the save.\n\n'
         + 'It takes up to a minute and a few GB on your disk. The game closes when it\'s done.',
       buttons: ['Cancel', 'Save and close'],
       defaultId: 1,
@@ -1308,6 +1336,7 @@ async function launchGame(game, exePath = null, { noElevation = false, remember 
   // Playing a paused game (a shortcut, a stream) is going on with it.
   if (gamePause.isPaused(game.id)) return { ...await gamePause.resume(game.id), ...launchInfo(game) };
   if (savable && playtime.playingIds().includes(game.id)) return { success: false, error: 'It is running already' };
+  if (gameSaves.stateOf(game.id) === 'checking') return { success: false, error: 'The game is being checked' };
   const target = savable ? 'savable' : exePath || resolveLaunchTarget(game);
   if (!target) return { success: false, error: 'No executable found for this game' };
 
@@ -1315,8 +1344,8 @@ async function launchGame(game, exePath = null, { noElevation = false, remember 
   let launch;
   try {
     if (savable) {
-      if (!gameSaves.supports(game)) return { success: false, error: 'This game can\'t be saved from the app' };
-      const run = gameSaves.programOf(game);
+      const run = savable.from || gameSaves.supports(game) ? gameSaves.programOf(game, savable.from) : null;
+      if (!run) return { success: false, error: 'This game can\'t be saved from the app' };
       launch = { launchWith: run.program, launched: { kind: 'exe', ...run } };
     } else if (target === CUSTOM_TARGET) {
       const command = resolveCustomCommand(game);
@@ -1509,6 +1538,10 @@ function registerIPCHandlers() {
   ipcMain.handle('game-save-start', async (event, gameId) => {
     const game = getGame(gameId);
     return game ? launchGame(game, null, { savable: { from: null } }) : { success: false, error: 'Game not found. Try rescanning.' };
+  });
+  ipcMain.handle('game-save-check', async (event, gameId) => {
+    const game = getGame(gameId);
+    return game ? checkWholeGame(game) : { success: false, error: 'Game not found. Try rescanning.' };
   });
   ipcMain.handle('game-save-now', async (event, gameId) => {
     const game = getGame(gameId);
@@ -2960,6 +2993,7 @@ app.on('before-quit', () => {
   hideTray();
   storeInstalls.stop();
   gamePause.stop(); // paused games go on
+  gameSaves.stopCheck();
   if (playtime) playtime.stop();
   if (extensions) extensions.shutdown().catch(err => console.error('Extension shutdown failed:', err));
 });

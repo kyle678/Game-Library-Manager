@@ -14,7 +14,7 @@ const PAUSED_VIEW = 'paused';
 const SAVED_VIEW = 'saved';
 
 let allGames = [];
-let gameSaves = { supported: [], states: {}, saves: [] }; // whole games saved to disk, from the main process
+let gameSaves = { supported: [], checkable: {}, states: {}, saves: [] }; // whole games saved to disk, from the main process
 let currentView = 'all';
 let currentLayout = 'grid';
 let currentSort = { field: DEFAULT_SORT, dir: null }; // field: a sort option id, maybe an extension's that isn't registered (yet); dir 'asc' | 'desc' | null (the field's own)
@@ -1205,7 +1205,9 @@ function showEmptyState(searchTerm) {
       const names = allGames.filter(g => gameSaves.supported.includes(g.id)).map(displayName);
       title.textContent = 'No Saved Games';
       message.textContent = 'Save a whole running game to disk and go on from the same moment later, even after restarting the PC.'
-        + (names.length ? ` This is experimental and works with ${names.join(' and ')}: choose "Launch so it can be saved" in the game's window.` : '');
+        + (names.length
+          ? ` This is experimental and works with ${names.join(', ')}: choose "Launch so it can be saved" in the game's window.`
+          : ' This is experimental and doesn\'t work with every game: choose "Check if it can be saved" in a game\'s window.');
     } else if (currentView === 'favorites') {
       title.textContent = 'No Favorites Yet';
       message.textContent = 'Click the ☆ on a game to add it to your favorites.';
@@ -2181,14 +2183,14 @@ function pausedMemoryText(memory) {
   return freed < 100 ? ' It keeps its video memory.' : ` It gave back ${freed >= 1000 ? `${(freed / 1024).toFixed(1)} GB` : `${freed} MB`} of video memory.`;
 }
 
-/** What a game's whole-game save is doing: '', 'starting', 'running' (can be saved now) or 'saving'. */
+/** What a game's whole-game save is doing: '', 'starting', 'running' (can be saved now), 'saving' or 'checking'. */
 function saveState(game) {
   return gameSaves.states[game.id] || '';
 }
 
 /** What the panel's main buttons depend on. */
 function playKey(game) {
-  return [playState(game), saveState(game), gameSaves.supported.includes(game.id)].join('|');
+  return [playState(game), saveState(game), gameSaves.supported.includes(game.id), gameSaves.checkable[game.id]].join('|');
 }
 
 function applyGameSaves(info) {
@@ -2205,7 +2207,7 @@ function updateSavedNav() {
   const label = document.getElementById('savedCount');
   label.textContent = count;
   label.hidden = count === 0;
-  document.getElementById('savedNavBtn').style.display = count > 0 || gameSaves.supported.length > 0 || currentView === SAVED_VIEW ? '' : 'none';
+  document.getElementById('savedNavBtn').style.display = count > 0 || gameSaves.supported.length > 0 || Object.keys(gameSaves.checkable).length > 0 || currentView === SAVED_VIEW ? '' : 'none';
 }
 
 /** The Saved view. Returns false when there is nothing to show. */
@@ -2236,7 +2238,7 @@ function renderSaves(searchTerm) {
       </div>`;
     const back = card.querySelector('.save-back-btn');
     const remove = card.querySelector('.save-delete-btn');
-    back.addEventListener('click', () => gameSaveAction(back, () => window.api.gameSaveBack(save.id), `${nameOf(save)} is back`, 'Could not bring the game back'));
+    back.addEventListener('click', () => gameSaveAction(back, () => window.api.gameSaveBack(save.id), `${nameOf(save)} is back. Save inside the game soon, then close it and start it the normal way.`, 'Could not bring the game back'));
     remove.addEventListener('click', () => gameSaveAction(remove, () => window.api.gameSaveDelete(save.id), 'Save deleted', 'Could not delete the save'));
     window.api.gameSavePicture(save.id).then((src) => {
       if (!src) return;
@@ -2280,6 +2282,9 @@ function playActionsHTML(game) {
   }
   const saving = saveState(game);
   if (saving === 'starting') return '<button class="action-btn launch" disabled>Starting…</button>';
+  if (saving === 'checking') {
+    return '<button class="action-btn launch" disabled>Checking…</button><p class="pause-note">This takes about two minutes. The game opens a few times: leave it alone meanwhile.</p>';
+  }
   if (saving === 'saving') {
     return '<button class="action-btn launch" disabled>Saving…</button><p class="pause-note">This can take a minute. The game closes when it\'s saved.</p>';
   }
@@ -2299,8 +2304,16 @@ function playActionsHTML(game) {
       : `Launch ${escapeHtml(fileNameOf(game.launchTarget))}`;
   const title = custom ? `Custom command: ${custom.program}${custom.args ? ` ${custom.args}` : ''}` : '';
   const savable = gameSaves.supported.includes(game.id)
-    ? '<button class="action-btn secondary" data-action="launch-savable" title="Experimental: while it runs, you can save the whole game to disk and go on from the same moment later, even after restarting the PC">Launch so it can be saved (experimental)</button>' : '';
+    ? '<button class="action-btn secondary" data-action="launch-savable" title="Experimental: while it runs, you can save the whole game to disk and go on from the same moment later, even after restarting the PC">Launch so it can be saved (experimental)</button><p class="pause-note">Barely tested: use saved games at your own discretion, and only for a short while. They break when the game, Windows, the graphics driver or your hardware changes. After bringing one back, save inside the game and start it the normal way as soon as you can.</p>'
+    : checkHTML(gameSaves.checkable[game.id]);
   return `<button class="action-btn launch" data-action="launch"${title ? ` title="${escapeHtml(title)}"` : ''}>▶ ${label}</button>${savable}`;
+}
+
+/** For a game that didn't pass the check for being saved to disk (failed: why, '' when it was never checked). */
+function checkHTML(failed) {
+  if (failed === undefined) return '';
+  const button = `<button class="action-btn secondary" data-action="check-savable" title="Tries whether the whole running game can be saved to disk and brought back later. Takes about two minutes.">${failed ? 'Check again' : 'Check if it can be saved (experimental)'}</button>`;
+  return failed ? `${button}<p class="pause-note">It can't be saved to disk: ${escapeHtml(failed)}</p>` : button;
 }
 
 /** Pause, resume or force close (the main process asks what has to be asked). */
@@ -2646,6 +2659,9 @@ function handleModalAction(e) {
         if (result.success) addToRecentlyPlayed(game.id);
         return result;
       }, `Launching ${displayName(game)}. To save it, press Save and close here.`, 'Failed to launch game');
+      break;
+    case 'check-savable':
+      gameSaveAction(target, () => window.api.gameSaveCheck(game.id), `${displayName(game)} passed. "Launch so it can be saved" is in its window now.`, 'Could not check the game');
       break;
     case 'save-whole-game':
       gameSaveAction(target, () => window.api.gameSaveNow(game.id), `Saved ${displayName(game)}. Find it under Saved in the sidebar.`, 'Could not save the game');
