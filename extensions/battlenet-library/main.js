@@ -79,7 +79,7 @@ async function progress(ref, since) {
     // Already going when the user asked: only known as far as product.db has it.
     const { total, remaining } = products.get(uid);
     const earlier = await downloads.progress(uid, 0);
-    const state = earlier ? earlier.state : 'queued';
+    const state = earlier && earlier.state !== 'cancelled' ? earlier.state : 'queued'; // cancelled: an earlier try
     return total > 0 && remaining <= total ? { state, done: total - remaining, total } : { state, done: null, total: earlier ? earlier.total : null };
   }
   if (uid) return noted;

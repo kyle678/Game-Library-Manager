@@ -17,6 +17,8 @@ function parseLine(line) {
   const m = /^\w (\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d\.\d{3})\d* .*InstallState \((\w+)\):(.*)$/.exec(line);
   if (!m) return null;
   const fields = Object.fromEntries([...m[4].matchAll(/(\w+)=([\w.+-]+)/g)].map(f => [f[1], f[2]]));
+  // Cancelling an install is an uninstall, and that is "Running" too.
+  if (fields.currentOperation === 'Uninstall') return { uid: m[3], at: Date.parse(`${m[1]}T${m[2]}Z`), change: { state: 'cancelled' } };
   const state = Object.hasOwn(STATES, fields.currentOperationStatus || '') ? STATES[fields.currentOperationStatus] : null;
   if (!state) return null;
   const change = { state };

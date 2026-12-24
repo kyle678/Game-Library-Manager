@@ -81,6 +81,8 @@ test('Battle.net: a download is followed from its log and what is written', asyn
   assert.deepEqual(await downloads.progress('game', since), { state: 'downloading', done: 500, total: 1000 });
   fs.appendFileSync(file, line('06:01:00', 'currentOperationStatus=Paused') + line('06:01:01', ''));
   assert.equal((await downloads.progress('game', since)).state, 'paused');
+  fs.appendFileSync(file, line('06:02:00', 'currentOperation=Uninstall currentOperationStatus=Running progress=0'));
+  assert.equal((await downloads.progress('game', since)).state, 'cancelled');
   fs.rmSync(dir, { recursive: true });
 });
 
