@@ -277,6 +277,11 @@ async function waitingUpdates(steamDir) {
   return (await readManifests(steamDir)).filter(({ app }) => app.appid && needsUpdate(app)).map(({ app }) => String(app.appid));
 }
 
+/** The ids of apps being installed: downloading, paused or waiting, not being uninstalled. */
+async function unfinishedInstalls(steamDir) {
+  return (await readManifests(steamDir)).filter(({ app }) => app.appid && !(Number(app.stateflags) & (4 | 2048))).map(({ app }) => String(app.appid));
+}
+
 async function readCache(file, what) {
   try {
     return await fsp.readFile(file);
@@ -320,4 +325,4 @@ async function readSteam(steamDir) {
   return { steamDir: dir, accountId, licenses, packages, apps, installed: await installedApps(dir) };
 }
 
-module.exports = { SteamFilesError, DEAD_LICENSE, parseVdf, parsePackages, parseLicenses, protobufFields, UniformRandomStream, installedApps, waitingUpdates, downloadOf, downloadProgress, currentAccount, readSteam };
+module.exports = { SteamFilesError, DEAD_LICENSE, parseVdf, parsePackages, parseLicenses, protobufFields, UniformRandomStream, installedApps, waitingUpdates, unfinishedInstalls, downloadOf, downloadProgress, currentAccount, readSteam };

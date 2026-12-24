@@ -7,7 +7,8 @@
 //   app and stays with it, and the store's main window is kept behind the app.
 // "main": the install steps are in the store's main window (Epic), which is placed over the app.
 //
-// Writes "ready" once it knows which windows were open already: those are never touched.
+// Writes "ready" once it knows which windows were open already: those are never touched. In
+// "main" a minimized one doesn't count: the store's link brings it back, for this install.
 // Writes "gone" when the last small window has gone (the app then says what's next: it can't
 // be told from here whether the user went on, is asked something else, or stopped), and "left"
 // when the user closed the main window. Reads from stdin:
@@ -122,6 +123,7 @@ static class StoreWindow
         bool dialogs = args[3] == "dialogs";
 
         var before = new HashSet<IntPtr>(Visible());
+        if (!dialogs) before.RemoveWhere(IsIconic);
         var input = new Thread(() =>
         {
             string line;
@@ -157,7 +159,7 @@ static class StoreWindow
 
             foreach (var h in Visible())
             {
-                if (before.Contains(h)) continue;
+                if (before.Contains(h) || (!dialogs && IsIconic(h))) continue;
                 bool main = IsMain(h);
                 bool over = dialogs ? !main && IsDialog(h) : main;
                 if (main && mains.Add(h) && dialogs && !shown) SetWindowPos(h, app, 0, 0, 0, 0, NOSIZE | NOMOVE | NOACTIVATE | ASYNC);

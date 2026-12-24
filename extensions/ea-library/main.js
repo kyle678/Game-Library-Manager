@@ -79,11 +79,15 @@ function activate(context) {
     id: 'ea', label: 'EA', games, image,
     // The game's own page. A game/launch link only says that it isn't installed.
     installUrl: ref => `origin2://store/open?contextType=OFFER&id=${encodeURIComponent(ref)}`,
+    downloading: async () => {
+      const going = new Set(await downloads.going());
+      return known().filter(g => going.has(g.slug)).map(g => g.offerId);
+    },
     progress: (ref, since) => {
       const game = known().find(g => g.offerId === ref);
       return game ? downloads.progress(game, since) : null;
     },
-    window: { process: 'EADesktop', title: 'EA' },
+    window: { process: 'EADesktop', title: 'EA', closes: 'minimize' },
   });
 }
 

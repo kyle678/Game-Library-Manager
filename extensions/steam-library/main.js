@@ -11,7 +11,7 @@
 // ===================================
 const fs = require('fs');
 const path = require('path');
-const { readSteam, waitingUpdates } = require('./steam-files');
+const { readSteam, waitingUpdates, unfinishedInstalls } = require('./steam-files');
 const { SteamDownloads } = require('./downloads');
 const { ownedGames, artworkUrls } = require('./owned');
 const { ImageStore } = require('../_stores/images');
@@ -90,7 +90,8 @@ function activate(context) {
     // Steam has no link that starts an update; this is the game's own page, with its Update button.
     updateUrl: link('nav/games/details'),
     updates: async () => (steam ? waitingUpdates(steam.steamDir) : []),
-    progress: async (ref, since) => (steam ? downloads.progress(steam.steamDir, ref, since) : null),
+    downloading: async () => (steam ? unfinishedInstalls(steam.steamDir) : []),
+    progress: async (ref, since, resumed) => (steam ? downloads.progress(steam.steamDir, ref, since, resumed) : null),
     // The game has an agreement, which Steam shows in its big window after the small one.
     asks: ref => Boolean(steam && steam.apps.get(Number(ref)) && steam.apps.get(Number(ref)).eulas),
     // Steam asks in a small window of its own. Closing the big one leaves Steam running in the tray.

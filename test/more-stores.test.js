@@ -115,7 +115,8 @@ test('EA: a download is followed from its log', async () => {
   const log = (time, text) => fs.appendFileSync(file, `  1\t[2026-12-24T${time}.000Z]\tPID: 1\t${text}\r\n`);
   const status = (time, value) => log(time, `IS update: set installInfo for softwareId=[a] baseSlug=[my-game] installedStatus=[${value}]`);
   const got = (time, done, rate, left) => log(time, `received download progress downloaded = [${done}], Kb/s = [${rate}], timeRemaining = [${left}], offer = [OFR.2]`);
-  const downloads = new eaDownloads.EaDownloads(file);
+  const meter = { value: 1000, written() { return this.value; }, stop() {} };
+  const downloads = new eaDownloads.EaDownloads(file, async () => true, meter);
   const since = Date.parse('2026-12-24T06:00:00Z');
   const now = () => downloads.progress({ slug: 'my-game', offerId: 'OFR.2' }, since);
   status('05:00:00', 'Active'); // an earlier try
@@ -126,6 +127,10 @@ test('EA: a download is followed from its log', async () => {
   assert.deepEqual(await now(), { state: 'downloading', done: null, total: null });
   got('06:00:12', 1000000, '1000.0', '3.0');
   assert.deepEqual(await now(), { state: 'downloading', done: 1000000, total: 4000000 });
+  meter.value += 500000; // the log is quiet: its last line is long ago
+  assert.equal((await now()).done, 1500000);
+  meter.value += 9000000;
+  assert.equal((await now()).done, 3960000);
   status('06:01:00', 'NotInstalled');
   assert.equal((await now()).state, 'cancelled');
   status('06:02:00', 'Active');

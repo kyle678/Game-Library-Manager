@@ -5,12 +5,15 @@
  *   … baseSlug=[syberia-2] installedStatus=[Active]        (then Installed, or NotInstalled again)
  *   … received download progress downloaded = [69554465], Kb/s = [67251.8], timeRemaining = [31.123789], offer = [Origin.OFR.50.…]
  *
- * The size isn't named, but follows from the speed and the time left.
+ * The size isn't named, but follows from the speed and the time left. When the log goes quiet,
+ * as it may with the window minimized, what EA's service writes is counted from there.
  */
 const path = require('path');
-const { LogTail } = require('../_stores/download-meter');
+const { LogTail, WriteMeter, asItStands } = require('../_stores/download-meter');
 
 const LOG = () => path.join(process.env.LOCALAPPDATA || '', 'Electronic Arts', 'EA Desktop', 'Logs', 'EADesktopVerbose.log');
+
+const QUIET_MS = 5000;
 
 function stateOf(status) {
   if (/^installed$/i.test(status)) return 'installed';
@@ -39,8 +42,10 @@ function parseLine(line) {
 }
 
 class EaDownloads {
-  constructor(file = LOG()) {
+  constructor(file = LOG(), running = undefined, meter = new WriteMeter('EABackgroundService.exe')) {
+    this.meter = meter;
     this.file = file;
+    this.running = running;
     this.tail = new LogTail();
     this.states = new Map(); // slug -> { at, state, began }
     this.sizes = new Map(); // offer id -> { at, done, total }
@@ -49,7 +54,7 @@ class EaDownloads {
   note(entry) {
     if (entry.offerId) {
       const total = entry.total || (this.sizes.get(entry.offerId) || {}).total || null;
-      this.sizes.set(entry.offerId, { at: entry.at, done: entry.done, total });
+      this.sizes.set(entry.offerId, { at: entry.at, done: entry.done, total, written: null });
       return;
     }
     const before = this.states.get(entry.slug);
@@ -62,21 +67,38 @@ class EaDownloads {
     this.states.set(entry.slug, { at: entry.at, state: entry.state, began: going ? before.began : entry.at });
   }
 
-  async progress({ slug, offerId }, since) {
+  async _read() {
     for (const line of await this.tail.lines(this.file)) {
       const entry = parseLine(line);
       if (entry) this.note(entry);
     }
+  }
+
+  /** The short names of the games being installed. */
+  async going() {
+    await this._read();
+    return [...this.states].filter(([, g]) => !['installed', 'cancelled'].includes(g.state)).map(([slug]) => slug);
+  }
+
+  async progress({ slug, offerId }, since) {
+    await this._read();
     const game = this.states.get(slug);
     if (!game) return null;
     const { state, began } = game;
     if (state === 'installed' || state === 'cancelled') return game.at >= since && (state === 'installed' || began >= since) ? { state, done: null, total: null } : null;
     const size = this.sizes.get(offerId);
     const known = size && size.at >= began && size.total;
-    return { state, done: known ? size.done : null, total: known ? size.total : null };
+    let done = known ? size.done : null;
+    if (known && state === 'downloading') {
+      const written = this.meter.written();
+      if (size.written === null) size.written = written; // as it was at the log's last figure
+      else if (written > size.written && Date.now() - size.at > QUIET_MS) done = Math.max(done, Math.round(Math.min(done + written - size.written, size.total * 0.99)));
+    }
+    return asItStands({ state, done, total: known ? size.total : null }, 'EADesktop.exe', this.running);
   }
 
   stop() {
+    this.meter.stop();
     this.states.clear();
     this.sizes.clear();
   }

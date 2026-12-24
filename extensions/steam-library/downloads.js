@@ -5,7 +5,7 @@
  */
 const path = require('path');
 const { downloadProgress } = require('./steam-files');
-const { LogTail, WriteMeter, Downloads } = require('../_stores/download-meter');
+const { LogTail, WriteMeter, Downloads, asItStands } = require('../_stores/download-meter');
 
 /** One log line: { ref, at, change }, or null. `started`: has this app's download begun before? */
 function parseLine(line, started = () => false) {
@@ -35,7 +35,7 @@ class SteamDownloads {
     this.downloads = new Downloads(meter);
   }
 
-  async progress(steamDir, ref, since) {
+  async progress(steamDir, ref, since, resumed = false) {
     const manifest = await downloadProgress(steamDir, ref);
     const from = since - 1000; // the log has whole seconds
     for (const line of await this.tail.lines(path.join(steamDir, 'logs', 'content_log.txt'))) {
@@ -44,6 +44,11 @@ class SteamDownloads {
         return Boolean(game && game.at >= from && game.total);
       });
       if (entry) this.downloads.note(entry.ref, entry.at, entry.change);
+    }
+    if (resumed) {
+      if (!manifest || manifest.state === 'installed' || manifest.state === 'outdated') return manifest && manifest.state === 'installed' ? manifest : null;
+      const known = this.downloads.earlier(ref, from);
+      return asItStands(known ? { ...known, total: known.total || manifest.total } : manifest, 'steam.exe');
     }
     const logged = this.downloads.progress(ref, from);
     if (!manifest) return await this._asking(steamDir, ref, from) ? { state: 'asking' } : null;

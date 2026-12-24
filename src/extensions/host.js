@@ -1020,18 +1020,27 @@ class ExtensionHost {
   }
 
   /** Installed games with an update waiting: Map of store id -> refs. A store that fails has none. */
-  async storeUpdates() {
-    const stores = [...this.active.values()].flatMap(r => [...r.stores.values()]).filter(s => typeof s.updates === 'function' && typeof s.updateUrl === 'function');
+  storeUpdates() {
+    return this._storeRefs('updates', s => typeof s.updateUrl === 'function');
+  }
+
+  /** Games being installed in their store's app right now, whoever started it: the same. */
+  storeDownloads() {
+    return this._storeRefs('downloading', s => typeof s.progress === 'function');
+  }
+
+  async _storeRefs(method, also) {
+    const stores = [...this.active.values()].flatMap(r => [...r.stores.values()]).filter(s => typeof s[method] === 'function' && also(s));
     return new Map(await Promise.all(stores.map(async (store) => {
       let timer;
       try {
         const refs = await Promise.race([
-          Promise.resolve().then(() => store.updates()),
-          new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('Reading the updates took too long')), STORE_LIST_TIMEOUT_MS); }),
+          Promise.resolve().then(() => store[method]()),
+          new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('It took too long')), STORE_LIST_TIMEOUT_MS); }),
         ]);
         return [store.id, new Set(Array.isArray(refs) ? refs.map(String) : [])];
       } catch (err) {
-        console.error(`Store ${store.id}: updates failed:`, err);
+        console.error(`Store ${store.id}: ${method} failed:`, err);
         return [store.id, new Set()];
       } finally {
         clearTimeout(timer);
@@ -1049,9 +1058,9 @@ class ExtensionHost {
   }
 
   /** How an install through a store is doing: { state, done?, total? }, or null when nothing is known. */
-  async storeProgress(storeId, ref, since) {
+  async storeProgress(storeId, ref, since, resumed = false) {
     const store = this._store(storeId);
-    return store && typeof store.progress === 'function' ? store.progress(ref, since) : null;
+    return store && typeof store.progress === 'function' ? store.progress(ref, since, resumed) : null;
   }
 
   /** May the store ask something more before it installs this game (an agreement)? */

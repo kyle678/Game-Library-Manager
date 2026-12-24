@@ -317,6 +317,7 @@ async function addOwnedGames(games, missing, stores) {
   for (const game of owned) if (game.missingReason === 'not-scanned') game.folderToAdd = libraryFolderFor(game.path);
   missing.push(...owned);
   await readStoreUpdates([...games, ...missing]);
+  await resumeStoreInstalls([...games, ...missing]);
 
   const moved = moveSavedData(store, moves);
   if (moved.length > 0) {
@@ -1086,7 +1087,7 @@ const storeInstalls = new StoreInstalls({
     const handle = mainWindow.getNativeWindowHandle();
     return handle.length === 8 ? handle.readBigUInt64LE(0) : BigInt(handle.readUInt32LE(0));
   },
-  progress: async (storeId, ref, since) => (extensions ? extensions.storeProgress(storeId, ref, since) : null),
+  progress: async (storeId, ref, since, resumed) => (extensions ? extensions.storeProgress(storeId, ref, since, resumed) : null),
   asks: async (storeId, ref) => (extensions ? extensions.storeAsks(storeId, ref) : false),
   onChange: list => sendToRenderer('store-installs', list),
   onInstalled: ({ id, label, update }) => {
@@ -1185,10 +1186,20 @@ async function readStoreUpdates(games) {
   return list;
 }
 
+/** Follow installs the user started in a store's own app, or before this app was started. */
+async function resumeStoreInstalls(games) {
+  const downloads = extensions ? await extensions.storeDownloads() : new Map();
+  storeInstalls.resume(games.flatMap(game => (game.stores || [])
+    .filter(s => !s.installed && downloads.has(s.store) && downloads.get(s.store).has(s.ref))
+    .map(s => ({ id: game.id, store: s.store, label: s.label, ref: s.ref }))));
+}
+
 /** Stores find updates at any time: look again when the user comes back to the window. */
 async function refreshStoreUpdates() {
   if (Date.now() - updatesReadAt < UPDATES_EVERY_MS) return;
-  sendToRenderer('store-updates', await readStoreUpdates([...gamesById.values(), ...missingById.values()]));
+  const games = [...gamesById.values(), ...missingById.values()];
+  sendToRenderer('store-updates', await readStoreUpdates(games));
+  await resumeStoreInstalls(games);
 }
 
 async function openSteamUrl(url) {

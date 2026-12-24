@@ -7,7 +7,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { LogTail, WriteMeter, Downloads } = require('../_stores/download-meter');
+const { LogTail, WriteMeter, Downloads, asItStands } = require('../_stores/download-meter');
 const { appDir } = require('./battlenet-files');
 
 const STATES = { Running: 'downloading', Paused: 'paused', Waiting: 'queued', Initializing: 'queued' };
@@ -48,7 +48,7 @@ class BattleNetDownloads {
     this.downloads = new Downloads(meter);
   }
 
-  async progress(uid, since) {
+  async _read() {
     // A new log each time Battle.net starts; their names sort by date.
     const names = (await fs.promises.readdir(this.dir).catch(() => [])).filter(n => /^battle\.net-\d.*\.log$/i.test(n)).sort();
     if (names.length > 0) {
@@ -57,7 +57,17 @@ class BattleNetDownloads {
         if (entry) this.downloads.note(entry.uid, entry.at, entry.change);
       }
     }
+  }
+
+  async progress(uid, since) {
+    await this._read();
     return this.downloads.progress(uid, since);
+  }
+
+  /** What was last heard of a download that began before `since`. */
+  async earlier(uid, since) {
+    await this._read();
+    return asItStands(this.downloads.earlier(uid, since), 'Agent.exe');
   }
 
   stop() {

@@ -70,7 +70,8 @@ function activate(context) {
   downloads = new EpicDownloads();
   ctx.stores.register({
     id: 'epic', label: 'Epic', games, image, installUrl: link('install'), uninstallUrl: link('uninstall'), updateUrl, updates: () => waitingUpdates(),
-    progress: (ref, since) => downloads.progress(ref, since),
+    downloading: () => downloads.going(),
+    progress: (ref, since, resumed) => downloads.progress(ref, since, resumed),
     // Epic asks in its main window. Closed once the install is accepted, if closing only hides it.
     window: async () => ({ process: 'EpicGamesLauncher', title: 'Epic Games Launcher', closes: await closesToTray() }),
   });

@@ -4,7 +4,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { LogTail, WriteMeter, Downloads } = require('../_stores/download-meter');
+const { LogTail, WriteMeter, Downloads, asItStands } = require('../_stores/download-meter');
 
 const fsp = fs.promises;
 const launcherDir = () => path.join(process.env.LOCALAPPDATA || '', 'com.epicgames.eglv2');
@@ -38,7 +38,7 @@ class EpicDownloads {
     this.downloads = new Downloads(meter);
   }
 
-  async progress(ref, since) {
+  async _read() {
     // The launcher starts a new log each time it starts; their names sort by date.
     const names = (await fsp.readdir(this.dir).catch(() => [])).filter(n => /^EpicGamesLauncher_.*\.log$/i.test(n)).sort();
     if (names.length > 0) {
@@ -47,7 +47,16 @@ class EpicDownloads {
         if (entry) this.downloads.note(entry.ref, entry.at, entry.change);
       }
     }
-    return this.downloads.progress(ref, since);
+  }
+
+  async progress(ref, since, resumed = false) {
+    await this._read();
+    return resumed ? asItStands(this.downloads.earlier(ref, since), 'EpicGamesLauncher.exe') : this.downloads.progress(ref, since);
+  }
+
+  async going() {
+    await this._read();
+    return this.downloads.going();
   }
 
   stop() {

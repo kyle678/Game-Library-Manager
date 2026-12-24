@@ -374,6 +374,7 @@ unregister function, and the store is removed when the extension is turned off.
 | `updates?()`, `updateUrl?(ref)` | *1.6.95.* `updates()` resolves to the `ref`s of installed games with an update waiting; `updateUrl` is a link that opens the store's own app where the user can start it. Both are needed. `updates()` is asked at every scan, and at most once a minute when the user comes back to the window, so it should be quick. These games are marked, and have `update: true` in `stores`. |
 | `image?(ref, kind)` | Resolves to the path of an image file on this PC for `'cover'` or `'hero'`, or `null`. Asked only for games that aren't installed. |
 | `progress?(ref, since)` | Asked every second after the user starts an install (or opens an update) from the app at `since` (ms). Resolves to `{ state, done?, total? }`, or `null` when nothing is known yet: `state` is `'asking'` (the store wants an answer, to an agreement say), `'queued'`, `'downloading'`, `'paused'`, `'finishing'`, `'installed'` or `'cancelled'`, the sizes are bytes. Shown on the game; `'installed'` makes the app scan again. |
+| `downloading?()` | Resolves to the `ref`s of games being installed in the store's app right now, whoever started it. Asked at every scan, and at most once a minute when the user comes back to the window; the app then follows them with `progress(ref, since, true)`: the third argument says that the download may have begun before `since`. Leave `done` out when it isn't known. |
 | `asks?(ref)` | Whether the store may ask something more after its small window, before it installs this game. |
 | `window?` | `{ process, title, dialogs?, closes? }`, or a function that resolves to it: the program name (without `.exe`) and exact title of the store's main window. The app places the store's window over its own during an install. `dialogs: true`: the store asks in a small window of its own, and its main window stays behind, comes to the front when the store is `'asking'`, and is closed once the install is accepted or the user stops. `closes: true`: the main window is closed once the download starts. Only say so if closing it leaves the store running; `closes: 'minimize'` minimizes it instead. Windows that were open before are never touched. |
 
@@ -2237,15 +2238,16 @@ encrypted; that is left alone, and so are their sign-in files.
 - **EA**: the EA app's log (`EADesktopVerbose.log`) names the account's games at each start
   (`baseSlug`, and an offer id per game). EA's public catalog, asked with those short names
   only, gives names, genres and artwork; answers are kept in `ctx.storage`. Installed games
-  come from the registry. The log also follows an install, with sizes while the EA app shows
-  the download.
+  come from the registry. The log also follows an install, with sizes; when the log
+  goes quiet, what `EABackgroundService.exe` writes is counted.
 - **Battle.net**: its log has the account's license numbers, and its cache the game catalog
   with the rules for which license gives which game. The extension applies those rules
   (`grantedProducts`); a condition it doesn't know never counts as met. License numbers are
   not saved, shown or sent. Names and artwork are from the same cache, so nothing is
   downloaded. `product.db` tells what is installed and where. The log gives a
   download's size once; from there, what `Agent.exe` writes is counted. Its window is closed
-  when a download starts only if Battle.net is set to stay in the tray, and minimized otherwise.
+  when a download starts only if Battle.net is set to stay in the tray, and minimized otherwise;
+  the EA app's is always minimized.
 - Installing: `origin2://store/open?contextType=OFFER&id=<offer id>` and `battlenet://<id>`
   open the game's page, where the user presses Download or Install. There's no link for uninstalling in either.
 - The last list is kept, for when a log has been cleared.

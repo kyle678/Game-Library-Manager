@@ -70,23 +70,30 @@ async function image(ref, kind) {
 }
 
 /** Battle.net lists a product when its install starts, and marks it when it's done. */
-async function progress(ref, since) {
+async function progress(ref, since, resumed) {
   const game = known().find(g => g.ref === ref);
   const products = game && await readProducts().catch(() => null); // null: being written just now
   if (!products || !downloads) return null;
   const uid = game.uids.find(id => products.has(id));
   if (uid && products.get(uid).installed) return { state: 'installed', done: null, total: null };
-  const noted = await downloads.progress(uid || game.uids[0], since);
+  const noted = resumed ? null : await downloads.progress(uid || game.uids[0], since);
   if (uid && !noted) {
     // Already going when the user asked: only known as far as product.db has it.
     const { total, remaining } = products.get(uid);
-    const earlier = await downloads.progress(uid, 0);
+    const earlier = await downloads.earlier(uid, since);
+    if (resumed && earlier && (earlier.state === 'cancelled' || earlier.done !== null)) return earlier;
     const state = earlier && earlier.state !== 'cancelled' ? earlier.state : 'queued'; // cancelled: an earlier try
     return total > 0 && remaining <= total ? { state, done: total - remaining, total } : { state, done: null, total: earlier ? earlier.total : null };
   }
   if (uid) return noted;
   // The log is a few seconds ahead of the list: only what it says itself is a cancel.
   return noted && noted.state === 'cancelled' ? noted : null;
+}
+
+/** The games Battle.net has begun installing and not finished. */
+async function downloading() {
+  const products = await readProducts();
+  return known().filter(g => g.uids.some(uid => products.has(uid)) && !g.uids.some(uid => products.has(uid) && products.get(uid).installed)).map(g => g.ref);
 }
 
 function activate(context) {
@@ -101,7 +108,7 @@ function activate(context) {
     return settings;
   });
   ctx.stores.register({
-    id: 'battlenet', label: 'Battle.net', games, image, progress,
+    id: 'battlenet', label: 'Battle.net', games, image, progress, downloading,
     installUrl: ref => `battlenet://${encodeURIComponent(ref)}`, // the game's page, with its Install button
     window: async () => ({ process: 'Battle.net', title: 'Battle.net', closes: await closesToTray() || 'minimize' }),
   });

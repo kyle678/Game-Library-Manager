@@ -15,6 +15,7 @@ const POLL_MS = 1000;
 const GIVE_UP_MS = 15 * 60 * 1000; // no download began: the user closed the store's window
 const GONE_POLLS = 5; // a download that isn't there this many times was cancelled
 const DECIDE_MS = 4000; // after the store's small window went: time for the install to show up
+const RESTING_POLLS = 10; // a download found paused or waiting is asked after this seldom: it may stay so for days
 const SPEED_MS = 6000; // the speed shown is the average of this long, so it doesn't jump about
 const STATES = ['asking', 'queued', 'downloading', 'paused', 'finishing', 'installed', 'cancelled'];
 
@@ -104,6 +105,20 @@ class StoreInstalls {
     if (!this.timer) this.timer = setInterval(() => this.poll(), POLL_MS);
   }
 
+  /**
+   * Follow downloads that are under way already: [{ id, store, label, ref }]. Nothing is done
+   * with the store's windows. One that is followed already may have got another id at a scan.
+   */
+  resume(list) {
+    for (const { id, store, label, ref } of list) {
+      const key = `${store}:${ref}`;
+      const install = this.installs.get(key);
+      if (install) install.id = id;
+      else this.installs.set(key, { id, store, label, ref, since: Date.now(), closeWhen: null, progress: null, gone: 0, left: false, samples: [], resumed: true, rest: 0 });
+    }
+    if (this.installs.size > 0 && !this.timer) this.timer = setInterval(() => this.poll(), POLL_MS);
+  }
+
   async poll() {
     if (this.polling) return;
     this.polling = true;
@@ -111,7 +126,8 @@ class StoreInstalls {
     try {
       for (const [key, install] of [...this.installs]) {
         if (install.finished) continue;
-        let progress = cleanProgress(await this.o.progress(install.store, install.ref, install.since).catch(() => null));
+        if (install.rest > 0) { install.rest--; continue; }
+        let progress = cleanProgress(await this.o.progress(install.store, install.ref, install.since, Boolean(install.resumed)).catch(() => null));
         if (progress && progress.state === 'asking') {
           this.showStore(install);
           // Closed without an answer: no longer shown on the game, but still followed for a
@@ -125,11 +141,12 @@ class StoreInstalls {
         if (this.installs.get(key) !== install) continue;
         if (!progress) {
           install.gone++;
-          const drop = install.progress ? install.gone >= GONE_POLLS : Date.now() - install.since > GIVE_UP_MS;
+          const drop = install.progress || install.resumed ? install.gone >= GONE_POLLS : Date.now() - install.since > GIVE_UP_MS;
           if (drop) { this.installs.delete(key); changed = true; }
           continue;
         }
         install.gone = 0;
+        if (install.resumed && ['paused', 'queued'].includes(progress.state)) install.rest = RESTING_POLLS;
         progress.speed = speedOf(install, progress, Date.now());
         // Only once the install is certain: before that, the store may still have something to ask.
         const started = progress.state !== 'asking' && !(install.closeWhen === 'downloading' && progress.state === 'queued');
