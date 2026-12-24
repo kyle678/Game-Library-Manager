@@ -156,6 +156,11 @@ class Downloads {
     return [...this.games].filter(([, g]) => !['installed', 'cancelled'].includes(g.state)).map(([ref]) => ref);
   }
 
+  /** Is anything coming in right now? */
+  busy() {
+    return [...this.games.values()].some(g => g.state === 'downloading' || g.state === 'queued');
+  }
+
   stop() {
     this.meter.stop();
   }

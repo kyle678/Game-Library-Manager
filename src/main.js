@@ -9,6 +9,7 @@ const GameScanner = require('./game-scanner');
 const { resolveGamesDir } = require('./game-scanner');
 const { STEAM_GENRES } = require('./steam-appinfo');
 const { StoreInstalls } = require('./store-installs');
+const { StoreQuit } = require('./store-quit');
 const { GamePause } = require('./game-pause');
 const PlaytimeTracker = require('./playtime-tracker');
 const backup = require('./library-backup');
@@ -1089,12 +1090,28 @@ const storeInstalls = new StoreInstalls({
   },
   progress: async (storeId, ref, since, resumed) => (extensions ? extensions.storeProgress(storeId, ref, since, resumed) : null),
   asks: async (storeId, ref) => (extensions ? extensions.storeAsks(storeId, ref) : false),
-  onChange: list => sendToRenderer('store-installs', list),
-  onInstalled: ({ id, label, update }) => {
+  onChange: (list) => {
+    for (const install of list) if (install.state === 'downloading') storeQuit.running(install.store);
+    sendToRenderer('store-installs', list);
+  },
+  onInstalled: ({ id, store: storeId, label, update }) => {
+    storeQuit.done(storeId);
     const game = getKnownGame(id);
     sendToRenderer('store-installed', { name: game ? game.name : '', label, updated: update });
     sendToRenderer('stores-changed'); // scan again: it's in its folder now
   },
+});
+
+// Store apps this app opened for a download: closed when it's done.
+const storeQuit = new StoreQuit({
+  dir: () => path.join(app.getPath('userData'), 'helpers'),
+  app: storeId => (extensions ? extensions.storeApp(storeId) : null),
+  busy: async storeId => !extensions || await extensions.storeBusy(storeId),
+  playing: storeId => Boolean(playtime) && playtime.playingIds().some((id) => {
+    const game = getKnownGame(id);
+    return Boolean(game && (game.stores || []).some(s => s.store === storeId));
+  }),
+  openUrl: url => shell.openExternal(url),
 });
 
 // Games paused from the app. While it runs only: when it closes or crashes, they go on.
@@ -1145,6 +1162,7 @@ async function openStore(entry, action, game) {
     // A store with small windows of its own shows one for uninstalling too.
     const follow = windows && (action !== 'uninstall' || windows.dialogs || windows.closes);
     await storeInstalls.before(follow ? windows : null);
+    if (action !== 'uninstall') await storeQuit.before(entry.store);
     await shell.openExternal(url);
     if (action === 'uninstall') followRemoval(game, entry);
     if (action !== 'uninstall') {
@@ -2871,6 +2889,7 @@ app.on('before-quit', () => {
   quitting = true;
   hideTray();
   storeInstalls.stop();
+  storeQuit.stop();
   gamePause.stop(); // paused games go on
   if (playtime) playtime.stop();
   if (extensions) extensions.shutdown().catch(err => console.error('Extension shutdown failed:', err));

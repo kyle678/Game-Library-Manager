@@ -80,6 +80,12 @@ class EaDownloads {
     return [...this.states].filter(([, g]) => !['installed', 'cancelled'].includes(g.state)).map(([slug]) => slug);
   }
 
+  /** Is anything coming in, an update too? */
+  async busy() {
+    await this._read();
+    return [...this.states.values()].some(g => g.state === 'downloading' || g.state === 'queued');
+  }
+
   async progress({ slug, offerId }, since) {
     await this._read();
     const game = this.states.get(slug);

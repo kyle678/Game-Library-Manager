@@ -889,6 +889,10 @@ body {
   gap: 4px;
 }
 
+.stat-card:only-child {
+  grid-column: 1 / -1;
+}
+
 .stat-value {
   font-size: 16px;
   font-weight: 600;

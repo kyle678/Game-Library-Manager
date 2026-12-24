@@ -7,7 +7,8 @@
 //
 // Storage:
 //   known: [{ slug, offerId }]   the last list, for when the log was cleared
-//   details: { slug: { name, genres, cover, hero } }
+//   details: { slug: { name, genres, cover, hero, size } }   size: the disk space it asks for
+//   sizes: { offerId: bytes }   as downloaded
 // ===================================
 const path = require('path');
 const { readLog, installedGames, nameOf, SLUG, OFFER } = require('./ea-files');
@@ -39,7 +40,7 @@ async function games() {
     if (list.length === 0) throw new Error("The EA app hasn't listed your games on this PC yet. Open it, sign in, and rescan.");
 
     let have = details();
-    const missing = list.map(g => g.slug).filter(s => !Object.hasOwn(have, s));
+    const missing = list.map(g => g.slug).filter(s => !Object.hasOwn(have, s) || have[s].size === undefined);
     if (missing.length > 0) {
       const found = await askCatalog(missing, stopping.signal).catch((err) => { mine.log.warn('EA catalog:', err.message); return {}; });
       if (ctx !== mine) return [];
@@ -48,10 +49,11 @@ async function games() {
     }
     // By folder name too: signs like ™ don't always survive in the registry's names.
     const folders = new Map(installed.flatMap(g => [[nameKey(path.basename(g.dir)), g.dir], [nameKey(g.name), g.dir]]));
+    const sizes = ctx.storage.get('sizes', {});
     const result = list.map(({ slug, offerId }) => {
       const d = Object.hasOwn(have, slug) ? have[slug] : { name: nameOf(slug), genres: [] };
       const installDir = folders.get(nameKey(d.name)) || folders.get(nameKey(nameOf(slug))) || null;
-      return { ref: offerId, name: d.name, genres: d.genres, installed: Boolean(installDir), installDir };
+      return { ref: offerId, name: d.name, genres: d.genres, installed: Boolean(installDir), installDir, size: sizes[offerId] || d.size || null, sizeIsEstimate: !sizes[offerId] };
     });
     status = { error: null, own: result.length };
     return result;
@@ -83,10 +85,17 @@ function activate(context) {
       const going = new Set(await downloads.going());
       return known().filter(g => going.has(g.slug)).map(g => g.offerId);
     },
-    progress: (ref, since) => {
+    progress: async (ref, since) => {
       const game = known().find(g => g.offerId === ref);
-      return game ? downloads.progress(game, since) : null;
+      if (!game) return null;
+      const now = await downloads.progress(game, since);
+      // The real size, better than the disk space it asks for.
+      const sizes = ctx && now && now.total ? ctx.storage.get('sizes', {}) : null;
+      if (sizes && !(Math.abs((sizes[ref] || 0) - now.total) < now.total / 100)) ctx.storage.set('sizes', { ...sizes, [ref]: now.total });
+      return now;
     },
+    app: { program: 'EADesktop.exe' },
+    busy: () => downloads.busy(),
     window: { process: 'EADesktop', title: 'EA', closes: 'minimize' },
   });
 }

@@ -144,11 +144,32 @@ function parseShard(buf, wanted, apps) {
   if (o !== names) throw new Error('Unexpected appinfo file layout');
 }
 
+/**
+ * What an app takes on disk when it's installed on Windows in English, without DLC: its depots'
+ * sizes added up, or null. Within a few percent of what Steam installs.
+ */
+function installSizeOf(depots) {
+  let total = 0;
+  for (const [id, depot] of Object.entries(depots || {})) {
+    if (!/^\d+$/.test(id) || !depot || typeof depot !== 'object') continue;
+    if (depot.dlcappid || depot.depotfromapp || depot.sharedinstall) continue;
+    const config = depot.config || {};
+    if (config.oslist && !/windows/.test(config.oslist)) continue;
+    if (config.language && config.language !== 'english') continue;
+    if (String(config.osarch) === '32' || String(config.lowviolence) === '1') continue;
+    const main = depot.manifests && depot.manifests.public;
+    total += Number(main && typeof main === 'object' ? main.size : depot.maxsize) || 0;
+  }
+  return total > 0 ? total : null;
+}
+
 /** Read one app's KeyValues. An app that can't be read is left out. */
 function addApp(apps, appid, buf, start, end, strings) {
   try {
     const [kv] = readKV(buf, start, end, strings);
-    apps.set(String(appid), (kv.appinfo && kv.appinfo.common) || {});
+    const info = kv.appinfo || {};
+    const installSize = installSizeOf(info.depots);
+    apps.set(String(appid), { ...info.common, ...(installSize ? { installSize } : {}) });
   } catch (err) {
     console.warn(`Could not read appinfo for ${appid}:`, err.message);
   }
@@ -166,7 +187,7 @@ async function findAppInfo(appcacheDir) {
 
 /**
  * The "common" section (name, type, genres, artwork…) of the wanted apps, from Steam's
- * local cache: Map<appid as text, object>, or null when Steam keeps none here.
+ * local cache, with installSize added when known: Map<appid as text, object>, or null when Steam keeps none here.
  * Throws when the files are in a layout this doesn't know.
  */
 async function readAppInfo(appcacheDir, appIds, found = null) {
@@ -214,4 +235,4 @@ async function loadSteamGenres(appcacheDir, appIds) {
   }
 }
 
-module.exports = { loadSteamGenres, readAppInfo, genresOf, readKV, parseShard, STEAM_GENRES };
+module.exports = { loadSteamGenres, readAppInfo, installSizeOf, genresOf, readKV, parseShard, STEAM_GENRES };

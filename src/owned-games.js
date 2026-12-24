@@ -40,6 +40,8 @@ function storeEntry(store, item) {
     installed: item.installed,     // the store says its copy is installed
     installDir: item.installDir,
     canUninstall: store.canUninstall,
+    size: item.size || null,         // on disk, in bytes; an estimate: what the store says it needs
+    sizeIsEstimate: Boolean(item.sizeIsEstimate),
   };
 }
 

@@ -1292,7 +1292,6 @@ function createGameCard(game, badges = tileBadges.list()) {
 
   const name = displayName(game);
   const isFav = favorites.has(game.id);
-  const sizeStr = game.folderSize ? formatSize(game.folderSize) : '';
 
   card.innerHTML = `
     <div class="game-cover">${coverPlaceholderHTML(name)}</div>
@@ -1302,7 +1301,7 @@ function createGameCard(game, badges = tileBadges.list()) {
       ${badgesHTML(game, badges)}
       ${currentView === PAUSED_VIEW ? '<button class="game-resume-btn">▶ Resume</button>' : ''}
       <div class="game-meta">
-        <span class="game-size">${sizeStr}</span>
+        <span class="game-size" title="${escapeHtml(sizeTitle(game))}">${escapeHtml(sizeLabel(game))}</span>
         <span class="game-playtime">${escapeHtml(playtimeLabel(game))}</span>
         <button class="game-fav-btn${isFav ? ' on' : ''}" title="Toggle Favorite">${isFav ? '★' : '☆'}</button>
       </div>
@@ -1479,7 +1478,7 @@ for (const field of [
   { id: 'name', label: 'Name', defaultDirection: 'asc', key: null,
     directions: { asc: 'A to Z', desc: 'Z to A' } },
   { id: 'size', label: 'Size', defaultDirection: 'desc',
-    key: g => (g.folderSize > 0 ? g.folderSize : null),
+    key: g => (sizeOf(g) > 0 ? sizeOf(g) : null),
     directions: { desc: 'Largest first', asc: 'Smallest first' } },
   { id: 'playtime', label: 'Play time', defaultDirection: 'desc',
     key: g => (g.playtime && g.playtime.totalMs > 0 ? g.playtime.totalMs : null),
@@ -2291,6 +2290,28 @@ function installChoices(game) {
   return choices;
 }
 
+/** What a game that isn't installed takes when it is: { bytes, estimate }, or null when no store says. */
+function sizeToInstall(game) {
+  if (isInstalled(game)) return null;
+  const sizes = (game.stores || []).filter(s => s.size > 0);
+  const best = sizes.find(s => !s.sizeIsEstimate) || sizes[0];
+  return best ? { bytes: best.size, estimate: best.sizeIsEstimate } : null;
+}
+
+const sizeOf = game => (sizeToInstall(game) || { bytes: game.folderSize }).bytes;
+
+function sizeLabel(game) {
+  const needed = sizeToInstall(game);
+  if (needed) return `${needed.estimate ? '~' : ''}${formatSize(needed.bytes)}`;
+  return game.folderSize ? formatSize(game.folderSize) : '';
+}
+
+function sizeTitle(game) {
+  const needed = sizeToInstall(game);
+  if (!needed) return '';
+  return needed.estimate ? 'About what it needs when installed, going by the store. The real size can differ a lot.' : 'Size when installed, from the store';
+}
+
 /** The stores that have an update waiting for this game: [{ id, name }]. */
 function updateChoices(game) {
   return (game.stores || []).filter(s => s.installed && s.update).map(s => ({ id: s.store, name: s.label }));
@@ -2367,8 +2388,8 @@ function renderUninstalledGameDetail(game) {
 
       <p class="setting-hint uninstalled-note">${escapeHtml(note)}</p>
 
-      ${isOwnedOnly(game) ? '' : statsHTML([
-        [game.folderSize ? formatSize(game.folderSize) : '—', 'Last Size', 'game-detail-size'],
+      ${isOwnedOnly(game) ? (sizeToInstall(game) ? statsHTML([[sizeLabel(game), 'Install Size', 'game-detail-size']]) : '') : statsHTML([
+        [sizeLabel(game) || '—', sizeToInstall(game) ? 'Install Size' : 'Last Size', 'game-detail-size'],
         [playtimeLabel(game) || '\u2014', 'Play Time', 'game-detail-playtime'],
         [lastPlayedLabel(game), 'Last Played', 'game-detail-lastplayed'],
       ])}

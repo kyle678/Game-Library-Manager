@@ -100,8 +100,8 @@ test('EA: the last list in the log counts, without add-ons', async () => {
 });
 
 test('EA: catalog answers, installed games and install states are read', () => {
-  assert.deepEqual(clean({ title: 'My  Game™\n', genres: [{ name: 'Shooter' }], packArt: { aspect9x16Image: { path: 'https://x/a.jpg' } }, keyArt: { aspect16x9Image: null } }),
-    { name: 'My Game™', genres: ['Shooter'], cover: 'https://x/a.jpg', hero: null });
+  assert.deepEqual(clean({ title: 'My  Game™\n', genres: [{ name: 'Shooter' }], packArt: { aspect9x16Image: { path: 'https://x/a.jpg' } }, keyArt: { aspect16x9Image: null }, systemRequirements: [{ platform: 'PC', minimum: '<b>Memory:</b> 8GB<br>\n<b>Hard-drive space:</b> 50GB<br>' }] }),
+    { name: 'My Game™', genres: ['Shooter'], cover: 'https://x/a.jpg', hero: null, size: 50 * 1024 ** 3 });
   assert.equal(clean(null), null);
   assert.deepEqual(ea.parseRegistry('HKEY_LOCAL_MACHINE\\SOFTWARE\\EA Games\\My Game\r\n    DisplayName    REG_SZ    My Game\r\n    Install Dir    REG_SZ    D:\\Games\\My Game\\\r\n'), [{ name: 'My Game', dir: 'D:\\Games\\My Game' }]);
   const line = status => `  1\t[2026-10-26T10:00:00.000Z]\tPID: 1\tIS update: set installInfo for softwareId=[a] baseSlug=[my-game] installedStatus=[${status}]`;

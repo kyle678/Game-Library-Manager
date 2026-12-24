@@ -8,11 +8,12 @@
 // Storage:
 //   settings: { free }   also show free games
 //   known: the last list, for when Battle.net's logs were cleared
+//   sizes: { uid: bytes }   what games need, as far as Battle.net worked it out
 // ===================================
 const fs = require('fs');
 const path = require('path');
 const { readBattleNet, readProducts, cacheFile, appDir, HASH } = require('./battlenet-files');
-const { BattleNetDownloads, closesToTray } = require('./downloads');
+const { BattleNetDownloads, closesToTray, neededSpace, busy } = require('./downloads');
 const { imageExt } = require('../_stores/images');
 
 let ctx = null;
@@ -32,8 +33,10 @@ function known() {
 async function games() {
   const mine = ctx;
   try {
-    const [read, products] = await Promise.all([readBattleNet(), readProducts()]);
+    const [read, products, space] = await Promise.all([readBattleNet(), readProducts(), neededSpace()]);
     if (ctx !== mine) return [];
+    const sizes = { ...ctx.storage.get('sizes', {}), ...Object.fromEntries(space) };
+    if (space.size > 0) ctx.storage.set('sizes', sizes);
     if (read && read.length > 0) ctx.storage.set('known', read);
     const list = read && read.length > 0 ? read : known();
     if (list.length === 0) throw new Error("Battle.net hasn't listed your games on this PC yet. Open it, sign in, and rescan.");
@@ -41,7 +44,7 @@ async function games() {
       const copies = g.uids.map(uid => products.get(uid)).filter(Boolean);
       const copy = copies.find(p => p.installed);
       const unfinished = !copy && copies.find(p => p.dir);
-      return { ref: g.ref, name: g.name, genres: g.genres, installed: Boolean(copy), installDir: copy ? copy.dir : null, unfinishedDir: unfinished ? unfinished.dir : null, free: g.free };
+      return { ref: g.ref, name: g.name, genres: g.genres, installed: Boolean(copy), installDir: copy ? copy.dir : null, unfinishedDir: unfinished ? unfinished.dir : null, size: g.uids.map(uid => sizes[uid]).find(Boolean) || null, sizeIsEstimate: true, free: g.free };
     });
     const shown = result.filter(g => !g.free || g.installed || readSettings().free);
     status = { error: null, own: shown.length, free: result.filter(g => g.free).map(g => g.name) };
@@ -110,6 +113,8 @@ function activate(context) {
   ctx.stores.register({
     id: 'battlenet', label: 'Battle.net', games, image, progress, downloading,
     installUrl: ref => `battlenet://${encodeURIComponent(ref)}`, // the game's page, with its Install button
+    app: { program: 'Battle.net.exe' },
+    busy: () => busy(),
     window: async () => ({ process: 'Battle.net', title: 'Battle.net', closes: await closesToTray() || 'minimize' }),
   });
 }

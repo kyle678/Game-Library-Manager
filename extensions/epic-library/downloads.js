@@ -54,6 +54,11 @@ class EpicDownloads {
     return resumed ? asItStands(this.downloads.earlier(ref, since), 'EpicGamesLauncher.exe') : this.downloads.progress(ref, since);
   }
 
+  async busy() {
+    await this._read();
+    return this.downloads.busy();
+  }
+
   async going() {
     await this._read();
     return this.downloads.going();
@@ -75,4 +80,4 @@ async function closesToTray() {
   }
 }
 
-module.exports = { EpicDownloads, parseLine, closesToTray };
+module.exports = { EpicDownloads, parseLine, closesToTray, launcherDir };

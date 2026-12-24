@@ -421,6 +421,8 @@ function cleanStoreGame(game) {
     access: ['family', 'none'].includes(game.access) ? game.access : 'own',
     installed,
     installDir: installed && typeof game.installDir === 'string' && path.isAbsolute(game.installDir) ? game.installDir : null,
+    size: Number.isFinite(game.size) && game.size > 0 ? Math.round(game.size) : null,
+    sizeIsEstimate: game.sizeIsEstimate === true,
     unfinishedDir: !installed && typeof game.unfinishedDir === 'string' && path.isAbsolute(game.unfinishedDir) ? game.unfinishedDir : null,
   };
 }
@@ -1055,6 +1057,24 @@ class ExtensionHost {
     const url = typeof make === 'function' ? make.call(store, ref) : null;
     // Only links that belong to a store's app: never a web page, a file or a script.
     return typeof url === 'string' && /^(?!https?:|file:|javascript:|data:)[a-z][a-z0-9+.-]{2,}:\/\//i.test(url) ? url : null;
+  }
+
+  /** The store's own program: { program: 'steam.exe', quitUrl }, or null when it isn't to be closed. */
+  storeApp(storeId) {
+    const store = this._store(storeId);
+    const app = store && store.app;
+    if (!app || !/^[\w .-]{1,60}\.exe$/i.test(app.program || '') || typeof store.busy !== 'function') return null;
+    return { program: app.program, quitUrl: typeof app.quitUrl === 'string' && /^(?!https?:|file:|javascript:|data:)[a-z][a-z0-9+.-]{2,}:\/\//i.test(app.quitUrl) ? app.quitUrl : null };
+  }
+
+  /** Is the store downloading anything? When it can't be told, yes. */
+  async storeBusy(storeId) {
+    try {
+      return await this._store(storeId).busy() !== false;
+    } catch (err) {
+      console.warn(`Store ${storeId}: can't tell whether it is downloading:`, err.message);
+      return true;
+    }
   }
 
   /** How an install through a store is doing: { state, done?, total? }, or null when nothing is known. */

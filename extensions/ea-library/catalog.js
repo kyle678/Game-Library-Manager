@@ -3,9 +3,10 @@
  * it's only sent the games' short names. Answers are kept, so each game is asked about once.
  */
 const { SLUG } = require('./ea-files');
+const { diskSpaceIn } = require('../_stores/sizes');
 
 const URL = 'https://service-aggregation-layer.juno.ea.com/graphql';
-const FIELDS = 'title genres{name} packArt{aspect9x16Image{path}} keyArt{aspect16x9Image{path}}';
+const FIELDS = 'title genres{name} packArt{aspect9x16Image{path}} keyArt{aspect16x9Image{path}} systemRequirements{platform minimum}';
 const BATCH = 25;
 const TIMEOUT_MS = 6000;
 
@@ -17,6 +18,7 @@ function clean(game) {
     genres: (Array.isArray(game.genres) ? game.genres : []).map(g => g && g.name).filter(g => typeof g === 'string').slice(0, 10),
     cover: image(game.packArt),
     hero: image(game.keyArt),
+    size: diskSpaceIn((Array.isArray(game.systemRequirements) ? game.systemRequirements : []).filter(r => r && r.platform === 'PC').map(r => r.minimum).join('\n')),
   };
 }
 

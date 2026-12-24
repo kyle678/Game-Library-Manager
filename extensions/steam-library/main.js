@@ -92,6 +92,8 @@ function activate(context) {
     updates: async () => (steam ? waitingUpdates(steam.steamDir) : []),
     downloading: async () => (steam ? unfinishedInstalls(steam.steamDir) : []),
     progress: async (ref, since, resumed) => (steam ? downloads.progress(steam.steamDir, ref, since, resumed) : null),
+    app: { program: 'steam.exe', quitUrl: 'steam://exit' },
+    busy: async () => Boolean(steam) && downloads.busy(steam.steamDir),
     // The game has an agreement, which Steam shows in its big window after the small one.
     asks: ref => Boolean(steam && steam.apps.get(Number(ref)) && steam.apps.get(Number(ref)).eulas),
     // Steam asks in a small window of its own. Closing the big one leaves Steam running in the tray.
