@@ -54,6 +54,8 @@ contextBridge.exposeInMainWorld('api', {
   },
   // Installs and updates (update: true) under way in the stores' own apps: [{ id, store, label, state, done, total, speed }].
   storeInstalls: () => ipcRenderer.invoke('store-installs'),
+  // Look now for updates and downloads (at most once every few seconds); the two events below tell.
+  storeRefresh: () => ipcRenderer.invoke('store-refresh'),
   onStoreInstalls: (callback) => {
     const listener = (event, list) => callback(list);
     ipcRenderer.on('store-installs', listener);

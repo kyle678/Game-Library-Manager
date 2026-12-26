@@ -106,15 +106,15 @@ class StoreInstalls {
   }
 
   /**
-   * Follow downloads that are under way already: [{ id, store, label, ref }]. Nothing is done
+   * Follow downloads that are under way already: [{ id, store, label, ref, update }]. Nothing is done
    * with the store's windows. One that is followed already may have got another id at a scan.
    */
   resume(list) {
-    for (const { id, store, label, ref } of list) {
+    for (const { id, store, label, ref, update = false } of list) {
       const key = `${store}:${ref}`;
       const install = this.installs.get(key);
       if (install) install.id = id;
-      else this.installs.set(key, { id, store, label, ref, since: Date.now(), closeWhen: null, progress: null, gone: 0, left: false, samples: [], resumed: true, rest: 0 });
+      else this.installs.set(key, { update, id, store, label, ref, since: Date.now(), closeWhen: null, progress: null, gone: 0, left: false, samples: [], resumed: true, rest: 0 });
     }
     if (this.installs.size > 0 && !this.timer) this.timer = setInterval(() => this.poll(), POLL_MS);
   }

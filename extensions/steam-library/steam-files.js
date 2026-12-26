@@ -217,6 +217,8 @@ async function libraryDirs(steamDir) {
   return dirs;
 }
 
+const UPDATE_STARTED = 1024; // stays until it has finished, also while it is paused
+
 /** Installed (4), with an update to get (2), and not being uninstalled (2048). Steam may wait days with it. */
 function needsUpdate(app) {
   return (Number(app.stateflags) & (2 | 4 | 2048)) === (2 | 4);
@@ -231,8 +233,9 @@ function downloadOf(manifestText) {
   if (!app || !app.appid) return null;
   const flags = Number(app.stateflags) || 0;
   if (flags === 4) return { state: 'installed' };
-  if (needsUpdate(app)) return { state: 'outdated' }; // also while the update downloads: the log tells
   const total = Number(app.bytestodownload) || 0;
+  // Also while the update downloads: the log tells how it is doing.
+  if (needsUpdate(app)) return { state: 'outdated', ...(flags & UPDATE_STARTED ? { begun: true, total } : {}) };
   if (flags & 0x200) return { state: 'paused', total }; // 512: update paused
   if (total === 0) return { state: 'queued' };
   return { state: 'downloading', total };
@@ -270,6 +273,11 @@ async function installedApps(steamDir) {
     apps.set(Number(app.appid), { dir: path.join(steamapps, 'common', app.installdir), name: app.name || '' });
   }
   return apps;
+}
+
+/** The ids of installed apps whose update has been begun, paused ones too. */
+async function begunUpdates(steamDir) {
+  return (await readManifests(steamDir)).filter(({ app }) => app.appid && needsUpdate(app) && Number(app.stateflags) & UPDATE_STARTED).map(({ app }) => String(app.appid));
 }
 
 /** The ids of installed apps with an update waiting. */
@@ -325,4 +333,4 @@ async function readSteam(steamDir) {
   return { steamDir: dir, accountId, licenses, packages, apps, installed: await installedApps(dir) };
 }
 
-module.exports = { SteamFilesError, DEAD_LICENSE, parseVdf, parsePackages, parseLicenses, protobufFields, UniformRandomStream, installedApps, waitingUpdates, unfinishedInstalls, downloadOf, downloadProgress, currentAccount, readSteam };
+module.exports = { SteamFilesError, DEAD_LICENSE, parseVdf, parsePackages, parseLicenses, protobufFields, UniformRandomStream, installedApps, waitingUpdates, begunUpdates, unfinishedInstalls, downloadOf, downloadProgress, currentAccount, readSteam };

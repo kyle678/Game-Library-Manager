@@ -1849,6 +1849,7 @@ body {
 }
 
 /* Paused and Hidden nav entries: count on the right like collections */
+#downloadsNavBtn .collection-count,
 #pausedNavBtn .collection-count,
 #savedNavBtn .collection-count,
 #hiddenNavBtn .collection-count {
@@ -1859,9 +1860,23 @@ body {
   font-size: 9px;
 }
 
+#downloadsNavBtn .collection-count,
 #pausedNavBtn .collection-count {
   color: var(--accent-orange);
   font-weight: 600;
+}
+
+/* The Downloads view: a heading over each group */
+.games-heading {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.games-grid + .games-heading,
+.games-list + .games-heading {
+  margin-top: 28px;
 }
 
 /* The Saved view: whole games saved to disk */

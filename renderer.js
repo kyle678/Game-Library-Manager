@@ -12,6 +12,8 @@ const UNCATEGORIZED = '__uncategorized__';
 const HIDDEN_VIEW = 'hidden';
 const PAUSED_VIEW = 'paused';
 const SAVED_VIEW = 'saved';
+const DOWNLOADS_VIEW = 'downloads'; // what the stores download, and the games with an update
+const DOWNLOADS_REFRESH_MS = 10 * 1000;
 
 let allGames = [];
 let gameSaves = { supported: [], checkable: {}, states: {}, saves: [] }; // whole games saved to disk, from the main process
@@ -105,6 +107,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       currentView = btn.dataset.view;
       updateViewButtons();
       renderGames();
+      refreshDownloads();
     });
   });
 
@@ -256,6 +259,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.api.onStoreInstalls(showStoreInstalls);
   window.api.onStoreUpdates(showStoreUpdates);
   window.api.onStoreInstalled(({ name, label, removed, updated }) => showNotification(removed ? `${name} was uninstalled` : updated && name ? `${name} is up to date` : name ? `${name} is installed` : `${label} finished installing`, 'success'));
+  setInterval(refreshDownloads, DOWNLOADS_REFRESH_MS);
   window.api.storeInstalls().then(showStoreInstalls).catch(err => console.error('Store installs error:', err));
 
   window.api.onGameSize(({ id, size }) => {
@@ -1049,9 +1053,11 @@ function libraryGames() {
 }
 
 /** Games shown in the library: everything except hidden games, or only those in the Hidden view.
- * The Paused view has every paused game, hidden or not, so none is forgotten. */
+ * The Paused view has every paused game, hidden or not, so none is forgotten. The Downloads
+ * view has every download, installed or not, whatever the "Show" filter says. */
 function viewableGames() {
   if (currentView === PAUSED_VIEW) return pausedGames();
+  if (currentView === DOWNLOADS_VIEW) return [...downloadingGames(), ...updatableGames()];
   return currentView === HIDDEN_VIEW
     ? libraryGames().filter(g => hiddenGames.has(g.id))
     : libraryGames().filter(g => !hiddenGames.has(g.id));
@@ -1070,6 +1076,31 @@ function updatePausedNav() {
   const label = document.getElementById('pausedCount');
   label.textContent = count;
   label.hidden = count === 0;
+}
+
+function downloadingGames() {
+  return allGames.filter(g => storeInstalls.has(g.id));
+}
+
+/** Games with an update that isn't being downloaded yet. */
+function updatableGames() {
+  return allGames.filter(g => !storeInstalls.has(g.id) && !hiddenGames.has(g.id) && updateChoices(g).length > 0);
+}
+
+/** Shown once a store extension knows of games: without one there is never anything in it. */
+function updateDownloadsNav() {
+  const count = downloadingGames().length + updatableGames().length;
+  const label = document.getElementById('downloadsCount');
+  label.textContent = count;
+  label.hidden = count === 0;
+  const known = count > 0 || allGames.some(g => (g.stores || []).length > 0);
+  document.getElementById('downloadsNavBtn').style.display = known || currentView === DOWNLOADS_VIEW ? '' : 'none';
+}
+
+/** Look for new updates and downloads while the user is looking at them. */
+function refreshDownloads() {
+  if (currentView !== DOWNLOADS_VIEW || document.hidden) return;
+  window.api.storeRefresh().catch(err => console.error('Store updates error:', err));
 }
 
 function updateHiddenNav() {
@@ -1132,6 +1163,7 @@ function renderGames() {
   updateTotalSize();
   renderCollectionsList();
   updateHiddenNav();
+  updateDownloadsNav();
   updatePausedNav();
   updateSavedNav();
 
@@ -1152,13 +1184,23 @@ function renderGames() {
 
   emptyState.style.display = 'none';
 
-  const container = document.createElement('div');
-  container.className = currentLayout === 'grid' ? 'games-grid' : 'games-list';
   const badges = tileBadges.list();
-  for (const game of filtered) {
-    container.appendChild(createGameCard(game, badges));
+  const sections = currentView === DOWNLOADS_VIEW
+    ? [['Downloading', filtered.filter(g => storeInstalls.has(g.id))], ['Updates available', filtered.filter(g => !storeInstalls.has(g.id))]]
+    : [['', filtered]];
+  for (const [title, games] of sections) {
+    if (games.length === 0) continue;
+    if (title) {
+      const heading = document.createElement('h2');
+      heading.className = 'games-heading';
+      heading.textContent = `${title} (${games.length})`;
+      gamesContainer.appendChild(heading);
+    }
+    const container = document.createElement('div');
+    container.className = currentLayout === 'grid' ? 'games-grid' : 'games-list';
+    for (const game of games) container.appendChild(createGameCard(game, badges));
+    gamesContainer.appendChild(container);
   }
-  gamesContainer.appendChild(container);
 
   for (const game of filtered) requestCover(game);
 }
@@ -1198,6 +1240,9 @@ function showEmptyState(searchTerm) {
     } else if (currentView === HIDDEN_VIEW) {
       title.textContent = 'No Hidden Games';
       message.textContent = 'Games you hide from a game\'s window are kept here, out of the rest of your library.';
+    } else if (currentView === DOWNLOADS_VIEW) {
+      title.textContent = 'Nothing to Download';
+      message.textContent = 'No store is downloading a game, and no installed game has an update waiting.';
     } else if (currentView === PAUSED_VIEW) {
       title.textContent = 'No Paused Games';
       message.textContent = 'Pause a running game from its window and it waits here until you resume it.';
@@ -1315,6 +1360,7 @@ function createGameCard(game, badges = tileBadges.list()) {
       <div class="game-name" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
       ${badgesHTML(game, badges)}
       ${currentView === PAUSED_VIEW ? '<button class="game-resume-btn">▶ Resume</button>' : ''}
+      ${currentView === DOWNLOADS_VIEW && !storeInstalls.has(game.id) ? updateChoices(game).map(c => `<button class="game-resume-btn game-update-btn" data-store="${escapeHtml(c.id)}" title="Opens this game in ${escapeHtml(c.name)}: press Update there">⤓ Update in ${escapeHtml(c.name)}</button>`).join('') : ''}
       <div class="game-meta">
         <span class="game-size" title="${escapeHtml(sizeTitle(game))}">${escapeHtml(sizeLabel(game))}</span>
         <span class="game-playtime">${escapeHtml(playtimeLabel(game))}</span>
@@ -1334,7 +1380,9 @@ function createGameCard(game, badges = tileBadges.list()) {
     if (!e.target.closest('.game-fav-btn, .game-resume-btn')) openGameDetail(game);
   });
 
-  const resumeBtn = card.querySelector('.game-resume-btn');
+  for (const btn of card.querySelectorAll('.game-update-btn')) btn.addEventListener('click', () => storeUpdate(game, btn.dataset.store));
+
+  const resumeBtn = card.querySelector('.game-resume-btn:not(.game-update-btn)');
   if (resumeBtn) resumeBtn.addEventListener('click', () => changePause(game, 'resume', resumeBtn));
 
   const favBtn = card.querySelector('.game-fav-btn');
@@ -2558,9 +2606,14 @@ function installProgressHTML(gameId) {
 
 /** Show the installs under way, on their tiles and in the open panel, without drawing the library again. */
 function showStoreInstalls(list) {
-  const changed = new Set([...storeInstalls.keys(), ...list.map(i => i.id)]);
+  const before = new Set(storeInstalls.keys());
+  const changed = new Set([...before, ...list.map(i => i.id)]);
   storeInstalls.clear();
   for (const install of list) storeInstalls.set(install.id, install);
+  if (changed.size !== before.size || changed.size !== storeInstalls.size) { // one began or ended
+    updateDownloadsNav();
+    if (currentView === DOWNLOADS_VIEW) renderGames();
+  }
   for (const id of changed) {
     const html = installProgressHTML(id);
     const info = cardElements.has(id) && cardElements.get(id).querySelector('.game-info');

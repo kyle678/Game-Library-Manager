@@ -40,6 +40,10 @@ stays on your own network: no accounts and no cloud service in between.
   covers: choose **Not installed** under **Show**, and install one through its
   store, with the store's window over the app and the download shown on the game. A game you own in both shows once. No sign-in: the lists come from the
   stores' own files on your PC.
+- **Downloads in one place.** **Downloads** in the sidebar shows what Steam,
+  Epic, the EA app and Battle.net are downloading, and the installed Steam and
+  Epic games that have an update, with a button that opens each in its store to
+  update it. It needs the store's library extension.
 - **Emulators are first-class.** Give a game a custom launch command (yuzu with
   `-f -g "{folder}\game.nsp"`, for example) and it launches, tracks play time
   and streams like any other game.

@@ -50,9 +50,10 @@ class SteamDownloads {
       return Boolean(game && game.at >= from && game.total);
     });
     if (resumed) {
-      if (!manifest || manifest.state === 'installed' || manifest.state === 'outdated') return manifest && manifest.state === 'installed' ? manifest : null;
-      const known = this.downloads.earlier(ref, from);
-      return asItStands(known ? { ...known, total: known.total || manifest.total } : manifest, 'steam.exe');
+      if (!manifest || manifest.state === 'installed') return manifest;
+      if (manifest.state === 'outdated' && !manifest.begun) return null; // an update that only waits
+      const known = this.downloads.earlier(ref, from) || { state: manifest.begun ? 'downloading' : manifest.state };
+      return asItStands({ ...known, total: known.total || manifest.total }, 'steam.exe');
     }
     const logged = this.downloads.progress(ref, from);
     if (!manifest) return await this._asking(steamDir, ref, from) ? { state: 'asking' } : null;

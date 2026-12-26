@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const { StoreInstalls } = require('../src/store-installs');
 const { ExtensionHost } = require('../src/extensions/host');
-const { waitingUpdates, installedApps } = require('../extensions/steam-library/steam-files');
+const { waitingUpdates, begunUpdates, installedApps } = require('../extensions/steam-library/steam-files');
 const { SteamDownloads } = require('../extensions/steam-library/downloads');
 const { parseUpdates } = require('../extensions/epic-library/epic-files');
 const { parseLine: parseEpicLine } = require('../extensions/epic-library/downloads');
@@ -27,6 +27,7 @@ test('Steam: installed games that need an update are found', async (t) => {
     fs.writeFileSync(path.join(dir, 'steamapps', `appmanifest_${id}.acf`), manifest(id, flags));
   }
   assert.deepEqual((await waitingUpdates(dir)).sort(), ['2', '3']);
+  assert.deepEqual(await begunUpdates(dir), ['3']);
   assert.deepEqual([...(await installedApps(dir)).keys()].sort(), [1, 2, 3, 5]);
 });
 
@@ -55,6 +56,30 @@ test('Steam: an update is followed once it is begun, not while it waits', async 
   assert.equal((await at()).state, 'finishing');
   fs.writeFileSync(acf, manifest(10, 4, 300));
   assert.deepEqual(await at(), { state: 'installed' });
+});
+
+test('Steam: an update the user started in Steam itself is followed to its end', async (t) => {
+  const dir = steamDir(t);
+  const acf = path.join(dir, 'steamapps', 'appmanifest_10.acf');
+  const steam = new SteamDownloads({ value: 0, written() { return this.value; }, stop() {} });
+  const at = () => steam.progress(dir, '10', new Date('2026-12-22T23:00:00').getTime(), true);
+
+  fs.writeFileSync(acf, manifest(10, 6, 300));
+  assert.equal(await at(), null); // it only waits
+  fs.writeFileSync(acf, manifest(10, 1030, 300));
+  const now = await at();
+  assert.ok(['downloading', 'paused'].includes(now.state)); // paused when Steam isn't running here
+  assert.equal(now.total, 300);
+  fs.writeFileSync(acf, manifest(10, 4, 300));
+  assert.deepEqual(await at(), { state: 'installed' });
+});
+
+test('an update found under way is listed as one', async () => {
+  const installs = new StoreInstalls({ progress: async () => ({ state: 'downloading' }), onChange() {}, onInstalled() {} });
+  installs.resume([{ id: 'a', store: 's', label: 'S', ref: '1', update: true }, { id: 'b', store: 's', label: 'S', ref: '2' }]);
+  await installs.poll();
+  assert.deepEqual(installs.list().map(i => i.update), [true, undefined]);
+  installs.stop();
 });
 
 test('Epic: the last check that is still about the installed version counts', () => {

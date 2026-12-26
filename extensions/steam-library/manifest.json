@@ -1,7 +1,7 @@
 {
   "id": "steam-library",
   "name": "Steam Library",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Shows the games you own on Steam that aren't installed, and installs, updates or uninstalls them through Steam. Reads Steam's own files on this PC, so there's no sign-in. Your Steam family's games are kept apart from your own.",
   "apiVersion": 1,
   "main": "main.js",

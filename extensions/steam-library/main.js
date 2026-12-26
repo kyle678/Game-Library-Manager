@@ -11,7 +11,7 @@
 // ===================================
 const fs = require('fs');
 const path = require('path');
-const { readSteam, waitingUpdates, unfinishedInstalls } = require('./steam-files');
+const { readSteam, waitingUpdates, begunUpdates, unfinishedInstalls } = require('./steam-files');
 const { SteamDownloads } = require('./downloads');
 const { ownedGames, artworkUrls } = require('./owned');
 const { ImageStore } = require('../_stores/images');
@@ -90,7 +90,7 @@ function activate(context) {
     // Steam has no link that starts an update; this is the game's own page, with its Update button.
     updateUrl: link('nav/games/details'),
     updates: async () => (steam ? waitingUpdates(steam.steamDir) : []),
-    downloading: async () => (steam ? unfinishedInstalls(steam.steamDir) : []),
+    downloading: async () => (steam ? [...await unfinishedInstalls(steam.steamDir), ...await begunUpdates(steam.steamDir)] : []),
     progress: async (ref, since, resumed) => (steam ? downloads.progress(steam.steamDir, ref, since, resumed) : null),
     app: { program: 'steam.exe', quitUrl: 'steam://exit' },
     busy: async () => Boolean(steam) && downloads.busy(steam.steamDir),

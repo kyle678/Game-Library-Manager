@@ -1271,6 +1271,7 @@ function followRemoval(game, entry) {
 }
 
 const UPDATES_EVERY_MS = 60 * 1000;
+const UPDATES_WATCHED_MS = 5 * 1000; // while the Downloads view is open
 let updatesReadAt = 0;
 
 /** Marks the installed store copies that have an update waiting (stores[].update). Returns [{ id, store }]. */
@@ -1287,17 +1288,17 @@ async function readStoreUpdates(games) {
   return list;
 }
 
-/** Follow installs the user started in a store's own app, or before this app was started. */
+/** Follow installs and updates the user started in a store's own app, or before this app was started. */
 async function resumeStoreInstalls(games) {
   const downloads = extensions ? await extensions.storeDownloads() : new Map();
   storeInstalls.resume(games.flatMap(game => (game.stores || [])
-    .filter(s => !s.installed && downloads.has(s.store) && downloads.get(s.store).has(s.ref))
-    .map(s => ({ id: game.id, store: s.store, label: s.label, ref: s.ref }))));
+    .filter(s => (!s.installed || s.update) && downloads.has(s.store) && downloads.get(s.store).has(s.ref))
+    .map(s => ({ id: game.id, store: s.store, label: s.label, ref: s.ref, update: Boolean(s.installed) }))));
 }
 
 /** Stores find updates at any time: look again when the user comes back to the window. */
-async function refreshStoreUpdates() {
-  if (Date.now() - updatesReadAt < UPDATES_EVERY_MS) return;
+async function refreshStoreUpdates(every = UPDATES_EVERY_MS) {
+  if (Date.now() - updatesReadAt < every) return;
   const games = [...gamesById.values(), ...missingById.values()];
   sendToRenderer('store-updates', await readStoreUpdates(games));
   await resumeStoreInstalls(games);
@@ -1824,6 +1825,7 @@ function registerIPCHandlers() {
     return openStore(entry, 'update', game);
   });
   ipcMain.handle('store-installs', () => storeInstalls.list());
+  ipcMain.handle('store-refresh', () => refreshStoreUpdates(UPDATES_WATCHED_MS));
 
   // Remove a game that isn't installed from the library for good (asks first).
   ipcMain.handle('forget-game', async (event, gameId) => {
