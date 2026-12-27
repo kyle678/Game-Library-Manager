@@ -228,8 +228,10 @@ those, so skip ids that aren't in `knownGames`.
 | `recentlyPlayed` | Ids, latest first |
 | `favorites`, `hiddenGames` | Ids |
 | `collections` | List of `id`, `name`, `gameIds` |
+| `launchOptions` | List of `extension`, `label`: one entry per extension that is on and offers its own way of launching. Pass `--with=<extension id>` (from this list) with `--launch-game=` to ask that extension to launch the game its own way |
 | `ext:cover-art` → `covers` | id → `file`, a picture in `extension-data\cover-art\covers\` |
 | `ext:ai-genres` → `aiGenreCache` | id → `genres`, `isGame` (`false` for launchers and tools) |
+| `ext:game-notes` → `index` | id → `preview`, `updatedAt` |
 
 Times are milliseconds since 1970. Play sessions are in
 `extension-data\playtime-stats\sessions.jsonl`, one per line: `g` (id), `s`

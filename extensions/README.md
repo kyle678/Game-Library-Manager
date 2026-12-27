@@ -193,6 +193,7 @@ is finished before the app exits; don't rely on async work finishing.
 | `styles` | no | Stylesheet loaded into the app window. |
 | `legacyStoreKeys` | no | Bundled extensions only. App store keys copied into the extension's storage the first time it is activated, when a built-in feature becomes an extension. See [Saved data](#saved-data). |
 | `enableIfLegacy` | no | Bundled extensions only. An app store key, optionally followed by a path inside it, e.g. `"aiGenreSettings.enabled"`. On startup, if the extension has no storage yet (it has never run) and is off, and that value is exactly `true`, the extension is turned on once, so a built-in feature the user had on doesn't vanish when it becomes an extension. Once the extension has run, it has storage and this check never applies again, so the user's later choice stands. |
+| `launchOption` | no | Label for the extension's own kind of launch, listed by the app in `launchOptions` in config.json for use with `--with=` when launching a game. Anything that isn't text or is empty counts as no option; long labels are cut to 60 characters. |
 
 `main`, `renderer` and `styles` must name files inside the extension folder.
 An invalid manifest (bad JSON, missing or wrong fields, a missing file) shows in

@@ -45,6 +45,7 @@ const MAX_STORE_GAMES = 20000;
 const BEFORE_LAUNCH_TIMEOUT_MS = 10000;
 const AFTER_EXIT_TIMEOUT_MS = 2 * 60 * 1000;
 const MAX_SUGGESTED_GENRES = 20;
+const LAUNCH_OPTION_MAX_LEN = 60;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_DESCRIPTION = 500;
 const MAX_NOTIFY = 300;
@@ -400,6 +401,11 @@ function readManifest(dir) {
       enableIfLegacy: typeof manifest.enableIfLegacy === 'string' && manifest.enableIfLegacy.trim()
         ? manifest.enableIfLegacy.trim()
         : null,
+      // Optional label for the extension's own kind of launch. Anything that isn't
+      // text or is empty counts as no option (never an error); cut to 60 characters.
+      launchOption: typeof manifest.launchOption === 'string' && manifest.launchOption.trim()
+        ? manifest.launchOption.trim().slice(0, LAUNCH_OPTION_MAX_LEN)
+        : null,
     };
     return { manifest: clean };
   } catch (err) {
@@ -552,6 +558,20 @@ class ExtensionHost {
     this.store.set('extensions', map);
   }
 
+  /**
+   * Rebuild the launch options list (the 'launchOptions' store key, which other
+   * apps read from config.json): one { extension, label } per extension that is
+   * known, turned on, not broken and has a launchOption in its manifest, sorted
+   * by extension id. Saved only when it differs from what's stored.
+   */
+  syncLaunchOptions() {
+    const options = [...this.known.values()]
+      .filter(ext => ext.manifest && ext.manifest.launchOption && this.isEnabled(ext.id) && !this.activationErrors.has(ext.id))
+      .map(ext => ({ extension: ext.id, label: ext.manifest.launchOption }))
+      .sort((a, b) => a.extension.localeCompare(b.extension));
+    if (JSON.stringify(this.store.get('launchOptions')) !== JSON.stringify(options)) this.store.set('launchOptions', options);
+  }
+
   /** What the Settings page shows. */
   list() {
     return [...this.known.values()]
@@ -582,6 +602,7 @@ class ExtensionHost {
     for (const id of this.known.keys()) {
       if (this.isEnabled(id)) await this._activate(id);
     }
+    this.syncLaunchOptions();
   }
 
   _storageKey(id) {
@@ -1189,6 +1210,7 @@ class ExtensionHost {
       this.activationErrors.delete(id);
       await this._deactivate(id);
     }
+    this.syncLaunchOptions();
     return { success: true };
   }
 
@@ -1199,6 +1221,7 @@ class ExtensionHost {
       await this._deactivate(id);
       await this._activate(id);
     }
+    this.syncLaunchOptions();
   }
 
   // ---------------------------------------------------------------
@@ -1413,6 +1436,7 @@ class ExtensionHost {
     }
     this.discover();
     if (wasActive || this.isEnabled(id)) await this._activate(id);
+    this.syncLaunchOptions();
     return { success: true, id, name: check.manifest.name, wasActive };
   }
 
@@ -1431,6 +1455,7 @@ class ExtensionHost {
     this.discover();
     // A bundled copy with the same id is now the one used; keep it off.
     this._setEnabledFlag(id, false);
+    this.syncLaunchOptions();
     return { success: true, wasActive };
   }
 
