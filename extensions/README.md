@@ -2254,6 +2254,29 @@ encrypted; that is left alone, and so are their sign-in files.
   open the game's page, where the user presses Download or Install. There's no link for uninstalling in either.
 - The last list is kept, for when a log has been cleared.
 
+### `itch-library/`: itch.io Library
+
+A store like the ones above, for listing and installing. Off by default. No sign-in: the
+list is read from the itch app's own database (`%APPDATA%\itch\db\butler.db`, SQLite in
+WAL mode), read-only with Node's built-in `node:sqlite` and never written to. The
+profiles' key column is never selected, and the only network use is downloading covers
+from itch's image server (`img.itch.zone`), kept in `ctx.dataPath\images\`.
+
+- **Which games** (`itch-files.js`): the games of the most recently connected profile (a
+  `download_keys` row per game; several keys are one game), plus every installed game —
+  free games on itch have no key, so an installed game is owned even without one. Only
+  `classification` 'game'; games that aren't installed only when they're for Windows.
+  One entry per game; the newest finished install counts, and a game that's still
+  downloading shows its unfinished folder, so a scan doesn't take it for installed.
+- **Installing**: `itch://install?game_id=<id>` opens the itch app at the game's install
+  page. There's no link for uninstalling, and the app is left open: nothing about its
+  downloads can be followed yet, so there's no progress, updates or window handling.
+- The format isn't documented and isn't stable: a database that can't be read (a table
+  or column moved, or the file damaged) gives an error in the extension's settings, and
+  the real error goes to the log. The last list is kept, for when the database can't be
+  read.
+- Games that are only in a bundle and haven't been claimed have no key, so they don't show.
+
 ### `game-store/`: Store
 
 One page of popular games on Steam and Epic (`glm.openOverlay`, from a toolbar button), with

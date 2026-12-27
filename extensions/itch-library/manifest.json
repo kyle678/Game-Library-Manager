@@ -1,0 +1,10 @@
+{
+  "id": "itch-library",
+  "name": "itch.io Library",
+  "version": "1.0.0",
+  "description": "Shows the itch.io games you own that aren't installed, and opens the itch app to install them. Reads the itch app's own database on this PC, so there's no sign-in.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}
