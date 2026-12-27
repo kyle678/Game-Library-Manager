@@ -19,6 +19,11 @@
  *                      install_location_id, install_folder_name,
  *                      custom_install_folder
  *   install_locations: id, path
+ *   downloads:         installs and updates being done: id, game_id, reason, started_at
+ *                      (NULL while it waits), finished_at (NULL until it's done, also
+ *                      set when it failed), error, install_folder, discarded (0 or 1).
+ *                      A first install has no cave until it's finished, though its
+ *                      folder already has files.
  *
  * The format isn't documented and isn't stable: what doesn't fit is an error
  * with a plain message for the user, never a guessed list.
@@ -77,6 +82,8 @@ function readItch(file = DB()) {
       caves.get(c.game_id).push(c);
     }
 
+    const going = new Map(all('SELECT game_id, install_folder FROM downloads WHERE finished_at IS NULL AND discarded = 0').map(d => [d.game_id, d.install_folder]));
+
     const result = [];
     for (const game of games) {
       if (game.classification !== 'game') continue;
@@ -94,8 +101,9 @@ function readItch(file = DB()) {
         const [now, then] = [when(c.installed_at), when(installed.installed_at)];
         if (now > then || (now === then && c.cave_id > installed.cave_id)) installed = c;
       }
-      if (mine.length === 0 && !owned.has(game.id)) continue; // not the user's
-      if (mine.length === 0 && !game.windows) continue; // not for this system, and nothing installed or on its way
+      const started = mine.length > 0 || going.has(game.id);
+      if (!started && !owned.has(game.id)) continue; // not the user's
+      if (!started && !game.windows) continue; // not for this system, and nothing installed or on its way
       const entry = { ref: id, name, cover: game.still_cover_url || game.cover_url || null, size: null };
       if (installed) {
         const dir = folderOf(installed);
@@ -103,7 +111,7 @@ function readItch(file = DB()) {
         entry.installed = true;
         if (installed.installed_size > 0) entry.size = installed.installed_size;
       } else {
-        // Only unfinished caves: still downloading, so its folder says so and a
+        // Still downloading, so its folder says so and a
         // scan doesn't take it for an installed game. These have no stamps to
         // compare, so the one with the most downloaded counts (ties keep the
         // later cave id). A game with no caves at all has none.
@@ -111,7 +119,7 @@ function readItch(file = DB()) {
         for (const c of mine) {
           if (!unfinished || c.installed_size > unfinished.installed_size || (c.installed_size === unfinished.installed_size && c.cave_id > unfinished.cave_id)) unfinished = c;
         }
-        const dir = unfinished && folderOf(unfinished);
+        const dir = going.get(game.id) || (unfinished && folderOf(unfinished));
         if (dir) entry.unfinishedDir = dir;
         entry.installed = false;
       }
@@ -128,4 +136,40 @@ function readItch(file = DB()) {
   }
 }
 
-module.exports = { readItch, DB, ID };
+/**
+ * How a game's install is doing, as { state }, or null when nothing is known. itch keeps
+ * no sizes there, so there are none here. `since`: when the user started it, in ms.
+ */
+function readProgress(ref, since = 0, file = DB()) {
+  if (!ID.test(String(ref)) || !fs.existsSync(file)) return null;
+  let db = null;
+  try {
+    const { DatabaseSync } = require('node:sqlite');
+    db = new DatabaseSync(file, { readOnly: true });
+    const id = Number(ref);
+    const rows = db.prepare('SELECT started_at, finished_at, error, discarded FROM downloads WHERE game_id = ? ORDER BY position DESC').all(id);
+    const now = rows.find(d => !d.finished_at && !d.discarded);
+    if (now) return { state: now.started_at ? 'downloading' : 'queued' };
+    if (rows.some(d => (d.error || d.discarded) && when(d.started_at) >= since)) return { state: 'cancelled' };
+    const done = db.prepare('SELECT installed_at FROM caves WHERE game_id = ? AND installed_at IS NOT NULL').all(id);
+    return done.length > 0 ? { state: 'installed' } : null;
+  } catch {
+    return null; // asked again in a second
+  } finally {
+    if (db) db.close();
+  }
+}
+
+/** The games being installed or updated right now, as refs. */
+function readGoing(file = DB()) {
+  if (!fs.existsSync(file)) return [];
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return [...new Set(db.prepare('SELECT game_id FROM downloads WHERE finished_at IS NULL AND discarded = 0').all().map(d => String(d.game_id)))];
+  } finally {
+    db.close();
+  }
+}
+
+module.exports = { readItch, readProgress, readGoing, DB, ID };

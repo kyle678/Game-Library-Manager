@@ -11,7 +11,7 @@
 //                             can't be read
 // ===================================
 const path = require('path');
-const { readItch, ID } = require('./itch-files');
+const { readItch, readProgress, readGoing, ID } = require('./itch-files');
 const { ImageStore } = require('../_stores/images');
 
 let ctx = null;
@@ -54,9 +54,9 @@ function activate(context) {
     id: 'itch', label: 'itch.io', games, image,
     // The game's install page in the itch app. There's no link for uninstalling.
     installUrl: ref => `itch://install?game_id=${encodeURIComponent(ref)}`,
-    // No busy: the itch app is left open, however the user leaves it. Nothing
-    // about its downloads can be tested yet, so there's no progress, downloading,
-    // updates or window handling either.
+    progress: async (ref, since) => readProgress(ref, since),
+    downloading: async () => readGoing(),
+    // No busy: the itch app is left open, however the user leaves it.
     app: { program: 'itch.exe' },
   });
 }

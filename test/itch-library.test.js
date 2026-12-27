@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
-const { readItch, ID } = require('../extensions/itch-library/itch-files');
+const { readItch, readProgress, readGoing, ID } = require('../extensions/itch-library/itch-files');
 
 // The columns the extension reads, with a key column on profiles that must never be selected.
 const SCHEMA = `
@@ -13,6 +13,7 @@ CREATE TABLE download_keys (id INTEGER PRIMARY KEY, game_id INTEGER, owner_id IN
 CREATE TABLE games (id INTEGER PRIMARY KEY, title TEXT, classification TEXT, cover_url TEXT, still_cover_url TEXT, windows TEXT, linux TEXT, osx TEXT, type TEXT);
 CREATE TABLE caves (id TEXT PRIMARY KEY, game_id INTEGER, installed_at TEXT, installed_size INTEGER, install_location_id TEXT, install_folder_name TEXT, custom_install_folder TEXT);
 CREATE TABLE install_locations (id TEXT PRIMARY KEY, path TEXT);
+CREATE TABLE downloads (id TEXT PRIMARY KEY, game_id INTEGER, reason TEXT, position INTEGER, started_at TEXT, finished_at TEXT, error TEXT, install_folder TEXT, discarded INTEGER);
 `;
 
 /** Builds a small butler.db in a temporary folder; returns the file and a cleanup function. */
@@ -128,6 +129,44 @@ test('itch: a free game that is still downloading shows its folder too', () => {
     assert.deepEqual(readItch(file), [
       { ref: '1', name: 'Free Download', cover: null, size: null, installed: false, unfinishedDir: 'D:\\Games\\Free Download' },
     ]);
+  } finally { clean(); }
+});
+
+const download = (db, id, gameId, { started = '2026-12-27T18:20:46.0403576Z', finished = null, error = null, discarded = 0, folder = 'D:\\Games\\itchio\\early-shift' } = {}) => db.prepare('INSERT INTO downloads (id, game_id, reason, position, started_at, finished_at, error, install_folder, discarded) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, gameId, 'install', 1, started, finished, error, folder, discarded);
+
+test('itch: a first install has no cave yet, only a download', () => {
+  const { file, clean } = makeDb(db => {
+    profile(db);
+    game(db, 1, 'Early Shift'); // free: no key
+    game(db, 2, 'Given Up');
+    game(db, 3, 'Updating');
+    download(db, 'a', 1);
+    download(db, 'b', 2, { discarded: 1 });
+    cave(db, 'c3', 3, '2026-02-01T00:00:00Z', 50, 'Updating', 'D:\\Games\\Updating');
+    download(db, 'c', 3, { folder: 'D:\\Games\\Updating' });
+  });
+  try {
+    const list = readItch(file);
+    assert.deepEqual(list.map(g => [g.name, g.installed, g.unfinishedDir]), [['Early Shift', false, 'D:\\Games\\itchio\\early-shift'], ['Updating', true, undefined]]);
+    assert.deepEqual(readGoing(file).sort(), ['1', '3']);
+  } finally { clean(); }
+});
+
+test('itch: how an install is doing', () => {
+  const start = Date.parse('2026-12-27T18:20:40Z');
+  const { file, clean } = makeDb(db => {
+    download(db, 'a', 1);
+    download(db, 'b', 2, { started: null });
+    download(db, 'c', 3, { finished: '2026-12-27T18:21:00Z', error: 'no space' });
+    download(db, 'd', 4, { finished: '2026-12-27T18:21:00Z' });
+    cave(db, 'c4', 4, '2026-12-27T18:21:00Z', 50, 'x', 'D:\\x');
+    download(db, 'e', 6, { started: '2026-12-20T00:00:00Z', finished: '2026-12-20T00:01:00Z', error: 'an earlier try' });
+  });
+  try {
+    assert.deepEqual(['1', '2', '3', '4', '5', '6'].map(ref => (readProgress(ref, start, file) || {}).state), ['downloading', 'queued', 'cancelled', 'installed', undefined, undefined]);
+    assert.equal(readProgress('x', start, file), null);
+    assert.equal(readProgress('1', start, path.join(path.dirname(file), 'nothing.db')), null);
+    assert.deepEqual(readGoing(path.join(path.dirname(file), 'nothing.db')), []);
   } finally { clean(); }
 });
 

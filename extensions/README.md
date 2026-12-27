@@ -2269,8 +2269,9 @@ from itch's image server (`img.itch.zone`), kept in `ctx.dataPath\images\`.
   One entry per game; the newest finished install counts, and a game that's still
   downloading shows its unfinished folder, so a scan doesn't take it for installed.
 - **Installing**: `itch://install?game_id=<id>` opens the itch app at the game's install
-  page. There's no link for uninstalling, and the app is left open: nothing about its
-  downloads can be followed yet, so there's no progress, updates or window handling.
+  page. There's no link for uninstalling, and the app is left open. The `downloads` table
+  says that an install is waiting, going or done, but not how far it is. A first install
+  is only in that table until it's finished.
 - The format isn't documented and isn't stable: a database that can't be read (a table
   or column moved, or the file damaged) gives an error in the extension's settings, and
   the real error goes to the log. The last list is kept, for when the database can't be
