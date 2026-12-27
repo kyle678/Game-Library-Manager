@@ -2296,8 +2296,8 @@ downloading covers and backgrounds from GOG's image server (`images.gog.com`), k
   the game is skipped. Games that aren't installed are listed only when
   `osCompatibility` names systems and Windows is one of them, or when it's missing.
   A piece that isn't valid JSON counts as missing and never breaks the whole list.
-- **Installing**: `goggalaxy://openGameView/<id>` opens Galaxy at the game's page, with
-  its Install button. There's no link for uninstalling, and the app is left open:
+- **Installing**: `goggalaxy://installationscreen/<id>` opens Galaxy's install window,
+  where you choose the folder and options (gog.com uses the same link). There's no link for uninstalling, and the app is left open:
   nothing about its downloads can be followed yet, so there's no progress, updates or
   window handling.
 - The format isn't documented and isn't stable: a database that can't be read (a table

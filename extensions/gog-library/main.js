@@ -55,9 +55,9 @@ function activate(context) {
   ctx.ipc.handle('get', () => ({ status }));
   ctx.stores.register({
     id: 'gog', label: 'GOG', games, image,
-    // The game's page in GOG Galaxy, with its Install button. There's no link
-    // for uninstalling.
-    installUrl: ref => `goggalaxy://openGameView/${ref}`,
+    // GOG Galaxy's install window, to choose the folder, language and so on: the
+    // link gog.com itself uses. There's no link for uninstalling.
+    installUrl: ref => `goggalaxy://installationscreen/${ref}`,
     // No busy: GOG Galaxy is left open, however the user leaves it. Nothing
     // about its downloads can be tested yet, so there's no progress,
     // downloading, updates or window handling either.
