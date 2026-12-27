@@ -47,8 +47,8 @@ const when = text => { const t = Date.parse(text || ''); return Number.isNaN(t) 
  * The games the user owns in the itch app, installed or not:
  * [{ ref, name, cover, installed, installDir?, unfinishedDir?, size }],
  * ref the game's id as text. Owned: a download key of the most recently
- * connected profile, plus every installed game (free games on itch have no
- * key). Throws an Error with one of the plain messages above when the list
+ * connected profile, plus every game with an install, finished or not (free
+ * games on itch have no key). Throws an Error with one of the plain messages above when the list
  * can't be read; for the last of those, err.detail holds the real error, for
  * the log.
  */
@@ -94,8 +94,8 @@ function readItch(file = DB()) {
         const [now, then] = [when(c.installed_at), when(installed.installed_at)];
         if (now > then || (now === then && c.cave_id > installed.cave_id)) installed = c;
       }
-      if (finished.length === 0 && !owned.has(game.id)) continue; // not the user's
-      if (finished.length === 0 && !game.windows) continue; // not for this system, and nothing installed
+      if (mine.length === 0 && !owned.has(game.id)) continue; // not the user's
+      if (mine.length === 0 && !game.windows) continue; // not for this system, and nothing installed or on its way
       const entry = { ref: id, name, cover: game.still_cover_url || game.cover_url || null, size: null };
       if (installed) {
         const dir = folderOf(installed);

@@ -118,6 +118,19 @@ test('itch: an unfinished install shows its folder, not installed', () => {
   } finally { clean(); }
 });
 
+test('itch: a free game that is still downloading shows its folder too', () => {
+  const { file, clean } = makeDb(db => {
+    profile(db);
+    game(db, 1, 'Free Download'); // no key
+    cave(db, 'c1', 1, null, 0, 'Free Download', 'D:\\Games\\Free Download');
+  });
+  try {
+    assert.deepEqual(readItch(file), [
+      { ref: '1', name: 'Free Download', cover: null, size: null, installed: false, unfinishedDir: 'D:\\Games\\Free Download' },
+    ]);
+  } finally { clean(); }
+});
+
 test('itch: an installed game without a key is still owned', () => {
   const { file, clean } = makeDb(db => {
     profile(db);

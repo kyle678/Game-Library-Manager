@@ -2263,8 +2263,8 @@ profiles' key column is never selected, and the only network use is downloading 
 from itch's image server (`img.itch.zone`), kept in `ctx.dataPath\images\`.
 
 - **Which games** (`itch-files.js`): the games of the most recently connected profile (a
-  `download_keys` row per game; several keys are one game), plus every installed game —
-  free games on itch have no key, so an installed game is owned even without one. Only
+  `download_keys` row per game; several keys are one game), plus every game installed
+  or being installed: free games on itch have no key. Only
   `classification` 'game'; games that aren't installed only when they're for Windows.
   One entry per game; the newest finished install counts, and a game that's still
   downloading shows its unfinished folder, so a scan doesn't take it for installed.
