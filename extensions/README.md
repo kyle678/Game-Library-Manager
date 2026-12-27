@@ -2277,6 +2277,33 @@ from itch's image server (`img.itch.zone`), kept in `ctx.dataPath\images\`.
   read.
 - Games that are only in a bundle and haven't been claimed have no key, so they don't show.
 
+### `gog-library/`: GOG Library
+
+A store like the ones above, for listing and installing. Off by default. No sign-in: the
+list is read from GOG Galaxy's own database (`%ProgramData%\GOG.com\Galaxy\storage\galaxy-2.0.db`,
+SQLite in WAL mode), read-only with Node's built-in `node:sqlite` and never written to.
+The table that holds Galaxy's client secrets is never read, and the only network use is
+downloading covers and backgrounds from GOG's image server (`images.gog.com`), kept in
+`ctx.dataPath\images\`.
+
+- **Which games** (`gog-files.js`): the games you own (a license marked owned, with a
+  release key of `gog_` and digits only; several rows for one game — several users —
+  are one entry), plus every game installed that isn't owned, which shows as installed
+  without a license. Out: DLC, and games that aren't installed and are hidden in
+  Galaxy's library. A release without properties, or with them unknown, counts as a
+  visible game. The name comes from the title piece, else the original title; neither:
+  the game is skipped. Games that aren't installed are listed only when
+  `osCompatibility` names systems and Windows is one of them, or when it's missing.
+  A piece that isn't valid JSON counts as missing and never breaks the whole list.
+- **Installing**: `goggalaxy://openGameView/<id>` opens Galaxy at the game's page, with
+  its Install button. There's no link for uninstalling, and the app is left open:
+  nothing about its downloads can be followed yet, so there's no progress, updates or
+  window handling.
+- The format isn't documented and isn't stable: a database that can't be read (a table
+  or column moved, or the file damaged) gives an error in the extension's settings, and
+  the real error goes to the log. The last list is kept, for when the database can't be
+  read.
+
 ### `game-store/`: Store
 
 One page of popular games on Steam and Epic (`glm.openOverlay`, from a toolbar button), with

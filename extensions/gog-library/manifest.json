@@ -1,0 +1,10 @@
+{
+  "id": "gog-library",
+  "name": "GOG Library",
+  "version": "1.0.0",
+  "description": "Shows the GOG games you own that aren't installed, and opens GOG Galaxy to install them. Reads GOG Galaxy's own database on this PC, so there's no sign-in.",
+  "apiVersion": 1,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "styles": "styles.css"
+}
