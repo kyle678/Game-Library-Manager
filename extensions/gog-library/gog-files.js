@@ -17,7 +17,11 @@
  *   GamePieces:             releaseKey, gamePieceTypeId, userId, value (JSON
  *                           text). There can be more than one row per release
  *                           and type.
- *   InstalledBaseProducts:  productId (INTEGER), installationPath (TEXT)
+ *   InstalledBaseProducts:  productId (INTEGER), installationPath (TEXT). A game
+ *                           is only in it once its install is finished.
+ *   BaseModificationTargets: productId, installationPath: the games Galaxy is
+ *                           working on right now, the folder already there with
+ *                           files in it. Empty again when it's done.
  *
  * The pieces that matter, by type: title and originalTitle ({"title": "..."}),
  * meta and originalMeta ({"genres": [...], ...}), originalImages ({"background":
@@ -137,6 +141,10 @@ function readGog(file = DB()) {
       if (!installedDirs.has(key)) installedDirs.set(key, typeof row.installationPath === 'string' && row.installationPath ? row.installationPath : null);
     }
 
+    // What Galaxy is installing or updating right now, and in which folder.
+    const goingDirs = new Map();
+    for (const row of all('SELECT productId, installationPath FROM BaseModificationTargets')) goingDirs.set(GOG_PREFIX + row.productId, row.installationPath);
+
     // The candidates: GOG's own owned games (games of other stores, 'steam_'
     // keys, are left out), plus every installed game, owned or not.
     const candidates = new Map(); // release key -> whether it's owned
@@ -150,11 +158,12 @@ function readGog(file = DB()) {
       const props = properties.get(key) || {};
       if (props.isDlc === 1) continue; // DLC
       const installed = installedDirs.has(key);
-      if (!installed && props.isVisibleInLibrary === 0) continue; // hidden, and nothing installed
+      const here = installed || goingDirs.has(key);
+      if (!here && props.isVisibleInLibrary === 0) continue; // hidden, and nothing installed
       const of = pieces.get(key) || new Map();
       const name = textOf(of.get('title'), 'title') || textOf(of.get('originalTitle'), 'title');
       if (!name) continue; // a game without a title is skipped
-      if (!installed) {
+      if (!here) {
         // Left out when Galaxy names systems and Windows isn't one of them; a
         // missing or empty list counts as for every system.
         const compat = of.get('osCompatibility');
@@ -174,6 +183,8 @@ function readGog(file = DB()) {
         const dir = installedDirs.get(key);
         if (dir) entry.installDir = dir;
         if (!isOwned) entry.access = 'none'; // installed, but no license any more
+      } else if (typeof goingDirs.get(key) === 'string' && goingDirs.get(key)) {
+        entry.unfinishedDir = goingDirs.get(key); // so a scan doesn't take it for installed
       }
       result.push(entry);
     }
@@ -187,4 +198,35 @@ function readGog(file = DB()) {
   }
 }
 
-module.exports = { readGog, DB, ID };
+/** Whether a game is being installed or updated: { state }, or null when Galaxy isn't
+ *  working on it and it isn't installed. How far it is isn't known: the download size
+ *  in Galaxy's jobs.db stayed at 0 during a whole install. */
+function readProgress(ref, file = DB()) {
+  if (!ID.test(String(ref)) || !fs.existsSync(file)) return null;
+  let db = null;
+  try {
+    const { DatabaseSync } = require('node:sqlite');
+    db = new DatabaseSync(file, { readOnly: true });
+    const has = table => Boolean(db.prepare(`SELECT 1 AS yes FROM ${table} WHERE productId = ?`).get(Number(ref)));
+    if (has('BaseModificationTargets')) return { state: 'downloading' };
+    return has('InstalledBaseProducts') ? { state: 'installed' } : null;
+  } catch {
+    return null; // asked again in a second
+  } finally {
+    if (db) db.close();
+  }
+}
+
+/** The games Galaxy is installing or updating right now, as refs. */
+function readGoing(file = DB()) {
+  if (!fs.existsSync(file)) return [];
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return db.prepare('SELECT productId FROM BaseModificationTargets').all().map(r => String(r.productId));
+  } finally {
+    db.close();
+  }
+}
+
+module.exports = { readGog, readProgress, readGoing, DB, ID };

@@ -2297,9 +2297,9 @@ downloading covers and backgrounds from GOG's image server (`images.gog.com`), k
   `osCompatibility` names systems and Windows is one of them, or when it's missing.
   A piece that isn't valid JSON counts as missing and never breaks the whole list.
 - **Installing**: `goggalaxy://installationscreen/<id>` opens Galaxy's install window,
-  where you choose the folder and options (gog.com uses the same link). There's no link for uninstalling, and the app is left open:
-  nothing about its downloads can be followed yet, so there's no progress, updates or
-  window handling.
+  where you choose the folder and options (gog.com uses the same link). There's no link for uninstalling, and the app is left open.
+  The `BaseModificationTargets` table says which games Galaxy is working on, but not how
+  far it is; a game is in `InstalledBaseProducts` only once it's finished.
 - The format isn't documented and isn't stable: a database that can't be read (a table
   or column moved, or the file damaged) gives an error in the extension's settings, and
   the real error goes to the log. The last list is kept, for when the database can't be

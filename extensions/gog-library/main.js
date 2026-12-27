@@ -11,7 +11,7 @@
 //                             can't be read
 // ===================================
 const path = require('path');
-const { readGog, ID } = require('./gog-files');
+const { readGog, readProgress, readGoing, ID } = require('./gog-files');
 const { ImageStore } = require('../_stores/images');
 
 let ctx = null;
@@ -58,9 +58,9 @@ function activate(context) {
     // GOG Galaxy's install window, to choose the folder, language and so on: the
     // link gog.com itself uses. There's no link for uninstalling.
     installUrl: ref => `goggalaxy://installationscreen/${ref}`,
-    // No busy: GOG Galaxy is left open, however the user leaves it. Nothing
-    // about its downloads can be tested yet, so there's no progress,
-    // downloading, updates or window handling either.
+    progress: async ref => readProgress(ref),
+    downloading: async () => readGoing(),
+    // No busy: GOG Galaxy is left open, however the user leaves it.
     app: { program: 'GalaxyClient.exe' },
   });
 }

@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
-const { readGog, ID } = require('../extensions/gog-library/gog-files');
+const { readGog, readProgress, readGoing, ID } = require('../extensions/gog-library/gog-files');
 
 // The columns the extension reads. ProductAuthorizations holds Galaxy's client
 // secrets: it's here only to prove the reader never reads it.
@@ -15,6 +15,7 @@ CREATE TABLE ReleaseProperties (releaseKey TEXT, isDlc INTEGER, isVisibleInLibra
 CREATE TABLE GamePieceTypes (id INTEGER PRIMARY KEY, type TEXT);
 CREATE TABLE GamePieces (releaseKey TEXT, gamePieceTypeId INTEGER, userId INTEGER, value TEXT);
 CREATE TABLE InstalledBaseProducts (productId INTEGER, installationPath TEXT);
+CREATE TABLE BaseModificationTargets (productId INTEGER, languageId INTEGER, installationPath TEXT, buildId INTEGER, branch TEXT);
 CREATE TABLE ProductAuthorizations (id INTEGER PRIMARY KEY, clientSecret TEXT);
 `;
 
@@ -219,6 +220,29 @@ test('gog: a database it can\'t read says so, with the real error kept', () => {
       return true;
     });
   } finally { fs.rmSync(dir, { recursive: true }); }
+});
+
+test('gog: a game Galaxy is still installing', () => {
+  const going = (db, id, dir) => db.prepare('INSERT INTO BaseModificationTargets (productId, languageId, installationPath, buildId, branch) VALUES (?, 16, ?, 51234567890123456, NULL)').run(id, dir);
+  const { file, clean } = makeDb(db => {
+    for (const [n, id] of [[1, 10], [2, 20], [3, 30]]) {
+      release(db, n, 1, `gog_${id}`); license(db, n, 1);
+      piece(db, `gog_${id}`, 'title', `{"title":"Game ${id}"}`);
+    }
+    going(db, 10, 'D:\\GOG\\Ten'); // a first install
+    installed(db, 20, 'D:\\GOG\\Twenty'); going(db, 20, 'D:\\GOG\\Twenty'); // an update
+  });
+  try {
+    assert.deepEqual(readGog(file).map(g => [g.ref, g.installed, g.installDir, g.unfinishedDir]), [
+      ['10', false, undefined, 'D:\\GOG\\Ten'], ['20', true, 'D:\\GOG\\Twenty', undefined], ['30', false, undefined, undefined]]);
+    assert.deepEqual(readGoing(file).sort(), ['10', '20']);
+    assert.deepEqual(['10', '20', '30', 'x'].map(ref => readProgress(ref, file)), [{ state: 'downloading' }, { state: 'downloading' }, null, null]);
+    const db = new DatabaseSync(file);
+    db.exec("DELETE FROM BaseModificationTargets; INSERT INTO InstalledBaseProducts VALUES (10, 'D:\\GOG\\Ten')");
+    db.close();
+    assert.deepEqual(readProgress('10', file), { state: 'installed' });
+    assert.deepEqual(readGoing(file), []);
+  } finally { clean(); }
 });
 
 test('gog: the table with the client secrets is never read', () => {
