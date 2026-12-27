@@ -87,9 +87,10 @@ function readGog(file = DB()) {
     const all = sql => db.prepare(sql).all();
 
     // Which release keys are owned: any row with isOwned = 1, in LibraryReleases
-    // order. userId isn't needed: several users of one game are one entry.
+    // order. Several users of one game are one entry. userId is never read: Galaxy's
+    // are too big for a JavaScript number, and node:sqlite throws on those.
     const keyById = new Map();
-    for (const release of all('SELECT id, userId, releaseKey FROM LibraryReleases')) {
+    for (const release of all('SELECT id, releaseKey FROM LibraryReleases')) {
       if (typeof release.releaseKey === 'string') keyById.set(release.id, release.releaseKey);
     }
     const owned = new Set();
@@ -116,7 +117,7 @@ function readGog(file = DB()) {
     // per user, say), and the first value that is a JSON object counts. One
     // that isn't valid JSON counts as missing and never breaks the list.
     const pieces = new Map(); // release key -> Map(type -> value)
-    for (const row of all('SELECT releaseKey, gamePieceTypeId, userId, value FROM GamePieces')) {
+    for (const row of all('SELECT releaseKey, gamePieceTypeId, value FROM GamePieces')) {
       const type = typeNames.get(row.gamePieceTypeId);
       if (typeof row.releaseKey !== 'string' || !type) continue;
       let value = null;

@@ -85,11 +85,13 @@ test('gog: DLC and hidden games are left out, a hidden one when installed too', 
 });
 
 test('gog: several users of one game are one entry', () => {
+  // As long as Galaxy's real ones: too big for a JavaScript number.
+  const [one, two] = [51234567890123456n, 51234567890123457n];
   const { file, clean } = makeDb(db => {
-    release(db, 1, 1, 'gog_777'); license(db, 1, 1);
-    release(db, 2, 2, 'gog_777'); license(db, 2, 1);
-    piece(db, 'gog_777', 'title', '{"title":"Shared"}', 1);
-    piece(db, 'gog_777', 'title', '{"title":"Shared"}', 2);
+    release(db, 1, one, 'gog_777'); license(db, 1, 1);
+    release(db, 2, two, 'gog_777'); license(db, 2, 1);
+    piece(db, 'gog_777', 'title', '{"title":"Shared"}', one);
+    piece(db, 'gog_777', 'title', '{"title":"Shared"}', two);
   });
   try {
     assert.deepEqual(readGog(file), [
