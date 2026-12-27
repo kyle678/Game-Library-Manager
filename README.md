@@ -36,7 +36,7 @@ stays on your own network: no accounts and no cloud service in between.
 - **One library for every game folder.** Steam libraries are read from their
   manifests (names, genres, art). Any other folder is treated as one game per
   subfolder. Games you uninstall stay in the library, marked as not installed.
-- **Games you own but haven't installed**, from Steam, Epic, EA, Battle.net and itch.io, with their
+- **Games you own but haven't installed**, from Steam, Epic, EA, Battle.net, GOG and itch.io, with their
   covers: choose **Not installed** under **Show**, and install one through its
   store, with the store's window over the app and the download shown on the game. A game you own in both shows once. No sign-in: the lists come from the
   stores' own files on your PC.
@@ -139,6 +139,7 @@ settings. Bundled extensions:
 | Epic Library | Shows the Epic games you own that aren't installed, and installs or uninstalls them through the Epic Games Launcher. Marks installed games that have an update, and opens them there to update. |
 | Game Notes | Notes per game, saved as you type. |
 | Game Streaming | Stream games from another PC running this app, with keyboard, mouse and controller, and per-game Stream Settings you can change before you play. |
+| GOG Library | Shows the GOG games you own that aren't installed, and opens GOG Galaxy to install them. |
 | itch.io Library | Shows the itch.io games you own that aren't installed, and opens the itch app to install them. |
 | Mod Manager | Add mods from a folder, files or a .zip and turn them on and off; replaced files are backed up. |
 | NVIDIA Frame Generation & Upscaling | Per-game DLSS overrides and frame rate limits, with an in-game overlay. |
